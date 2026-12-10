@@ -1,3 +1,5 @@
+"use node";
+
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const totpAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
