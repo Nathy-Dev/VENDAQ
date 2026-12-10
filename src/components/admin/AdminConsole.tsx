@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
-import { useAction, useQuery } from "convex/react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useAction, useMutation, useQuery } from "convex/react";
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity,
   AlertCircle,
@@ -42,6 +42,7 @@ import {
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import Brand from "../Brand";
+import DocumentLink from "../DocumentLink";
 import styles from "./AdminConsole.module.css";
 
 type RangeDays = 7 | 30 | 90;
@@ -69,6 +70,8 @@ export default function AdminConsole() {
 
   if (access === undefined) return <AdminLoading label="Verifying admin access" />;
   if (!access.configured) return <AccessState title="Admin access is not configured" description="Add one or more authenticated user subjects to ADMIN_USER_IDS in the Convex deployment environment, then redeploy." />;
+  if (access.needsSignIn) return <AccessState title="Sign in again to continue" description="Admin access expires eight hours after sign-in. Sign out, then sign in again to reopen the console." />;
+  if (access.needsMfa) return <AccessState title="Verify your admin access" description="Enter the current six-digit code from your Pipelixr authenticator entry. Contact your security administrator if you don’t have one."><AdminCodeForm /></AccessState>;
   if (!access.isAdmin) return <AccessState title="You don’t have admin access" description="This console is restricted to explicitly authorized Pipelixr operators." />;
 
   return (
@@ -86,7 +89,7 @@ export default function AdminConsole() {
             </Link>
           ))}
           <p className={styles.navLabel}>Product</p>
-          <Link href="/dashboard" className={styles.navItem}><ExternalLink size={18} /><span>Seller workspace</span></Link>
+          <DocumentLink href="/dashboard" className={styles.navItem}><ExternalLink size={18} /><span>Seller workspace</span></DocumentLink>
           <a href="mailto:support@pipelixr.com" className={styles.navItem}><LifeBuoy size={18} /><span>Support</span></a>
         </nav>
         <div className={styles.operator}>
@@ -191,7 +194,10 @@ function Businesses() {
   if (data === undefined) return <AdminLoading label="Loading businesses" embedded />;
   function exportCsv() {
     const rows = [["Business", "Owner ID", "Connection", "Plan", "Subscription", "Created"], ...filtered.map((item) => [item.name, item.ownerId, item.whatsappStatus, item.plan, item.subscriptionStatus, new Date(item.createdAt).toISOString()])];
-    const csv = rows.map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(",")).join("\n");
+    const csv = rows.map((row) => row.map((cell) => {
+      const value = /^[=+\-@]/u.test(cell.trimStart().normalize("NFKC")) || /^[\t\r\n]/u.test(cell) ? `'${cell}` : cell;
+      return `"${value.replaceAll('"', '""')}"`;
+    }).join(",")).join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     const link = document.createElement("a"); link.href = url; link.download = `pipelixr-businesses-${new Date().toISOString().slice(0, 10)}.csv`; link.click(); URL.revokeObjectURL(url);
   }
@@ -230,17 +236,27 @@ function Businesses() {
 
 function BusinessDrawer({ id, onClose }: { id: Id<"businesses">; onClose: () => void }) {
   const data = useQuery(api.admin.businessDetail, { businessId: id });
+  const access = useQuery(api.admin.access, {});
   const deletion = useQuery(api.admin.deletionStatus, { businessId: id });
-  const requestDeletion = useAction(api.admin.requestAccountDeletion);
+  const approval = useQuery(api.admin.deletionApproval, access?.canDelete ? { businessId: id } : "skip");
+  const requestDeletion = useMutation(api.admin.requestAccountDeletion);
+  const approveDeletion = useAction(api.admin.approveAccountDeletion);
   const [confirming, setConfirming] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [refreshCode, setRefreshCode] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   async function deleteAccount() {
     if (!data || confirmation !== data.business.name || deleting) return;
     setDeleting(true); setDeleteError(null);
-    try { await requestDeletion({ businessId: id, confirmation }); }
-    catch { setDeleteError("Account deletion could not be started. If this is a paid account, verify the Paystack subscription can be disabled, then try again."); }
+    try {
+      if (approval?.canApprove) await approveDeletion({ businessId: id, confirmation });
+      else if (approval === null) await requestDeletion({ businessId: id, confirmation });
+      setConfirming(false); setConfirmation(""); setRefreshCode(false);
+    } catch {
+      setRefreshCode(true);
+      setDeleteError("The request couldn’t be completed. Verify a fresh code and check that the approval is still open. For paid accounts, also check the subscription in Paystack.");
+    }
     finally { setDeleting(false); }
   }
   return <div className={styles.drawerLayer}><button className={styles.drawerBackdrop} onClick={onClose} aria-label="Close details" /><aside className={styles.drawer} aria-label="Business details">
@@ -253,11 +269,13 @@ function BusinessDrawer({ id, onClose }: { id: Id<"businesses">; onClose: () => 
       <div className={styles.orderList}>{data.latestOrders.map((order) => <div key={order.id}><span><strong>{money(order.totalAmount * 100)}</strong><small>{dateTime(order.createdAt)}</small></span><Badge value={order.status} /></div>)}{!data.latestOrders.length && <p className={styles.muted}>No orders recorded yet.</p>}</div>
       <section className={styles.dangerZone}>
         <div><span><Trash2 size={17} /></span><div><h3>Delete account</h3><p>Permanently removes the business, workspace data, and credential-login account. Google identities remain with Google but lose their Pipelixr workspace.</p></div></div>
-        {deletion && deletion.state !== "done" ? <div className={styles.deletionProgress}><RefreshCw size={15} /><span><strong>{deletion.state === "dead_letter" ? "Deletion needs operator review" : "Deletion in progress"}</strong><small>{deletion.state === "dead_letter" ? deletion.errorCode ?? "Cleanup stopped safely." : `${deletion.deletedRecords} records removed. The account is already disabled.`}</small></span></div> : !confirming ? <button className={styles.dangerButton} onClick={() => setConfirming(true)}><Trash2 size={15} /> Delete business and user</button> : <div className={styles.confirmDelete}>
+        {deletion && deletion.state !== "done" ? <div className={styles.deletionProgress}><RefreshCw size={15} /><span><strong>{deletion.state === "dead_letter" ? "Deletion needs operator review" : "Deletion in progress"}</strong><small>{deletion.state === "dead_letter" ? deletion.errorCode ?? "Cleanup stopped safely." : `${deletion.deletedRecords} records removed. The account is already disabled.`}</small></span></div> : !access?.canDelete ? <p>Only operators with deletion permission can request or approve this action.</p> : approval === undefined ? <p>Checking deletion approval…</p> : approval && !approval.canApprove ? <p role="status">Waiting for a different authorized operator. This request expires at {dateTime(approval.expiresAt)}.</p> : !confirming ? <button className={styles.dangerButton} onClick={() => setConfirming(true)}><Trash2 size={15} /> {approval ? "Review deletion request" : "Request account deletion"}</button> : <div className={styles.confirmDelete}>
+          <p>{approval ? "Approving starts permanent deletion." : "A different authorized operator must approve this request within 30 minutes. This step does not delete anything."}</p>
           <p>Type <strong>{data.business.name}</strong> to confirm. This action cannot be undone.</p>
-          <input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} placeholder={data.business.name} autoComplete="off" />
-          {deleteError && <span className={styles.deleteError}>{deleteError}</span>}
-          <div><button className={styles.secondaryButton} onClick={() => { setConfirming(false); setConfirmation(""); setDeleteError(null); }} disabled={deleting}>Cancel</button><button className={styles.dangerButton} onClick={() => void deleteAccount()} disabled={confirmation !== data.business.name || deleting}>{deleting ? "Starting deletion…" : "Permanently delete"}</button></div>
+          <input aria-label="Confirm business name" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} placeholder={data.business.name} autoComplete="off" />
+          {(!access.deletionFresh || refreshCode) && <AdminCodeForm onVerified={() => { setRefreshCode(false); setDeleteError(null); }} />}
+          {deleteError && <span className={styles.deleteError} role="alert">{deleteError}</span>}
+          <div><button className={styles.secondaryButton} onClick={() => { setConfirming(false); setConfirmation(""); setDeleteError(null); setRefreshCode(false); }} disabled={deleting}>Cancel</button><button className={styles.dangerButton} onClick={() => void deleteAccount()} disabled={confirmation !== data.business.name || !access.deletionFresh || refreshCode || deleting}>{deleting ? "Saving…" : approval ? "Approve permanent deletion" : "Submit for approval"}</button></div>
         </div>}
       </section>
     </>}
@@ -360,7 +378,29 @@ function HealthyState({ label }: { label: string }) { return <div className={sty
 function EmptyState({ title: heading, description }: { title: string; description: string }) { return <div className={styles.empty}><Search size={21} /><strong>{heading}</strong><p>{description}</p></div>; }
 function DataNotice() { return <div className={styles.dataNotice}><AlertCircle size={16} /><span>This view reached its safety limit. Totals are a bounded operational snapshot, not a full export.</span></div>; }
 function AdminLoading({ label, embedded = false }: { label: string; embedded?: boolean }) { return <div className={`${styles.loading} ${embedded ? styles.loadingEmbedded : ""}`}><span /><strong>{label}</strong></div>; }
-function AccessState({ title: heading, description }: { title: string; description: string }) { return <main className={styles.accessState}><div className={styles.accessIcon}><ShieldCheck size={30} /></div><span className={styles.eyebrow}>Pipelixr Admin</span><h1>{heading}</h1><p>{description}</p><div><Link href="/dashboard" className={styles.primaryButton}>Return to workspace</Link><button className={styles.secondaryButton} onClick={() => void signOut({ callbackUrl: "/login" })}>Sign out</button></div></main>; }
+function AccessState({ title: heading, description, children }: { title: string; description: string; children?: ReactNode }) { return <main className={styles.accessState}><div className={styles.accessIcon}><ShieldCheck size={30} /></div><span className={styles.eyebrow}>Pipelixr Admin</span><h1>{heading}</h1><p>{description}</p>{children}<div><DocumentLink href="/dashboard" className={styles.primaryButton}>Return to workspace</DocumentLink><button className={styles.secondaryButton} onClick={() => void signOut({ callbackUrl: "/login" })}>Sign out</button></div></main>; }
+
+function AdminCodeForm({ onVerified }: { onVerified?: () => void }) {
+  const verify = useAction(api.auth.verifyAdmin);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !/^\d{6}$/.test(code)) return;
+    setBusy(true); setError(false);
+    try {
+      if (await verify({ code })) onVerified?.();
+      else setError(true);
+    } catch { setError(true); }
+    finally { setCode(""); setBusy(false); }
+  }
+  return <form className={styles.adminCode} onSubmit={(event) => void submit(event)}>
+    <label>Authenticator code<input type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required value={code} onChange={(event) => setCode(event.target.value)} /></label>
+    <button className={styles.primaryButton} disabled={busy || code.length !== 6}>{busy ? "Verifying…" : "Verify code"}</button>
+    {error && <p role="alert">Code not accepted. Wait for a new code or try again later.</p>}
+  </form>;
+}
 
 function initials(value: string) { return value.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "A"; }
 function title(value: string) { return value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }

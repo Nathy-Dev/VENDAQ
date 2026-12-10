@@ -245,7 +245,10 @@ describe("authenticated WhatsApp ingestion", () => {
     });
   });
 
-  it("analyzes a one-to-one image privately and replies through the authorized assistant path", async () => {
+  it.each([
+    { analysis: "A blue short-sleeve shirt is shown.", requiresReview: false },
+    { analysis: "A blue short-sleeve shirt is shown with a price tag for NGN 15,000.", requiresReview: true },
+  ])("analyzes a private image with commercial review set to $requiresReview", async ({ analysis, requiresReview }) => {
     const harness = createHarness();
     const source = await aiTenant(harness, "image-reply");
     await source.owner.mutation(api.businessProfile.save, {
@@ -267,7 +270,7 @@ describe("authenticated WhatsApp ingestion", () => {
       const url = String(input);
       requests.push({ url, body: init?.body });
       if (url.endsWith("/message/downloadmedia")) return Response.json({ data: { base64: png.toString("base64"), mimetype: "image/png" } });
-      if (url === "https://api.openai.com/v1/responses") return Response.json({ output: [{ content: [{ type: "output_text", text: "A blue short-sleeve shirt is shown. No price is visible. The customer appears to be asking about this product." }] }] });
+      if (url === "https://api.openai.com/v1/responses") return Response.json({ output: [{ content: [{ type: "output_text", text: analysis }] }] });
       if (url === "https://api.groq.com/openai/v1/chat/completions") return Response.json({ choices: [{ message: { content: "Yes, that is a blue short-sleeve shirt. Which size would you like?" } }] });
       if (url.endsWith("/message/presence")) return Response.json({ message: "success" });
       if (url.endsWith("/send/text")) return Response.json({ messageId: "provider-image-reply-1" });
@@ -283,11 +286,11 @@ describe("authenticated WhatsApp ingestion", () => {
     expect(inbound).toMatchObject({
       messageType: "image",
       imageAnalysisState: "completed",
-      imageAnalysis: "A blue short-sleeve shirt is shown. No price is visible. The customer appears to be asking about this product.",
+      imageAnalysis: analysis,
       manualReviewRequired: false,
     });
     expect(inbound?.content).toContain("Customer caption: Do you have this?");
-    expect(outbound).toMatchObject({ content: "Yes, that is a blue short-sleeve shirt. Which size would you like?", messageType: "text" });
+    expect(outbound).toMatchObject({ content: requiresReview ? expect.stringContaining("review") : "Yes, that is a blue short-sleeve shirt. Which size would you like?", messageType: "text" });
     expect(await harness.run((ctx) => ctx.db.query("assistantDispatches").collect())).toEqual([expect.objectContaining({ interactionId: inbound!._id, state: "accepted", providerMessageId: "provider-image-reply-1" })]);
     const visionRequest = requests.find((request) => request.url === "https://api.openai.com/v1/responses")!;
     const providerDownloadRequest = requests.find((request) => request.url.endsWith("/message/downloadmedia"))!;
@@ -298,10 +301,12 @@ describe("authenticated WhatsApp ingestion", () => {
     expect(requests.map((request) => request.url)).toEqual(expect.arrayContaining([
       "https://provider.example.test/message/downloadmedia",
       "https://api.openai.com/v1/responses",
-      "https://api.groq.com/openai/v1/chat/completions",
       "https://provider.example.test/message/presence",
       "https://provider.example.test/send/text",
     ]));
+    expect(requests.some((request) => request.url === "https://api.groq.com/openai/v1/chat/completions")).toBe(!requiresReview);
+    const rescues = await harness.run((ctx) => ctx.db.query("ownerRescueRequests").collect());
+    expect(rescues).toEqual(requiresReview ? [expect.objectContaining({ interactionId: inbound!._id, reason: "high_risk", state: "open" })] : []);
     expect(JSON.stringify(interactions)).not.toContain("private-media.test");
     expect(JSON.stringify(interactions)).not.toContain(png.toString("base64"));
   });
@@ -377,10 +382,16 @@ describe("authenticated WhatsApp ingestion", () => {
   it("canonicalizes private LID messages and names group threads from group metadata", async () => {
     const harness = createHarness();
     const source = await aiTenant(harness);
-    await webhook(harness, message(source, { id: "lid-inbound", chat: "12345@lid", info: { SenderAlt: "2348000000001@s.whatsapp.net" } }));
-    await webhook(harness, message(source, { id: "phone-inbound", chat: "2348000000001@s.whatsapp.net" }));
-    await webhook(harness, message(source, { id: "group-message", chat: "12345@g.us", name: "First Participant", info: { IsGroup: true }, data: { groupData: { Name: "Market Community" } } }));
+    const groupResponse = await webhook(harness, message(source, { id: "group-message", chat: "12345@g.us", name: "First Participant", info: { IsGroup: true }, data: { groupData: { Name: "Market Community" } } }));
+    expect(groupResponse.status).toBe(202);
     await webhook(harness, { event: "Receipt", instanceId: source.instanceId, instanceToken: source.token, state: "Read", data: { Chat: "status@broadcast", Sender: "56789@lid", MessageIDs: ["status-1", "status-2"], Timestamp: new Date().toISOString() } });
+    await drain(harness);
+    const groupEvent = await harness.run((ctx) => ctx.db.query("inboundEvents").collect().then((events) => events.find((event) => event.correlationId === groupResponse.headers.get("X-Correlation-ID"))));
+    expect({ state: groupEvent?.state, code: groupEvent?.errorCode }).toEqual({ state: "processed", code: undefined });
+    const inboundAt = Date.now();
+    await webhook(harness, message(source, { id: "lid-inbound", chat: "12345@lid", info: { SenderAlt: "2348000000001@s.whatsapp.net" }, at: inboundAt }));
+    await drain(harness);
+    await webhook(harness, message(source, { id: "phone-inbound", chat: "2348000000001@s.whatsapp.net", at: inboundAt, content: { conversation: "Thanks for your help." } }));
     await drain(harness);
     expect(await harness.run((ctx) => ctx.db.query("customers").collect())).toHaveLength(2);
     const contacts = await source.owner.query(api.foundation.customers, { businessId: source.businessId });
@@ -388,6 +399,8 @@ describe("authenticated WhatsApp ingestion", () => {
       expect.objectContaining({ identity: "2348000000001@s.whatsapp.net", name: "Synthetic Buyer" }),
       expect.objectContaining({ identity: "12345@g.us", name: "Market Community" }),
     ]));
+    const buyer = contacts.find((contact) => contact.identity === "2348000000001@s.whatsapp.net")!;
+    expect(await source.owner.query(api.foundation.messages, { businessId: source.businessId, customerId: buyer.customerId })).toHaveLength(2);
     const observations = await harness.run((ctx) => ctx.db.query("statusObservations").collect());
     expect(observations).toHaveLength(0);
     const groups = await harness.run((ctx) => ctx.db.query("managedGroups").collect());

@@ -3,6 +3,7 @@ import { internalMutation } from "./_generated/server";
 import { components, internal } from "./_generated/api";
 import { META_HEALTH_MS } from "./lib/meta";
 import { foundationPolicy, logEvent } from "./lib/policy";
+import { eraseContactAliases } from "./lib/contactPrivacy";
 
 export const cancelCustomerTasks = internalMutation({
   args: { customerId: v.id("customers"), since: v.number() }, returns: v.null(),
@@ -47,6 +48,8 @@ export const deleteCustomerBatch = internalMutation({
       await ctx.db.patch(job._id, { state: "dead_letter", errorCode: "INVALID_DELETION_JOB" });
       return null;
     }
+    const moreAliases = job.aliasCleanupJid ? await eraseContactAliases(ctx, job.businessId, job.aliasCleanupJid, true) : false;
+    if (job.aliasCleanupJid && !moreAliases) await ctx.db.patch(job._id, { aliasCleanupJid: undefined });
     const messages = await ctx.db.query("interactions").withIndex("by_customer", (builder) => builder.eq("customerId", job.customerId)).take(foundationPolicy().batchSize);
     for (const message of messages) {
       if (message.businessId !== job.businessId) throw new Error("CROSS_TENANT_DELETION_BLOCKED");
@@ -114,7 +117,7 @@ export const deleteCustomerBatch = internalMutation({
     for (const receipt of receipts) await ctx.db.delete(receipt._id);
     const views = await ctx.db.query("statusObservations").withIndex("by_business_identity", (builder) => builder.eq("businessId", job.businessId).eq("viewerIdentityKey", identityKey)).take(foundationPolicy().batchSize);
     for (const view of views) await ctx.db.delete(view._id);
-    if ([messages, tasks, opportunities, communityOpportunities, labels, actionEvents, attributions, orders, proofs, outcomes, qualifications, events, receipts, views, ...memoryBatches, ...commitmentBatches, ...exceptionBatches, ...rescueBatches].some((batch) => batch.length === foundationPolicy().batchSize)) {
+    if (moreAliases || [messages, tasks, opportunities, communityOpportunities, labels, actionEvents, attributions, orders, proofs, outcomes, qualifications, events, receipts, views, ...memoryBatches, ...commitmentBatches, ...exceptionBatches, ...rescueBatches].some((batch) => batch.length >= foundationPolicy().batchSize)) {
       const scheduledId = await ctx.scheduler.runAfter(0, internal.maintenance.deleteCustomerBatch, args);
       await ctx.db.patch(job._id, { scheduledId, attempts: 1, dueAt: Date.now() });
       return null;
@@ -269,7 +272,16 @@ export const sweep = internalMutation({
       for (const qualification of qualifications) await ctx.db.delete(qualification._id);
       if ([actionEvents, attributions, orders, proofs, qualifications, ...memoryBatches, ...commitmentBatches, ...exceptionBatches, ...rescueBatches].some((batch) => batch.length === batchSize)) continue;
       const conversation = await ctx.db.query("conversations").withIndex("by_customer", (builder) => builder.eq("customerId", customer._id)).unique();
-      if (conversation) await ctx.db.delete(conversation._id);
+      const alias = customer.isGroup ? null : await ctx.db.query("contactAliases").withIndex("by_business_jid", (index) => index.eq("businessId", customer.businessId).eq("jid", customer.phone)).unique();
+      if (alias && alias.jid !== alias.canonicalJid) await ctx.db.delete(alias._id);
+      else if (!customer.isGroup && await eraseContactAliases(ctx, customer.businessId, customer.phone, false)) continue;
+      if (conversation) {
+        if (conversation.agentThreadId) await ctx.runMutation(components.agent.threads.deleteAllForThreadIdAsync, { threadId: conversation.agentThreadId });
+        const outcomes = await ctx.db.query("conversationOutcomes").withIndex("by_conversation_occurred", (index) => index.eq("conversationId", conversation._id)).take(batchSize);
+        for (const outcome of outcomes) await ctx.db.delete(outcome._id);
+        if (outcomes.length === batchSize) continue;
+        await ctx.db.delete(conversation._id);
+      }
       await ctx.db.delete(customer._id);
     }
     const expiredEvents = await ctx.db.query("inboundEvents").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
@@ -282,6 +294,12 @@ export const sweep = internalMutation({
     for (const entry of expiredAudit) await ctx.db.delete(entry._id);
     const expiredAuth = await ctx.db.query("authAttempts").withIndex("by_window", (builder) => builder.lte("windowStart", now - foundationPolicy().authWindowMs)).take(batchSize);
     for (const attempt of expiredAuth) await ctx.db.delete(attempt._id);
+    const expiredSessions = await ctx.db.query("browserSessions").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
+    for (const session of expiredSessions) await ctx.db.delete(session._id);
+    const expiredLinks = await ctx.db.query("authEmailChallenges").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
+    for (const link of expiredLinks) await ctx.db.delete(link._id);
+    const expiredApprovals = await ctx.db.query("adminDeletionApprovals").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
+    for (const approval of expiredApprovals) if (!approval.claimUntil || approval.claimUntil <= now) await ctx.db.delete(approval._id);
     return null;
   },
 });

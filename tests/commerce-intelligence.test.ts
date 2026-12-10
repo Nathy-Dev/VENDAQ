@@ -62,21 +62,68 @@ describe("one-to-one commerce intelligence", () => {
     expect(await harness.query(internal.commerceIntelligence.gateForAssistant, { interactionId: receipt.interactionId })).toMatchObject({ holdingReply: expect.stringContaining("checking") });
   });
 
-  it("grounds the assistant context in active knowledge and verified memory only", async () => {
+  it("requires independent receipt evidence to match the bound order exactly", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "bound-receipt");
+    const receipt = await directInteraction(harness, source, "Payment receipt for NGN 25,000.", { messageType: "image" });
+    const reference = "synthetic-order-123";
+    const { proofId, orderId } = await harness.run(async (ctx) => {
+      const orderId = await ctx.db.insert("orders", { businessId: source.businessId, customerId: receipt.customerId, items: [], totalAmount: 25_000, status: "awaiting_payment", paymentReference: reference, paymentCurrency: "NGN", createdAt: Date.now() });
+      const proofId = await ctx.db.insert("paymentProofs", { businessId: source.businessId, ...receipt, orderId, extractedReference: reference, extractedAmount: 25_000, receiptState: "review_required", verificationState: "pending", createdAt: Date.now(), updatedAt: Date.now() });
+      return { proofId, orderId };
+    });
+    vi.stubEnv("PAYMENT_VERIFICATION_URL", "https://payments.example.test/verify");
+    vi.stubEnv("PAYMENT_VERIFICATION_API_KEY", "synthetic-payment-verification-key");
+    const expected = { orderId, businessId: source.businessId, customerId: receipt.customerId, reference, amountMinor: 2_500_000, currency: "NGN" };
+    const providerRecord = { verified: true, matched: true, status: "success", transactionId: "synthetic-transaction", ...expected };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...providerRecord, amountMinor: 2_000_000 }));
+    await harness.action(internal.commerceIntelligence.verifyPaymentProof, { proofId });
+    expect(await harness.run((ctx) => ctx.db.get(proofId))).toMatchObject({ receiptState: "review_required", verificationState: "mismatch" });
+    expect(await harness.run((ctx) => ctx.db.get(orderId))).toMatchObject({ status: "awaiting_payment" });
+    await harness.run((ctx) => ctx.db.patch(proofId, { verificationState: "pending" }));
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(providerRecord));
+    await harness.action(internal.commerceIntelligence.verifyPaymentProof, { proofId });
+    expect(await harness.run((ctx) => ctx.db.get(proofId))).toMatchObject({ receiptState: "matched", verificationState: "verified", verifiedReference: reference });
+  });
+
+  it("grounds the assistant context in active non-financial knowledge and verified memory only", async () => {
     const harness = createHarness();
     const source = await aiTenant(harness, "grounded-context");
     const interaction = await directInteraction(harness, source, "I wear size 42.");
     await source.owner.mutation(api.commerceIntelligence.saveKnowledge, { businessId: source.businessId, title: "Current price", kind: "price", content: "The blue shoe costs NGN 30,000." });
-    const expired = await source.owner.mutation(api.commerceIntelligence.saveKnowledge, { businessId: source.businessId, title: "Old price", kind: "price", content: "The blue shoe costs NGN 20,000.", expiresAt: Date.now() - 1 });
+    await source.owner.mutation(api.commerceIntelligence.saveKnowledge, { businessId: source.businessId, title: "Active size guide", kind: "faq", content: "Our shoes use EU sizing." });
+    await source.owner.mutation(api.commerceIntelligence.saveKnowledge, { businessId: source.businessId, title: "Old delivery policy", kind: "delivery", content: "We used to deliver on Sundays.", expiresAt: Date.now() - 1 });
     await harness.mutation(internal.commerceIntelligence.captureFromInteraction, { interactionId: interaction.interactionId });
     const [memory] = await harness.run((ctx) => ctx.db.query("customerMemories").collect());
     let context = await harness.query(internal.commerceIntelligence.assistantContext, { businessId: source.businessId, customerId: interaction.customerId, conversationId: interaction.conversationId, now: Date.now() });
-    expect(context.knowledge.map((entry) => entry.title)).toEqual(["Current price"]);
+    expect(context.knowledge.map((entry) => entry.title)).toEqual(["Active size guide"]);
     expect(context.memories).toEqual([]);
     await source.owner.mutation(api.commerceIntelligence.verifyMemory, { businessId: source.businessId, memoryId: memory._id, state: "verified" });
     context = await harness.query(internal.commerceIntelligence.assistantContext, { businessId: source.businessId, customerId: interaction.customerId, conversationId: interaction.conversationId, now: Date.now() });
     expect(context.memories).toEqual([expect.objectContaining({ key: "preferred_size", value: "42", state: "verified" })]);
-    expect(expired).toBeDefined();
+  });
+
+  it("requires new approval when a memory changes and does not relearn a forgotten field", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "memory-review");
+    const interaction = await directInteraction(harness, source, "I wear size 42.");
+    const capture = (content: string) => harness.run((ctx) => ctx.db.patch(interaction.interactionId, { content, timestamp: Date.now() })).then(() => harness.mutation(internal.commerceIntelligence.captureFromInteraction, { interactionId: interaction.interactionId }));
+    const context = () => harness.query(internal.commerceIntelligence.assistantContext, { businessId: source.businessId, customerId: interaction.customerId, conversationId: interaction.conversationId, now: Date.now() });
+    await capture("I wear size 42. My budget is 25000.");
+    const memories = await harness.run((ctx) => ctx.db.query("customerMemories").collect());
+    for (const memory of memories) await source.owner.mutation(api.commerceIntelligence.verifyMemory, { businessId: source.businessId, memoryId: memory._id, state: "verified" });
+    const size = memories.find((memory) => memory.key === "preferred_size")!;
+    expect(memories).toEqual(expect.arrayContaining([expect.objectContaining({ key: "budget" })]));
+    expect((await context()).memories).toEqual([expect.objectContaining({ value: "42" })]);
+    vi.setSystemTime(Date.now() + 1_000);
+    await capture("I wear size 43.");
+    expect((await context()).memories).toEqual([]);
+    expect(await harness.run((ctx) => ctx.db.get(size._id))).toMatchObject({ state: "observed", value: "43" });
+    await source.owner.mutation(api.commerceIntelligence.verifyMemory, { businessId: source.businessId, memoryId: size._id, state: "forgotten" });
+    vi.setSystemTime(Date.now() + 1_000);
+    await capture("I wear size 44.");
+    expect(await harness.run((ctx) => ctx.db.get(size._id))).toMatchObject({ state: "forgotten", value: "" });
+    expect((await context()).memories).toEqual([]);
   });
 
   it("enforces negotiation limits and owner rescue ownership", async () => {
@@ -106,23 +153,21 @@ describe("one-to-one commerce intelligence", () => {
     vi.stubEnv("FOUNDATION_PROVIDER_ENABLED", "true");
     vi.stubEnv("EVOLUTION_GO_URL", "https://provider.example.test");
     vi.stubEnv("EVOLUTION_GO_API_KEY", "synthetic-provider-key");
-    vi.stubEnv("GROQ_API_KEY", "synthetic-groq-key");
-    vi.stubEnv("GROQ_LLM_MODEL", "synthetic-model");
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input) => {
       const url = String(input);
-      if (url === "https://api.groq.com/openai/v1/chat/completions") return Response.json({ choices: [{ message: { content: "I can offer up to 5 percent off for you." } }] });
       if (url.endsWith("/message/presence")) return Response.json({ message: "success" });
       if (url.endsWith("/send/text")) return Response.json({ message: { id: "owner-rescue-message" } });
       throw new Error(`Unexpected request: ${url}`);
     }));
 
-    await source.owner.mutation(api.commerceIntelligence.answerRescue, { businessId: source.businessId, rescueId: rescue._id, answer: "Offer no more than 5 percent." });
+    const answer = "I can offer you 5 percent off this order.";
+    await source.owner.mutation(api.commerceIntelligence.answerRescue, { businessId: source.businessId, rescueId: rescue._id, answer });
     await harness.finishAllScheduledFunctions(() => vi.runAllTimers());
 
-    expect(await harness.run((ctx) => ctx.db.get(rescue._id))).toMatchObject({ state: "answered", ownerAnswer: "Offer no more than 5 percent." });
+    expect(await harness.run((ctx) => ctx.db.get(rescue._id))).toMatchObject({ state: "answered", ownerAnswer: answer });
     const dispatches = await harness.run((ctx) => ctx.db.query("assistantDispatches").collect());
-    expect(dispatches).toEqual([expect.objectContaining({ state: "accepted", kind: "owner_rescue", ownerRescueId: rescue._id, content: "I can offer up to 5 percent off for you." })]);
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(dispatches).toEqual([expect.objectContaining({ state: "accepted", kind: "owner_rescue", ownerRescueId: rescue._id, content: answer })]);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("reopens an owner rescue when customer-reply consent is revoked before delivery", async () => {

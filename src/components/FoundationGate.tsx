@@ -4,9 +4,9 @@ import { Component, type ReactNode, useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import { useConvexAuth } from "convex/react";
-import Link from "next/link";
 import FoundationWorkspace from "./FoundationWorkspace";
 import Brand from "./Brand";
+import DocumentLink from "./DocumentLink";
 import Loader from "./Loader";
 import { buttonClass } from "./dashboard-ui";
 import styles from "./FoundationWorkspace.module.css";
@@ -19,8 +19,6 @@ export function isFoundationRoute(pathname: string): boolean {
   return protectedRoots.some((root) => pathname === root || pathname.startsWith(`${root}/`));
 }
 
-// Preserve existing route implementations without mounting their legacy queries
-// or send controls. Backend phase guards remain the actual security boundary.
 export default function FoundationGate({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   if (!isFoundationRoute(pathname)) return children;
@@ -39,7 +37,7 @@ function FoundationAccess() {
     return () => clearTimeout(timer);
   }, []);
 
-  if (status === "unauthenticated") return <GateMessage title="Sign in to your workspace" description="Your conversations and business records are private. Sign in to pick up where you left off."><Link href="/login" className={buttonClass.primary}>Sign in</Link><Link href="/" className={buttonClass.secondary}>Back to home</Link></GateMessage>;
+  if (status === "unauthenticated") return <GateMessage title="Sign in to your workspace" description="Your conversations and business records are private. Sign in to pick up where you left off."><DocumentLink href="/login" className={buttonClass.primary}>Sign in</DocumentLink><DocumentLink href="/" className={buttonClass.secondary}>Back to home</DocumentLink></GateMessage>;
   if (status === "authenticated" && !session?.user?.id) return <GateMessage title="Please sign in again" description="Your session needs to be renewed to securely open this workspace."><button type="button" className={buttonClass.primary} onClick={() => void signOut({ callbackUrl: "/login" })}>Sign in again</button></GateMessage>;
   if (!isAuthenticated) return timedOut ? <GateMessage title="Workspace connection unavailable" description="Your secure connection couldn't be established. Reload to try again, or ask your administrator to check the authentication setup. No WhatsApp actions have been taken."><button type="button" className={buttonClass.primary} onClick={() => window.location.reload()}>Try again</button><button type="button" className={buttonClass.secondary} onClick={() => void signOut({ callbackUrl: "/login" })}>Sign out</button></GateMessage> : <Loader label="Opening your secure workspace…" />;
   return <LegalAcceptanceGate>{pathname === "/admin" || pathname.startsWith("/admin/") ? <AdminConsole /> : <FoundationWorkspace />}</LegalAcceptanceGate>;
@@ -50,11 +48,11 @@ class FoundationErrorBoundary extends Component<{ children: ReactNode }, { faile
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
-    if (this.state.failed) return <GateMessage title="Workspace unavailable" description="We couldn't load your workspace. The deployment or account migration may need attention. Your existing data has not been removed."><button type="button" className={buttonClass.primary} onClick={() => window.location.reload()}>Retry connection</button><Link href="/" className={buttonClass.secondary}>Back to home</Link></GateMessage>;
+    if (this.state.failed) return <GateMessage title="Workspace unavailable" description="We couldn't load your workspace. The deployment or account migration may need attention. Your existing data has not been removed."><button type="button" className={buttonClass.primary} onClick={() => window.location.reload()}>Retry connection</button><DocumentLink href="/" className={buttonClass.secondary}>Back to home</DocumentLink></GateMessage>;
     return this.props.children;
   }
 }
 
 function GateMessage({ title, description, children }: { title: string; description: string; children: ReactNode }) {
-  return <main className={styles.gate}><section className={styles.gateCard} role="alert"><Link href="/" aria-label="Pipelixr home"><Brand /></Link><h1>{title}</h1><p>{description}</p><div className={styles.actions}>{children}</div></section></main>;
+  return <main className={styles.gate}><section className={styles.gateCard} role="alert"><DocumentLink href="/" aria-label="Pipelixr home"><Brand /></DocumentLink><h1>{title}</h1><p>{description}</p><div className={styles.actions}>{children}</div></section></main>;
 }

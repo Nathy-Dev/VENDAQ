@@ -8,6 +8,12 @@ Start with the [Phase 0 discovery packet](planning/phase-0-discovery.md), [sourc
 
 The production billing subsystem is documented in the [billing production runbook](planning/billing-production-runbook.md). Activation remains gated on live Paystack credentials, a reviewed data migration, and an explicit production deployment approval.
 
+## Production Security
+
+Password signup and recovery use single-use email links from `Pipelixr <verify@pipelixr.com>`. Set `RESEND_API_KEY` only on the production Convex deployment, and set the same canonical HTTPS `AUTH_JWT_ISSUER` in Next.js and Convex. Follow the [security rollout runbook](planning/security-production-runbook.md) for domain verification, all required settings, the one-time sign-in cutover, and old-data cleanup. Admin access and deletion approvals are covered in the [admin dashboard runbook](planning/admin-dashboard-runbook.md).
+
+## WhatsApp Workspace
+
 Phases 4 through 6 add a ranked seller action queue, seller-recorded orders and outcomes, payment reminders, stalled-inquiry actions, conservative revenue measurement, a manual Status viewer list, and connection-risk readiness. Existing broad legacy modules remain fail-closed. No read marking, reactions, presence, customer messaging, automatic outreach, provider-confirmed sends, or independently confirmed recovered revenue is enabled.
 
 Onboarding and **Settings → Connection** offer **Meta Cloud API** (recommended for eligible WhatsApp Business app numbers) and **Evolution Go** (unofficial QR or pairing-code setup). Options are enabled independently on the Convex deployment. Pipelixr does not automatically migrate or replace a provider that still has a connection or an in-progress setup.

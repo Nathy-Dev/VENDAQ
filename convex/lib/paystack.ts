@@ -11,6 +11,7 @@ function secretKey(): string {
 export async function paystackRequest(path: string, init?: { method?: "GET" | "POST"; body?: Record<string, unknown> }): Promise<ProviderObject> {
   const response = await fetch(`${PAYSTACK_BASE_URL}${path}`, {
     method: init?.method ?? "GET",
+    redirect: "error", signal: AbortSignal.timeout(15_000),
     headers: {
       Authorization: `Bearer ${secretKey()}`,
       "Content-Type": "application/json",

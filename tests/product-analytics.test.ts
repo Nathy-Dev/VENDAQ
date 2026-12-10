@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
-import { createHarness, registeredGoogle, tenant } from "./harness";
+import { adminCode, createHarness, registeredGoogle, syntheticAdminSecret, tenant } from "./harness";
 
 describe("product learning and incident measurement", () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -23,9 +23,11 @@ describe("product learning and incident measurement", () => {
 
   it("reports learning metrics and evidence to an authorized admin", async () => {
     vi.stubEnv("ADMIN_USER_IDS", "google:operator");
+    vi.stubEnv("ADMIN_TOTP_SECRETS", JSON.stringify({ "google:operator": syntheticAdminSecret }));
     const harness = createHarness();
     const source = await tenant(harness, "learning-seller");
     const admin = await registeredGoogle(harness, "operator");
+    expect(await admin.action(api.auth.verifyAdmin, { code: adminCode() })).toBe(true);
     const now = Date.now();
     await harness.run(async (ctx) => {
       const metrics = await ctx.db.query("businessProductMetrics").withIndex("by_business", (builder) => builder.eq("businessId", source.businessId)).unique();

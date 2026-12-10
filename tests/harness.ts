@@ -4,16 +4,36 @@ import { vi } from "vitest";
 import schema from "../convex/schema";
 import { api } from "../convex/_generated/api";
 import { encryptSecret, sha256 } from "../convex/lib/crypto";
+import { createHmac } from "node:crypto";
+import type { Id } from "../convex/_generated/dataModel";
 
 // Include generated JS modules so convex-test discovers the real function root.
 const modules = import.meta.glob("../convex/**/*.*s");
 export const createHarness = () => convexTest(schema, modules);
 export type Harness = ReturnType<typeof createHarness>;
 
+export const authServiceIdentity = { subject: "service:auth", issuer: "https://auth.example.test" };
+export const syntheticAuthSource = "a".repeat(64);
+
+export async function browserSession(harness: Harness, identity: { subject: string; issuer: string; email?: string; email_verified?: boolean }, userId: Id<"users">, credentialVersion = 0) {
+  const sessionId = await harness.withIdentity(identity.subject.startsWith("google:") ? identity : authServiceIdentity).mutation(api.users.openSession, { userId, credentialVersion });
+  return { sessionId, client: harness.withIdentity({ ...identity, pipelixr_user_id: userId, pipelixr_session_id: sessionId }) };
+}
+
 export async function registeredGoogle(harness: Harness, label: string) {
-  const identity = { subject: `google:${label}`, issuer: "https://auth.example.test" };
-  const userId = await harness.withIdentity({ ...identity, email: `${label}@example.test`, email_verified: true }).mutation(api.users.upsertGoogleUser, {});
-  return harness.withIdentity({ ...identity, pipelixr_user_id: userId });
+  const identity = { subject: `google:${label}`, issuer: authServiceIdentity.issuer, email: `${label}@example.test`, email_verified: true };
+  const userId = await harness.withIdentity(identity).mutation(api.users.upsertGoogleUser, {});
+  return (await browserSession(harness, identity, userId)).client;
+}
+
+export const syntheticAdminSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+export function adminCode(at = Date.now(), key = "12345678901234567890") {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at / 30_000)));
+  const digest = createHmac("sha1", key).update(counter).digest();
+  const offset = digest[digest.length - 1] & 15;
+  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
 export async function tenant(harness: Harness, label = "seller-one") {

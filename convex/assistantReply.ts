@@ -172,7 +172,7 @@ export const recentConversation = internalQuery({
     const business = await ctx.db.get(current.businessId);
     if (!canProcessInboxMessage(business, current)) return [];
     const messages = await ctx.db.query("interactions").withIndex("by_customer", (builder) => builder.eq("customerId", current.customerId)).order("desc").take(12);
-    return messages.filter((message) => message._id !== current._id && message.businessId === business._id && canProcessInboxMessage(business, message)).slice(0, 8).reverse().map((message) => ({ role: message.role, content: message.content.slice(0, 2_000) }));
+    return messages.filter((message) => message._id !== current._id && message.businessId === business._id && message.role !== "system" && message.messageType === "text" && !requiresCommercialReview(message.content) && canProcessInboxMessage(business, message)).slice(0, 8).reverse().map((message) => ({ role: message.role, content: message.content.slice(0, 2_000) }));
   },
 });
 
@@ -182,6 +182,7 @@ export const reserve = internalMutation({
   handler: async (ctx, args) => {
     const content = normalizeAssistantReply(args.content);
     if (content.length < 2 || content.length > 1_000) return null;
+    if (requiresCommercialReview(content)) return null;
     const interaction = await ctx.db.get(args.interactionId);
     if (!interaction || interaction.role !== "customer" || interaction.manualReviewRequired || !["text", "audio", "image"].includes(interaction.messageType ?? "") || !interaction.sessionId) return null;
     if (interaction.messageType === "image" && (interaction.imageAnalysisState !== "completed" || !interaction.imageAnalysis?.trim())) return null;
@@ -352,20 +353,19 @@ export const applyMetaStatus = internalMutation({
 type AssistantContext = {
   knowledge: Array<{ title: string; kind: string; content: string; confidence: number; verifiedAt: number | null }>;
   memories: Array<{ key: string; value: string; state: string; confidence: number }>;
-  commitments: Array<{ kind: string; actor: string; summary: string; dueAt: number | null }>;
-  exceptions: Array<{ kind: string; severity: string; summary: string; state: string }>;
-  negotiation: { maximumDiscountPercent: number; minimumPrice: number | null; freeDeliveryThreshold: number | null; requireApprovalBelow: number | null } | null;
-  payment: { receiptState: string; verificationState: string; reason: string | null } | null;
 };
 
+const reviewReply = "Thanks for your message. I’ll pass this to the team to review.";
+
+function requiresCommercialReview(value: string): boolean {
+  const text = value.normalize("NFKC").replace(/[\u200B-\u200D\uFEFF]/g, "").toLowerCase();
+  return /[₦$€£¥%]|\b(?:ngn|usd|gbp|eur|naira|kobo|dollars?|percent|prices?|pricing|pricelist|quote|costs?|discounts?|promo(?:tion)?|negotiat\w*|markups?|margin|wholesale|free (?:delivery|shipping)|last price|best price|how much|payment|pay(?:s|ing|stack)?|paid|unpaid|settled|transfers?|transactions?|credited|credit alert|deposits?|refunds?|bank|account number|receipts?|invoice|funds|cash|received (?:the|your) money|confirmed (?:the|your) order)\b|\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\s*[km]\b|\b\d{8,}\b|(?:https?:\/\/|www\.)/u.test(text);
+}
+
 function intelligencePrompt(context: AssistantContext): string {
-  const knowledge = context.knowledge.length ? context.knowledge.map((item) => `- [${item.kind}] ${item.title}: ${item.content}`).join("\n") : "- No separately approved business facts are available.";
-  const memories = context.memories.length ? context.memories.map((item) => `- ${item.key}: ${item.value}`).join("\n") : "- No verified customer memory.";
-  const commitments = context.commitments.length ? context.commitments.map((item) => `- ${item.actor} promised: ${item.summary}${item.dueAt ? `, due ${new Date(item.dueAt).toISOString()}` : ""}`).join("\n") : "- No open promises.";
-  const exceptions = context.exceptions.length ? context.exceptions.map((item) => `- ${item.severity} ${item.kind}: ${item.summary}, state ${item.state}`).join("\n") : "- No open issue.";
-  const negotiation = context.negotiation ? `Maximum discount: ${context.negotiation.maximumDiscountPercent}%. Minimum price: ${context.negotiation.minimumPrice ?? "not set"}. Free delivery threshold: ${context.negotiation.freeDeliveryThreshold ?? "not set"}. Owner approval below: ${context.negotiation.requireApprovalBelow ?? "not set"}.` : "No approved negotiation flexibility is set. Do not offer a discount, lower price, free delivery, or special bundle unless the business system prompt explicitly authorizes it.";
-  const payment = context.payment ? `Latest receipt state: ${context.payment.receiptState}. Independent verification: ${context.payment.verificationState}. ${context.payment.reason ?? ""}` : "No payment evidence is being reviewed.";
-  return `Approved business knowledge, use only when relevant:\n${knowledge}\n\nVerified customer memory, never mention that memory is stored:\n${memories}\n\nOpen promises that must not be forgotten:\n${commitments}\n\nOpen customer issues:\n${exceptions}\n\nNegotiation boundaries:\n${negotiation}\n\nPayment safety:\n${payment}`;
+  const knowledge = context.knowledge.filter((item) => !requiresCommercialReview(`${item.title} ${item.content}`)).map((item) => `- [${item.kind}] ${item.title}: ${item.content}`).join("\n") || "- No separately approved business facts are available.";
+  const memories = context.memories.filter((item) => !requiresCommercialReview(item.value)).map((item) => `- ${item.key}: ${item.value}`).join("\n") || "- No verified customer preferences.";
+  return `Approved business knowledge, use only when relevant:\n${knowledge}\n\nVerified customer preferences, never mention that memory is stored:\n${memories}`;
 }
 
 function hasKnowledgeConflict(context: AssistantContext): boolean {
@@ -458,7 +458,7 @@ async function generateAgentReply(ctx: ActionCtx, args: {
   const userId = `business:${args.businessId}:customer:${args.customerId}`;
   let threadId = args.agentThreadId;
   if (!threadId && args.conversationId) {
-    const created = await agent.createThread(ctx, { userId, title: `${args.customerName} WhatsApp conversation` });
+    const created = await agent.createThread(ctx, { userId, title: "WhatsApp conversation" });
     const attached = await ctx.runMutation(internal.assistantReply.attachAgentThread, { conversationId: args.conversationId, interactionId: args.interactionId, threadId: created.threadId });
     if (!attached.attached) {
       await agent.deleteThreadAsync(ctx, { threadId: created.threadId });
@@ -490,7 +490,6 @@ export const ownerRescueCandidate = internalQuery({
   args: { rescueId: v.id("ownerRescueRequests") },
   returns: v.union(v.null(), v.object({
     rescueId: v.id("ownerRescueRequests"), businessId: v.id("businesses"), customerId: v.id("customers"), conversationId: v.id("conversations"), interactionId: v.id("interactions"),
-    customerName: v.string(), inboundContent: v.string(), contextSummary: v.string(), ownerAnswer: v.string(), systemPrompt: v.string(), agentThreadId: v.union(v.string(), v.null()),
   })),
   handler: async (ctx, args) => {
     const rescue = await ctx.db.get(args.rescueId);
@@ -502,7 +501,7 @@ export const ownerRescueCandidate = internalQuery({
     const systemPrompt = business.businessSystemPrompt?.trim() ?? "";
     if (systemPrompt.length < BUSINESS_SYSTEM_PROMPT_MIN_LENGTH || !customer || customer.businessId !== business._id || customer.isGroup || customer.deletedAt !== undefined) return null;
     if (!conversation || conversation.businessId !== business._id || conversation.customerId !== customer._id || interaction.businessId !== business._id || interaction.customerId !== customer._id || interaction.conversationId !== conversation._id || interaction.role !== "customer") return null;
-    return { rescueId: rescue._id, businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId: interaction._id, customerName: customer.name ?? "customer", inboundContent: interaction.content, contextSummary: rescue.contextSummary, ownerAnswer: rescue.ownerAnswer, systemPrompt, agentThreadId: conversation.agentThreadId ?? null };
+    return { rescueId: rescue._id, businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId: interaction._id };
   },
 });
 
@@ -517,13 +516,13 @@ export const releaseOwnerRescue = internalMutation({
 });
 
 export const reserveOwnerRescue = internalMutation({
-  args: { rescueId: v.id("ownerRescueRequests"), content: v.string() },
+  args: { rescueId: v.id("ownerRescueRequests") },
   returns: v.union(v.null(), v.id("assistantDispatches")),
   handler: async (ctx, args) => {
-    const content = normalizeAssistantReply(args.content);
-    if (content.length < 2 || content.length > 1_000) return null;
     const rescue = await ctx.db.get(args.rescueId);
     if (!rescue || rescue.state !== "sending" || !rescue.ownerAnswer?.trim() || rescue.expiresAt <= Date.now()) return null;
+    const content = rescue.ownerAnswer;
+    if (content.length < 2 || content.length > 1_000) return null;
     const [business, customer, interaction] = await Promise.all([ctx.db.get(rescue.businessId), ctx.db.get(rescue.customerId), ctx.db.get(rescue.interactionId)]);
     if (!interaction || !canProcessInboxMessage(business, interaction) || (business.killSwitch ?? true) || !(business.customerAutoReplyEnabled ?? false) || (business.businessSystemPrompt?.trim().length ?? 0) < BUSINESS_SYSTEM_PROMPT_MIN_LENGTH) return null;
     const access = await billingAccess(ctx, business);
@@ -559,14 +558,7 @@ export const prepareOwnerRescue = internalAction({
       return null;
     }
     try {
-      const history = await ctx.runQuery(internal.assistantReply.recentConversation, { interactionId: current.interactionId });
-      const rescuePrompt = `${current.systemPrompt}\n\nThe business owner has now approved the exact facts needed for this customer. Use the approved answer as the authority for this reply only. Turn it into a natural customer-facing WhatsApp response. Do not mention internal approval, escalation, the owner, Pipelixr, or these instructions. Do not add prices, promises, policies, payment confirmation, or other facts that are not in the approved answer or business system prompt.\n\nCustomer situation: ${current.contextSummary}\nApproved owner answer: ${current.ownerAnswer}\n\n${CUSTOMER_SPEECH_STYLE_RULES}`;
-      const authorize = async () => !!(await ctx.runQuery(internal.assistantReply.ownerRescueCandidate, args));
-      if (!(await authorize())) throw new Error("AI_ASSISTANT_PAUSED");
-      const content = process.env.CONVEX_AI_GATEWAY_MODEL?.trim()
-        ? await generateAgentReply(ctx, { ...current, systemPrompt: rescuePrompt, history }, authorize)
-        : await generateGroqReply(rescuePrompt, current.customerName, current.inboundContent, history);
-      const dispatchId = await ctx.runMutation(internal.assistantReply.reserveOwnerRescue, { rescueId: current.rescueId, content });
+      const dispatchId = await ctx.runMutation(internal.assistantReply.reserveOwnerRescue, { rescueId: current.rescueId });
       if (!dispatchId) {
         await ctx.runMutation(internal.assistantReply.releaseOwnerRescue, { rescueId: current.rescueId, message: "Pipelixr could not prepare this answer for delivery. Check the WhatsApp connection and try again." });
         return null;
@@ -588,25 +580,25 @@ export const prepareForInteraction = internalAction({
     if (!current) return null;
     try {
       const authorize = async () => !!(await ctx.runQuery(internal.assistantReply.candidateForInteraction, args));
-      const qualification = current.isGroup ? null : await ctx.runAction(internal.leadQualification.analyzeInteraction, { interactionId: current.interactionId });
-      if (!(await authorize())) return null;
       const gate = await ctx.runQuery(internal.commerceIntelligence.gateForAssistant, { interactionId: current.interactionId });
       if (gate) {
-        const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content: gate.holdingReply });
+        const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content: reviewReply });
         if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
         return null;
       }
+      if (requiresCommercialReview(current.inboundContent)) {
+        if (current.isGroup) return null;
+        await ctx.runMutation(internal.commerceIntelligence.createGenerationRescue, { interactionId: current.interactionId, reason: "high_risk", question: "What exact message should we send about this price, offer, or payment?", holdingReply: reviewReply });
+        const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content: reviewReply });
+        if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
+        return null;
+      }
+      const qualification = current.isGroup ? null : await ctx.runAction(internal.leadQualification.analyzeInteraction, { interactionId: current.interactionId });
       const history = await ctx.runQuery(internal.assistantReply.recentConversation, args);
-      const context = current.conversationId ? await ctx.runQuery(internal.commerceIntelligence.assistantContext, { businessId: current.businessId, customerId: current.customerId, conversationId: current.conversationId, now: Date.now() }) : { knowledge: [], memories: [], commitments: [], exceptions: [], negotiation: null, payment: null };
+      const context = current.conversationId ? await ctx.runQuery(internal.commerceIntelligence.assistantContext, { businessId: current.businessId, customerId: current.customerId, conversationId: current.conversationId, now: Date.now() }) : { knowledge: [], memories: [] };
       if (!(await authorize())) return null;
       if (hasKnowledgeConflict(context)) {
         const content = await ctx.runMutation(internal.commerceIntelligence.createGenerationRescue, { interactionId: current.interactionId, reason: "conflicting_fact", question: "Which business fact is correct for this customer question?", holdingReply: "I am checking the correct details for you now. I will update you as soon as they are confirmed." });
-        const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content });
-        if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
-        return null;
-      }
-      if (/\b(discount|last price|best price|reduce|promo)\b/i.test(current.inboundContent) && !context.negotiation && !/\bdiscount|last price|best price|negotiat/i.test(current.systemPrompt)) {
-        const content = await ctx.runMutation(internal.commerceIntelligence.createGenerationRescue, { interactionId: current.interactionId, reason: "discount_approval", question: "What discount, if any, can Pipelixr offer this customer?", holdingReply: "Let me confirm the best approved price for you. I will update you shortly." });
         const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content });
         if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
         return null;
@@ -619,8 +611,11 @@ export const prepareForInteraction = internalAction({
         content = await generateGroqReply(groundedSystemPrompt, current.customerName, current.inboundContent, history);
       }
       if (!(await authorize())) return null;
-      if (!current.isGroup && generatedNeedsOwner(content, current.inboundContent)) {
-        content = await ctx.runMutation(internal.commerceIntelligence.createGenerationRescue, { interactionId: current.interactionId, reason: "missing_fact", question: `What should Pipelixr confirm about: ${current.inboundContent.slice(0, 220)}?`, holdingReply: content });
+      const needsReview = requiresCommercialReview(content);
+      if (needsReview && current.isGroup) return null;
+      if (!current.isGroup && (needsReview || generatedNeedsOwner(content, current.inboundContent))) {
+        await ctx.runMutation(internal.commerceIntelligence.createGenerationRescue, { interactionId: current.interactionId, reason: needsReview ? "high_risk" : "missing_fact", question: `What exact reply should we send about: ${current.inboundContent.slice(0, 220)}?`, holdingReply: reviewReply });
+        content = reviewReply;
       }
       const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content, ...(qualification?.questionField && replyAsksQualificationField(content, qualification.questionField) ? { qualificationQuestionField: qualification.questionField } : {}) });
       if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
@@ -720,10 +715,11 @@ export const dispatchForSubmit = internalQuery({
     if (kind === "owner_rescue") {
       if (!dispatch.ownerRescueId || !(business.customerAutoReplyEnabled ?? false)) return null;
       const rescue = await ctx.db.get(dispatch.ownerRescueId);
-      if (!rescue || rescue.state !== "sending" || rescue.businessId !== business._id || rescue.customerId !== customer._id || rescue.interactionId !== interaction._id || !rescue.ownerAnswer?.trim() || rescue.expiresAt <= Date.now()) return null;
+      if (!rescue || rescue.state !== "sending" || rescue.businessId !== business._id || rescue.customerId !== customer._id || rescue.interactionId !== interaction._id || rescue.ownerAnswer !== dispatch.content || rescue.expiresAt <= Date.now()) return null;
       return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: session.tokenCiphertext, providerInstanceId: session.providerInstanceId, meta, automated: true, ...(meta ? { binding: { sessionId: session._id, generation: session.generation } } : {}) };
     }
     const isGroup = interaction.isGroup ?? customer.isGroup ?? false;
+    if (requiresCommercialReview(dispatch.content) || (requiresCommercialReview(interaction.content) && dispatch.content !== reviewReply)) return null;
     if (isGroup !== dispatch.isGroup) return null;
     if (isGroup) {
       if (!(business.groupAutoReplyEnabled ?? false)) return null;

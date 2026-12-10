@@ -15,16 +15,24 @@ export async function trustedIdentity(ctx: Pick<QueryCtx, "auth">): Promise<User
 
 export async function activeIdentity(ctx: IdentityCtx): Promise<UserIdentity | null> {
   const identity = await trustedIdentity(ctx);
-  if (!identity || typeof identity.pipelixr_user_id !== "string") return null;
+  if (!identity || typeof identity.pipelixr_user_id !== "string" || typeof identity.pipelixr_session_id !== "string") return null;
   if (!("db" in ctx)) return await ctx.runQuery(api.users.sessionActive, {}) ? identity : null;
 
+  return await activeBrowserSession(ctx, identity) ? identity : null;
+}
+
+export async function activeBrowserSession(ctx: Pick<QueryCtx, "db">, identity: UserIdentity) {
+  if (typeof identity.pipelixr_user_id !== "string" || typeof identity.pipelixr_session_id !== "string") return null;
   const userId = ctx.db.normalizeId("users", identity.pipelixr_user_id);
+  const sessionId = ctx.db.normalizeId("browserSessions", identity.pipelixr_session_id);
+  const session = sessionId ? await ctx.db.get(sessionId) : null;
+  if (!session || session.expiresAt <= Date.now() || session.userId !== userId || session.subject !== identity.subject) return null;
   const user = userId ? await ctx.db.get(userId) : null;
-  if (!user) return null;
+  if (!user || (user.credentialVersion ?? 0) !== session.credentialVersion) return null;
   if (identity.subject.startsWith("google:")) {
-    return user.googleSubject === identity.subject ? identity : null;
+    return user.googleSubject === identity.subject ? session : null;
   }
-  return !user.googleSubject && user.password && identity.subject === `credentials:${user._id}` ? identity : null;
+  return !user.googleSubject && user.password && user.emailVerified && identity.subject === `credentials:${user._id}` ? session : null;
 }
 
 export async function requireIdentity(ctx: IdentityCtx) {

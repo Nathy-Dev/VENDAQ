@@ -2,6 +2,8 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { foundationPolicy } from "./lib/policy";
 import { TRIAL_DAYS } from "./lib/billingPlans";
+import { directoryContactSuppressed, eraseContactAliases } from "./lib/contactPrivacy";
+import { components } from "./_generated/api";
 
 export const foundationV1 = internalMutation({
   args: { dryRun: v.boolean(), cursor: v.optional(v.string()), scrubLegacyCredentials: v.optional(v.boolean()) },
@@ -101,3 +103,85 @@ export const phase4SellerActions = checkpoint(4, "seller_actions");
 export const phase5Measurement = checkpoint(5, "revenue_attribution");
 // Existing Status observations remain opaque and create no customer records.
 export const phase6Extensions = checkpoint(6, "status_and_risk");
+
+export const scrubLegacyCredentials = internalMutation({
+  args: { dryRun: v.boolean(), cursor: v.optional(v.string()) },
+  returns: v.object({ scanned: v.number(), affected: v.number(), complete: v.boolean(), cursor: v.union(v.string(), v.null()) }),
+  handler: async (ctx, { dryRun, cursor }) => {
+    const page = await ctx.db.query("businesses").paginate({ cursor: cursor ?? null, numItems: 25 });
+    let affected = 0;
+    for (const business of page.page) {
+      if (business.connectionDetails === undefined && business.qrCode === undefined && business.pairingCode === undefined) continue;
+      affected++;
+      if (!dryRun) await ctx.db.patch(business._id, { connectionDetails: undefined, qrCode: undefined, pairingCode: undefined });
+    }
+    return { scanned: page.page.length, affected, complete: page.isDone, cursor: page.isDone ? null : page.continueCursor };
+  },
+});
+
+export const scrubOldSecurityData = internalMutation({
+  args: { dryRun: v.boolean(), cursor: v.optional(v.string()), scope: v.union(v.literal("contactAliases"), v.literal("paymentProofs"), v.literal("customerMemories"), v.literal("conversations"), v.literal("accounts"), v.literal("sessions"), v.literal("verificationTokens")) },
+  returns: v.object({ scanned: v.number(), affected: v.number(), complete: v.boolean(), cursor: v.union(v.string(), v.null()) }),
+  handler: async (ctx, { dryRun, cursor, scope }) => {
+    const options = { cursor: cursor ?? null, numItems: 25 };
+    let affected = 0;
+    if (scope === "accounts") {
+      const page = await ctx.db.query(scope).paginate(options);
+      for (const account of page.page) {
+        if (account.access_token === undefined && account.refresh_token === undefined && account.id_token === undefined) continue;
+        affected++;
+        if (!dryRun) await ctx.db.patch(account._id, { access_token: undefined, refresh_token: undefined, id_token: undefined });
+      }
+      return { scanned: page.page.length, affected, complete: page.isDone, cursor: page.isDone ? null : page.continueCursor };
+    }
+    if (scope === "sessions" || scope === "verificationTokens") {
+      const page = await ctx.db.query(scope).paginate(options);
+      if (!dryRun) for (const record of page.page) await ctx.db.delete(record._id);
+      return { scanned: page.page.length, affected: page.page.length, complete: page.isDone, cursor: page.isDone ? null : page.continueCursor };
+    }
+    if (scope === "contactAliases") {
+      const page = await ctx.db.query("contactAliases").paginate(options);
+      for (const alias of page.page) {
+        if (!await ctx.db.get(alias._id)) continue;
+        if (!await directoryContactSuppressed(ctx, alias.businessId, [alias.jid, alias.canonicalJid], alias.canonicalIdentityKey ? [alias.canonicalIdentityKey] : [], !dryRun)) continue;
+        affected++;
+        if (!dryRun) await eraseContactAliases(ctx, alias.businessId, alias.canonicalJid, true);
+      }
+      return { scanned: page.page.length, affected, complete: page.isDone, cursor: page.isDone ? null : page.continueCursor };
+    }
+    if (scope === "paymentProofs") {
+      const page = await ctx.db.query("paymentProofs").paginate(options);
+      for (const proof of page.page) {
+        if (proof.verificationState !== "verified" || proof.verifiedPaymentKey) continue;
+        affected++;
+        if (dryRun) continue;
+        await ctx.db.patch(proof._id, { verificationState: "unavailable", receiptState: "review_required", verifiedAt: undefined, verificationReason: "Older verification needs manual review.", updatedAt: Date.now() });
+        const rescue = await ctx.db.query("ownerRescueRequests").withIndex("by_interaction", (index) => index.eq("interactionId", proof.interactionId)).first();
+        if (rescue?.reason === "payment_review" && rescue.state === "answered" && rescue.ownerAnswer === "Payment independently verified.") await ctx.db.patch(rescue._id, { state: rescue.expiresAt > Date.now() ? "open" : "expired", ownerAnswer: undefined, answeredAt: undefined, updatedAt: Date.now() });
+      }
+      return { scanned: page.page.length, affected, complete: page.isDone, cursor: page.isDone ? null : page.continueCursor };
+    }
+    if (scope === "customerMemories") {
+      const page = await ctx.db.query("customerMemories").paginate(options);
+      for (const memory of page.page) {
+        if (memory.state === "verified" && memory.approvedValue !== memory.value) {
+          affected++;
+          if (!dryRun) await ctx.db.patch(memory._id, { state: "observed", verifiedAt: undefined, approvedValue: undefined, updatedAt: Date.now() });
+        } else if (memory.state === "forgotten" && (memory.value || memory.sourceInteractionId)) {
+          affected++;
+          if (!dryRun) await ctx.db.patch(memory._id, { value: "", sourceInteractionId: undefined, verifiedAt: undefined, approvedValue: undefined, confidence: 0, updatedAt: Date.now() });
+        }
+      }
+      return { scanned: page.page.length, affected, complete: page.isDone, cursor: page.isDone ? null : page.continueCursor };
+    }
+    const page = await ctx.db.query("conversations").paginate(options);
+    for (const conversation of page.page) {
+      if (!conversation.agentThreadId) continue;
+      const thread = await ctx.runQuery(components.agent.threads.getThread, { threadId: conversation.agentThreadId });
+      if (!thread || thread.title === "WhatsApp conversation") continue;
+      affected++;
+      if (!dryRun) await ctx.runMutation(components.agent.threads.updateThread, { threadId: conversation.agentThreadId, patch: { title: "WhatsApp conversation" } });
+    }
+    return { scanned: page.page.length, affected, complete: page.isDone, cursor: page.isDone ? null : page.continueCursor };
+  },
+});

@@ -36,7 +36,7 @@ export function foundationPolicy() {
     healthIntervalMs: setting("FOUNDATION_HEALTH_INTERVAL_MS", 60000, 60000, 3600000),
     authWindowMs: setting("FOUNDATION_AUTH_WINDOW_MS", 900000, 60000, 3600000),
     authAccountLimit: setting("FOUNDATION_AUTH_ACCOUNT_LIMIT", 10, 1, 100),
-    authGlobalLimit: setting("FOUNDATION_AUTH_GLOBAL_LIMIT", 200, 10, 10000),
+    authSourceLimit: setting("FOUNDATION_AUTH_SOURCE_LIMIT", 40, 10, 1000),
     responseWindowMinutes: setting("PHASE2_RESPONSE_WINDOW_MINUTES", 120, 15, 1440),
     followUpCooldownMinutes: setting("PHASE3_COOLDOWN_MINUTES", 1440, 15, 43200),
     dailySuggestionCap: setting("PHASE3_DAILY_SUGGESTION_CAP", 20, 1, 100),
@@ -55,10 +55,6 @@ export function foundationPolicy() {
     assistantDailySendCap: setting("ASSISTANT_DAILY_SEND_CAP", 50, 1, 5000),
     assistantTargetCooldownSeconds: setting("ASSISTANT_TARGET_COOLDOWN_SECONDS", 30, 0, 300),
   };
-}
-
-export function blockLegacyOperation(): void {
-  throw new ConvexError({ code: "PHASE_DISABLED", message: "This legacy operation is disabled outside the approved Phase 6 manual-first boundary." });
 }
 
 export function assertNoOutbound(operation: string): void {

@@ -138,7 +138,7 @@ describe("production billing", () => {
     const body = JSON.stringify({ event: "charge.success", data: {} });
     const unsigned = await harness.fetch("/api/webhook/paystack", { method: "POST", body });
     expect(unsigned.status).toBe(401);
-    const oversized = await harness.fetch("/api/webhook/paystack", { method: "POST", headers: { "content-length": "256001" }, body });
+    const oversized = await harness.fetch("/api/webhook/paystack", { method: "POST", headers: { "content-type": "application/json", "content-length": "256001", "x-paystack-signature": "0".repeat(128) }, body });
     expect(oversized.status).toBe(413);
   });
 
@@ -159,13 +159,35 @@ describe("production billing", () => {
     const harness = createHarness();
     const source = await tenant(harness, "webhook-mismatch");
     await harness.mutation(internal.billing.prepareCheckout, { ownerId: "google:webhook-mismatch", reference: "px_webhook_mismatch", plan: "starter", billingInterval: "monthly", providerPlanCode: "PLN_starter", amountKobo: BILLING_PLANS.starter.monthlyAmountKobo });
-    const event = { eventDigest: "mismatch-digest", eventType: "charge.success", reference: "px_webhook_mismatch", currency: "NGN", paidAt: Date.now(), providerPlanCode: "PLN_starter", amountKobo: 100 };
+    const event = { eventDigest: "mismatch-digest", eventType: "charge.success", status: "success", reference: "px_webhook_mismatch", currency: "NGN", paidAt: Date.now(), providerPlanCode: "PLN_starter", amountKobo: 100 };
     expect(await harness.mutation(internal.billing.processWebhook, event)).toEqual({ processed: false });
     expect(await harness.mutation(internal.billing.processWebhook, event)).toEqual({ processed: false });
     const events = await harness.run((ctx) => ctx.db.query("billingWebhookEvents").collect());
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ state: "failed", code: "BILLING_PAYMENT_MISMATCH" });
     expect((await source.owner.query(api.billing.overview, { now: Date.now() }))?.plan).toBe("trial");
+  });
+
+  it("extends access exactly once for a new renewal bound to the right subscription", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "renewal-check");
+    const amountKobo = BILLING_PLANS.starter.monthlyAmountKobo;
+    const providerPlanCode = "PLN_starter";
+    const providerSubscriptionCode = "SUB_renewal_check";
+    const providerCustomerCode = "CUS_renewal_check";
+    const reference = "px_initial_renewal_check";
+    await harness.mutation(internal.billing.prepareCheckout, { ownerId: "google:renewal-check", reference, plan: "starter", billingInterval: "monthly", providerPlanCode, amountKobo });
+    await harness.mutation(internal.billing.reconcileVerifiedPayment, { reference, amountKobo, currency: "NGN", paidAt: Date.now(), providerPlanCode, providerSubscriptionCode, providerCustomerCode });
+    const initialEnd = periodEndFrom(Date.now(), "monthly");
+    vi.setSystemTime(initialEnd);
+    const renewal = { eventType: "charge.success", status: "success", reference: "px_renewal_check", transactionId: "renewal-transaction", amountKobo, currency: "NGN", paidAt: Date.now(), providerPlanCode, providerSubscriptionCode, providerCustomerCode };
+    const currentSubscription = () => harness.run((ctx) => ctx.db.query("businessSubscriptions").withIndex("by_business", (index) => index.eq("businessId", source.businessId)).unique());
+    expect(await harness.mutation(internal.billing.processWebhook, { ...renewal, eventDigest: "different-customer", providerCustomerCode: "CUS_unrelated" })).toEqual({ processed: false });
+    expect((await currentSubscription())?.currentPeriodEnd).toBe(initialEnd);
+    expect(await harness.mutation(internal.billing.processWebhook, { ...renewal, eventDigest: "renewal-first" })).toEqual({ processed: true });
+    expect(await harness.mutation(internal.billing.processWebhook, { ...renewal, eventDigest: "renewal-redelivery" })).toEqual({ processed: true });
+    expect((await currentSubscription())?.currentPeriodEnd).toBe(periodEndFrom(initialEnd, "monthly"));
+    expect(await harness.run((ctx) => ctx.db.query("billingPayments").collect())).toHaveLength(2);
   });
 
   it("expires access and disables automation after the period and grace end", async () => {

@@ -65,9 +65,9 @@ describe("public UI", () => {
     expect(html).toContain('aria-label="Show password"');
   });
 
-  it("states the actual signup password minimum", () => {
+  it("asks for email before letting a new user choose a password", () => {
     const html = renderToStaticMarkup(<AuthScreen mode="signup" />);
-    expect(html).toContain('minLength="12"');
-    expect(html).toContain("At least 12 characters. Maximum 72 bytes.");
+    expect(html).toContain('autoComplete="email"');
+    expect(html).not.toContain('type="password"');
   });
 });

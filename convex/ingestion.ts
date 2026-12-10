@@ -10,6 +10,24 @@ import { BUSINESS_SYSTEM_PROMPT_MIN_LENGTH, STATUS_TO_CASH_ENABLED } from "./lib
 import { recordBusinessActivity, recordConnectionTransition, recordResponseTime } from "./productAnalytics";
 import { COMMUNICATION_POLICY_VERSION, isMarketingOptInKeyword, isOptOutKeyword } from "./lib/compliance";
 import { activeMessageAiEpoch, canProcessInboxMessage } from "./lib/inboxAi";
+import { identityDigest } from "./lib/crypto";
+import { suppressIdentity, suppressionFor } from "./lib/contactPrivacy";
+
+async function messageSuppressed(ctx: MutationCtx, businessId: Parameters<typeof suppressionFor>[1], payload: Extract<Infer<typeof normalizedEvent>, { kind: "message" }>) {
+  const keys = new Set([payload.identityKey]);
+  let suppressed = Boolean(await suppressionFor(ctx, businessId, payload.identityKey));
+  if (payload.isGroup) return suppressed;
+  for (const jid of [payload.chat, ...(payload.aliasJids ?? [])]) {
+    if (jid !== payload.chat) keys.add(await identityDigest(businessId, jid));
+    const alias = await ctx.db.query("contactAliases").withIndex("by_business_jid", (index) => index.eq("businessId", businessId).eq("jid", jid)).unique();
+    if (alias) keys.add(alias.canonicalIdentityKey ?? await identityDigest(businessId, alias.canonicalJid));
+  }
+  if (!suppressed) for (const key of keys) {
+    if (key !== payload.identityKey && await suppressionFor(ctx, businessId, key)) { suppressed = true; break; }
+  }
+  if (suppressed) for (const key of keys) await suppressIdentity(ctx, businessId, key);
+  return suppressed;
+}
 
 const enqueueArgs = v.object({ sessionId: v.id("whatsappSessions"), generation: v.number(), tokenHash: v.string(), eventKey: v.string(), correlationId: v.string(), payload: normalizedEvent, receivedAt: v.optional(v.number()), observedAiEpoch: v.optional(v.union(v.number(), v.null())), quarantineCode: v.optional(v.string()) });
 
@@ -61,7 +79,7 @@ async function enqueueEvent(ctx: MutationCtx, args: Infer<typeof enqueueArgs>, m
     const existing = await ctx.db.query("inboundEvents").withIndex("by_session_key", (builder) => builder.eq("sessionId", session._id).eq("eventKey", eventKey)).unique();
     if (existing) return { eventId: existing._id, duplicate: true, correlationId: existing.correlationId };
     const identityKey = args.payload.kind === "message" || args.payload.kind === "receipt" || args.payload.kind === "metaContact" ? args.payload.identityKey : undefined;
-    const suppression = identityKey ? await ctx.db.query("privacySuppressions").withIndex("by_business_identity", (builder) => builder.eq("businessId", session.businessId).eq("identityKey", identityKey)).unique() : null;
+    const suppression = args.payload.kind === "message" ? await messageSuppressed(ctx, session.businessId, args.payload) : identityKey ? await suppressionFor(ctx, session.businessId, identityKey) : null;
     // Never persist a new content copy after this contact requested deletion.
     const payload = suppression ? { kind: "ignored" as const, reason: "CONTACT_DELETED" } : { ...args.payload };
     const eligibleEpoch = payload.kind === "message" && !payload.historical && args.receivedAt !== undefined ? activeMessageAiEpoch(business, Math.min(payload.eventAt, args.receivedAt)) : null;
@@ -125,7 +143,7 @@ export const applyEvent = internalMutation({
       return null;
     }
     if (payload.kind === "message") {
-      const suppression = await ctx.db.query("privacySuppressions").withIndex("by_business_identity", (builder) => builder.eq("businessId", business._id).eq("identityKey", payload.identityKey)).unique();
+      const suppression = await messageSuppressed(ctx, business._id, payload);
       // Reject old replay after both inbox and conversation retention expire.
       const tooOld = payload.eventAt + (business.messageRetentionDays ?? foundationPolicy().messageRetentionDays) * 86400000 <= Date.now();
       if (!payload.identityKey || suppression || (!payload.historical && payload.eventAt < (session.provider === "meta" ? Math.floor(session.consentAt / 1000) * 1000 : session.consentAt)) || tooOld) {
@@ -290,7 +308,7 @@ export const applyEvent = internalMutation({
       }
     } else if (payload.kind === "metaContact") {
       const alias = await ctx.db.query("contactAliases").withIndex("by_business_jid", (builder) => builder.eq("businessId", business._id).eq("jid", payload.chat)).unique();
-      const suppression = await ctx.db.query("privacySuppressions").withIndex("by_business_identity", (builder) => builder.eq("businessId", business._id).eq("identityKey", alias?.canonicalIdentityKey ?? payload.identityKey)).unique();
+      const suppression = await suppressionFor(ctx, business._id, payload.identityKey) || (alias && await suppressionFor(ctx, business._id, alias.canonicalIdentityKey ?? await identityDigest(business._id, alias.canonicalJid)));
       if (!suppression && payload.eventAt >= (alias?.metaContactAt ?? 0)) {
         if (alias) await ctx.db.patch(alias._id, { name: payload.removed ? undefined : payload.name, metaContactAt: payload.eventAt, updatedAt: Date.now() });
         else await ctx.db.insert("contactAliases", { businessId: business._id, jid: payload.chat, canonicalJid: payload.chat, canonicalIdentityKey: payload.identityKey, ...(payload.removed ? {} : { name: payload.name }), metaContactAt: payload.eventAt, updatedAt: Date.now() });

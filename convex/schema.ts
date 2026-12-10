@@ -188,6 +188,8 @@ export default defineSchema({
       v.literal("cancelled")
     ),
     paymentLink: v.optional(v.string()),
+    paymentReference: v.optional(v.string()),
+    paymentCurrency: v.optional(v.literal("NGN")),
     createdAt: v.number(),
     updatedAt: v.optional(v.number()),
     sourceTaskId: v.optional(v.id("followUpTasks")),
@@ -601,6 +603,7 @@ export default defineSchema({
     image: v.optional(v.string()),
     password: v.optional(v.string()), // Added for Credentials provider
     googleSubject: v.optional(v.string()),
+    credentialVersion: v.optional(v.number()),
   })
     .index("by_email", ["email"])
     .index("by_google_subject_and_email", ["googleSubject", "email"]),
@@ -634,6 +637,27 @@ export default defineSchema({
     token: v.string(),
     expires: v.number(),
   }).index("by_identifier_and_token", ["identifier", "token"]),
+
+  browserSessions: defineTable({
+    userId: v.id("users"), subject: v.string(), credentialVersion: v.number(),
+    authenticatedAt: v.number(), expiresAt: v.number(), adminVerifiedAt: v.optional(v.number()), adminFactorFingerprint: v.optional(v.string()),
+  }).index("by_user", ["userId"]).index("by_expiry", ["expiresAt"]),
+
+  authEmailChallenges: defineTable({
+    email: v.string(), userId: v.optional(v.id("users")),
+    purpose: v.union(v.literal("signup"), v.literal("reset")), tokenHash: v.string(), sealedToken: v.string(),
+    requestedAt: v.number(), expiresAt: v.number(),
+  }).index("by_email_purpose", ["email", "purpose"]).index("by_token", ["tokenHash"]).index("by_expiry", ["expiresAt"]),
+
+  adminFactors: defineTable({
+    subject: v.string(), lastStep: v.number(),
+  }).index("by_subject", ["subject"]),
+
+  adminDeletionApprovals: defineTable({
+    businessId: v.id("businesses"), businessName: v.string(), requestedBy: v.string(),
+    expiresAt: v.number(), approvedBy: v.optional(v.string()), claimUntil: v.optional(v.number()),
+    requesterFingerprint: v.optional(v.string()), approverFingerprint: v.optional(v.string()),
+  }).index("by_business", ["businessId"]).index("by_expiry", ["expiresAt"]),
 
   whatsappSessions: defineTable(sessionFields)
     .index("by_business", ["businessId"])
@@ -778,6 +802,7 @@ export default defineSchema({
     businessId: v.id("businesses"), customerId: v.id("customers"), requestedAt: v.number(),
     state: v.union(v.literal("pending"), v.literal("done"), v.literal("dead_letter")), completedAt: v.optional(v.number()),
     attempts: v.number(), dueAt: v.number(), scheduledId: v.optional(v.id("_scheduled_functions")), errorCode: v.optional(v.string()),
+    aliasCleanupJid: v.optional(v.string()),
   }).index("by_customer", ["customerId"]).index("by_state", ["state", "dueAt"]).index("by_business", ["businessId"]),
   deliveryReceipts: defineTable({
     businessId: v.id("businesses"), sessionId: v.id("whatsappSessions"), messageId: v.string(),
@@ -883,6 +908,7 @@ export default defineSchema({
     paidAt: v.optional(v.number()),
     createdAt: v.number(),
   }).index("by_provider_reference", ["provider", "reference"])
+    .index("by_provider_transaction", ["provider", "providerTransactionId"])
     .index("by_business", ["businessId"])
     .index("by_business_created", ["businessId", "createdAt"])
     .index("by_status_created", ["status", "createdAt"]),
@@ -977,6 +1003,7 @@ export default defineSchema({
     confidence: v.number(),
     lastObservedAt: v.number(),
     verifiedAt: v.optional(v.number()),
+    approvedValue: v.optional(v.string()),
     expiresAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -1026,12 +1053,16 @@ export default defineSchema({
     verificationProvider: v.optional(v.string()),
     verificationReason: v.optional(v.string()),
     verifiedAt: v.optional(v.number()),
+    verifiedPaymentKey: v.optional(v.string()),
+    verifiedReference: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_interaction", ["interactionId"])
     .index("by_business", ["businessId"])
     .index("by_business_verification_updated", ["businessId", "verificationState", "updatedAt"])
     .index("by_customer_created", ["customerId", "createdAt"])
+    .index("by_business_verified_reference", ["businessId", "verifiedReference"])
+    .index("by_verified_payment_key", ["verifiedPaymentKey"])
     .index("by_business_fingerprint", ["businessId", "duplicateFingerprint"]),
 
   commerceExceptions: defineTable({
@@ -1236,6 +1267,8 @@ export default defineSchema({
     .index("by_created", ["createdAt"]),
 
   adminAccountDeletionJobs: defineTable({
+    approvedBy: v.optional(v.string()),
+    cleanupUserId: v.optional(v.id("users")),
     businessId: v.id("businesses"),
     businessName: v.string(),
     ownerId: v.string(),

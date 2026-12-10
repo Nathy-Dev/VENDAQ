@@ -1,9 +1,9 @@
 import { v } from "convex/values";
 import { ConvexError } from "convex/values";
-import { action, query, type QueryCtx } from "./_generated/server";
+import { action, mutation, query, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { adminAccessConfigured, isAdmin, requireAdmin } from "./lib/adminAuthorization";
+import { adminFactorFingerprint, adminStatus, canDeleteAsAdmin, requireAdmin } from "./lib/adminAuthorization";
 import { decryptSecret } from "./lib/crypto";
 import { paystackRequest } from "./lib/paystack";
 import { isAiAssistantEnabled } from "./lib/inboxAi";
@@ -77,8 +77,8 @@ function planMrr(subscription: Doc<"businessSubscriptions">) {
 
 export const access = query({
   args: {},
-  returns: v.object({ isAdmin: v.boolean(), configured: v.boolean() }),
-  handler: async (ctx) => ({ isAdmin: await isAdmin(ctx), configured: adminAccessConfigured() }),
+  returns: v.object({ isAdmin: v.boolean(), configured: v.boolean(), canDelete: v.boolean(), needsMfa: v.boolean(), needsSignIn: v.boolean(), deletionFresh: v.boolean() }),
+  handler: adminStatus,
 });
 
 export const overview = query({
@@ -422,19 +422,54 @@ export const deletionStatus = query({
   },
 });
 
-export const requestAccountDeletion = action({
+export const deletionApproval = query({
+  args: { businessId: v.id("businesses") },
+  returns: v.union(v.null(), v.object({ canApprove: v.boolean(), expiresAt: v.number() })),
+  handler: async (ctx, { businessId }) => {
+    const identity = await requireAdmin(ctx);
+    if (!(await adminStatus(ctx)).canDelete) return null;
+    const pending = await ctx.db.query("adminDeletionApprovals").withIndex("by_business", (index) => index.eq("businessId", businessId)).unique();
+    if (!pending || pending.expiresAt <= Date.now() || !canDeleteAsAdmin(pending.requestedBy) || !pending.requesterFingerprint || pending.requesterFingerprint !== await adminFactorFingerprint(pending.requestedBy)) return null;
+    return { canApprove: pending.requestedBy !== identity.subject, expiresAt: pending.expiresAt };
+  },
+});
+
+export const requestAccountDeletion = mutation({
+  args: { businessId: v.id("businesses"), confirmation: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const identity = await requireAdmin(ctx, true);
+    const business = await ctx.db.get(args.businessId);
+    if (!business) throw new ConvexError({ code: "BUSINESS_NOT_FOUND" });
+    if (args.confirmation !== business.name) throw new ConvexError({ code: "DELETION_CONFIRMATION_MISMATCH" });
+    const requesterFingerprint = await adminFactorFingerprint(identity.subject);
+    if (!requesterFingerprint) throw new ConvexError({ code: "ADMIN_FORBIDDEN" });
+    const now = Date.now();
+    const prior = await ctx.db.query("adminDeletionApprovals").withIndex("by_business", (index) => index.eq("businessId", args.businessId)).unique();
+    if (prior && ((prior.claimUntil ?? 0) > now || (prior.expiresAt > now && canDeleteAsAdmin(prior.requestedBy) && prior.requesterFingerprint && prior.requesterFingerprint === await adminFactorFingerprint(prior.requestedBy)))) return null;
+    if (prior) await ctx.db.delete(prior._id);
+    await ctx.db.insert("adminDeletionApprovals", { businessId: args.businessId, businessName: business.name, requestedBy: identity.subject, requesterFingerprint, expiresAt: now + 30 * 60_000 });
+    return null;
+  },
+});
+
+export const approveAccountDeletion = action({
   args: { businessId: v.id("businesses"), confirmation: v.string() },
   returns: v.id("adminAccountDeletionJobs"),
   handler: async (ctx, args): Promise<Id<"adminAccountDeletionJobs">> => {
-    const identity = await requireAdmin(ctx);
-    const preparation = await ctx.runQuery(internal.adminDeletion.accountDeletionPreparation, { businessId: args.businessId });
-    if (!preparation) throw new ConvexError({ code: "BUSINESS_NOT_FOUND" });
-    if (args.confirmation !== preparation.businessName) throw new ConvexError({ code: "DELETION_CONFIRMATION_MISMATCH" });
-    if (preparation.subscriptionStatus && ["active", "past_due", "cancel_at_period_end"].includes(preparation.subscriptionStatus)) {
-      if (!preparation.subscriptionCode || !preparation.emailTokenCiphertext) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
-      const emailToken = await decryptSecret(preparation.emailTokenCiphertext, `billing:${preparation.businessId}:paystack-email-token`);
-      await paystackRequest("/subscription/disable", { method: "POST", body: { code: preparation.subscriptionCode, token: emailToken } });
+    const approval = await ctx.runMutation(internal.adminDeletion.claimApproval, args);
+    try {
+      const preparation = await ctx.runQuery(internal.adminDeletion.accountDeletionPreparation, { businessId: args.businessId });
+      if (!preparation) throw new ConvexError({ code: "BUSINESS_NOT_FOUND" });
+      if (preparation.subscriptionStatus && ["active", "past_due", "cancel_at_period_end"].includes(preparation.subscriptionStatus)) {
+        if (!preparation.subscriptionCode || !preparation.emailTokenCiphertext) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
+        const emailToken = await decryptSecret(preparation.emailTokenCiphertext, `billing:${preparation.businessId}:paystack-email-token`);
+        await paystackRequest("/subscription/disable", { method: "POST", body: { code: preparation.subscriptionCode, token: emailToken } });
+      }
+      return await ctx.runMutation(internal.adminDeletion.beginAccountDeletion, { businessId: args.businessId, requestedBy: approval.requestedBy, approvalId: approval.id, approvalLease: approval.claimUntil });
+    } catch (error) {
+      await ctx.runMutation(internal.adminDeletion.releaseApproval, { id: approval.id, claimUntil: approval.claimUntil });
+      throw error;
     }
-    return await ctx.runMutation(internal.adminDeletion.beginAccountDeletion, { businessId: args.businessId, requestedBy: identity.subject });
   },
 });

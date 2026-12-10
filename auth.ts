@@ -1,22 +1,23 @@
 import NextAuth from "next-auth";
 import Google from "next-auth/providers/google";
 import Credentials from "next-auth/providers/credentials";
-import { ConvexHttpClient } from "convex/browser";
 import { api } from "./convex/_generated/api";
+import type { Id } from "./convex/_generated/dataModel";
 import { mintConvexToken } from "./src/lib/convex-auth";
+import { authClient, authService, authSource } from "./src/lib/auth-service";
 
 declare module "next-auth" {
   interface Session {
     convexUserId?: string;
+    convexSessionId?: string;
+  }
+  interface User {
+    credentialVersion?: number;
   }
 }
 
-const convex = new ConvexHttpClient(
-  process.env.NEXT_PUBLIC_CONVEX_URL || "https://dummy.convex.cloud"
-);
-
 export const { handlers, auth, signIn, signOut } = NextAuth({
-  session: { strategy: "jwt" },
+  session: { strategy: "jwt", maxAge: 7 * 24 * 60 * 60 },
   providers: [
     Google({
       clientId: process.env.AUTH_GOOGLE_ID,
@@ -28,15 +29,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         email: { label: "Email", type: "email" },
         password: { label: "Password", type: "password" },
       },
-      async authorize(credentials) {
-        if (!credentials?.email || !credentials?.password) {
+      async authorize(credentials, request) {
+        if (typeof credentials?.email !== "string" || typeof credentials?.password !== "string") {
           return null;
         }
 
         try {
-          const user = await convex.action(api.auth.verifyUser, {
-            email: credentials.email as string,
-            password: credentials.password as string,
+          const source = authSource(request);
+          if (!source) return null;
+          const user = await (await authService()).action(api.auth.verifyUser, {
+            email: credentials.email,
+            password: credentials.password,
+            source,
           });
 
           if (user) {
@@ -63,24 +67,25 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             name: user.name,
             image: user.image,
           });
-          token.convexUserId = await new ConvexHttpClient(convex.url, { auth: convexToken }).mutation(api.users.upsertGoogleUser, {});
+          const client = authClient(convexToken);
+          const userId = await client.mutation(api.users.upsertGoogleUser, {});
+          token.convexUserId = userId;
+          token.convexSessionId = await client.mutation(api.users.openSession, { userId, credentialVersion: 0 });
           token.id = subject;
-        } else if (account.provider === "credentials" && user.id) {
+        } else if (account.provider === "credentials" && user.id && typeof user.credentialVersion === "number") {
           token.convexUserId = user.id;
           token.id = `credentials:${user.id}`;
+          token.convexSessionId = await (await authService()).mutation(api.users.openSession, { userId: user.id as Id<"users">, credentialVersion: user.credentialVersion });
         } else {
           return null;
         }
         return token;
       }
 
-      if (typeof token.id !== "string" || !/^(google|credentials):.+$/.test(token.id) || typeof token.convexUserId !== "string" || !token.convexUserId) return null;
+      if (typeof token.id !== "string" || !/^(google|credentials):.+$/.test(token.id) || typeof token.convexUserId !== "string" || typeof token.convexSessionId !== "string") return null;
       try {
-        const convexToken = await mintConvexToken(token.id, { userId: token.convexUserId });
-        const client = new ConvexHttpClient(convex.url, {
-          auth: convexToken,
-          fetch: (input, init) => fetch(input, { ...init, cache: "no-store", signal: AbortSignal.timeout(5000) }),
-        });
+        const convexToken = await mintConvexToken(token.id, { userId: token.convexUserId, sessionId: token.convexSessionId });
+        const client = authClient(convexToken);
         return await client.query(api.users.sessionActive, {}) ? token : null;
       } catch {
         console.error("Session validation unavailable");
@@ -88,13 +93,25 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       }
     },
     async session({ session, token }) {
-      if (session.user && typeof token.id === "string" && /^(google|credentials):.+$/.test(token.id) && typeof token.convexUserId === "string") {
+      if (session.user && typeof token.id === "string" && /^(google|credentials):.+$/.test(token.id) && typeof token.convexUserId === "string" && typeof token.convexSessionId === "string") {
         session.user.id = token.id as string;
         session.convexUserId = token.convexUserId;
+        session.convexSessionId = token.convexSessionId;
       } else if (session.user) {
         session.user.id = "";
       }
       return session;
+    },
+  },
+  events: {
+    async signOut(message) {
+      const token = "token" in message ? message.token : null;
+      if (typeof token?.id !== "string" || typeof token.convexUserId !== "string" || typeof token.convexSessionId !== "string") return;
+      try {
+        await (await authService()).mutation(api.users.endSession, { subject: token.id, userId: token.convexUserId as Id<"users">, sessionId: token.convexSessionId as Id<"browserSessions"> });
+      } catch {
+        console.error("session_revocation_failed");
+      }
     },
   },
   pages: {

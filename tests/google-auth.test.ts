@@ -1,4 +1,5 @@
 import { Auth } from "@auth/core";
+import bcrypt from "bcryptjs";
 import { generateKeyPairSync } from "node:crypto";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import NextAuth, { type NextAuthConfig } from "next-auth";
@@ -8,7 +9,7 @@ import "../auth";
 import { api } from "../convex/_generated/api";
 import { GET as getConvexToken } from "../src/app/api/auth/convex-token/route";
 import { publicJwks } from "../src/lib/convex-auth";
-import { createHarness } from "./harness";
+import { authServiceIdentity, browserSession, createHarness, syntheticAuthSource } from "./harness";
 
 const { readAuthSession } = vi.hoisted(() => ({ readAuthSession: vi.fn() }));
 vi.mock("next-auth", () => ({ default: vi.fn(() => ({ auth: readAuthSession })) }));
@@ -41,10 +42,12 @@ describe("Google sign-in provisioning", () => {
   it("sends verified profile claims to Convex and keeps the existing session subject", async () => {
     configureSigningKey();
     const userId = "synthetic-google-user";
-    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ status: "success", value: userId }));
+    const sessionId = "synthetic-browser-session";
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ status: "success", value: userId })).mockResolvedValueOnce(Response.json({ status: "success", value: sessionId }));
 
-    await expect(callbacks!.jwt!({ ...googleSignIn, token: {} })).resolves.toMatchObject({ id: googleIdentity.subject, convexUserId: userId });
-    expect(fetch).toHaveBeenCalledTimes(1);
+    await expect(callbacks!.jwt!({ ...googleSignIn, token: {} })).resolves.toMatchObject({ id: googleIdentity.subject, convexUserId: userId, convexSessionId: sessionId });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(vi.mocked(fetch).mock.calls[1][1]?.body as string)).toMatchObject({ path: "users:openSession" });
     const [url, request] = vi.mocked(fetch).mock.calls[0];
     expect(url).toMatch(/\/api\/mutation$/);
     expect(JSON.parse(request?.body as string)).toMatchObject({ path: "users:upsertGoogleUser" });
@@ -111,9 +114,9 @@ describe("Google sign-in provisioning", () => {
     const harness = createHarness();
     await harness.withIdentity(googleIdentity).mutation(api.users.upsertGoogleUser, {});
     vi.useRealTimers();
-    const login = { email: googleIdentity.email, password: "long-synthetic-password" };
-    const credentialsId = await harness.action(api.auth.createUser, { ...login, name: "Password seller" });
-    expect(await harness.action(api.auth.verifyUser, login)).toMatchObject({ id: credentialsId, name: "Password seller" });
+    const login = { email: googleIdentity.email, password: "long-synthetic-password", source: syntheticAuthSource };
+    const credentialsId = await harness.run((ctx) => ctx.db.insert("users", { email: login.email.toLowerCase(), name: "Password seller", password: bcrypt.hashSync(login.password, 10), emailVerified: Date.now() }));
+    expect(await harness.withIdentity(authServiceIdentity).action(api.auth.verifyUser, login)).toMatchObject({ id: credentialsId, name: "Password seller" });
     const users = await harness.run((ctx) => ctx.db.query("users").withIndex("by_email", (index) => index.eq("email", "seller@example.test")).take(3));
     expect(users).toHaveLength(2);
     expect(users.find((user) => user.googleSubject === googleIdentity.subject)).not.toHaveProperty("password");
@@ -126,7 +129,8 @@ describe("account-bound sessions", () => {
     const secret = "synthetic-session-secret-only-for-tests";
     const salt = "__Secure-authjs.session-token";
     const userId = "synthetic-google-user";
-    const readSession = async (token: { id: string; convexUserId?: string }) => {
+    const sessionId = "synthetic-browser-session";
+    const readSession = async (token: { id: string; convexUserId?: string; convexSessionId?: string }) => {
       const cookie = await encode({ secret, salt, token });
       const request = new Request("https://example.test/api/auth/session", { headers: { cookie: `${salt}=${cookie}` } });
       return await Auth(request, { ...authConfig, basePath: "/api/auth", secret, trustHost: true });
@@ -134,33 +138,33 @@ describe("account-bound sessions", () => {
     const convexTokenRequest = new Request("https://example.test/api/auth/convex-token");
 
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ status: "success", value: true }));
-    const active = await readSession({ id: googleIdentity.subject, convexUserId: userId });
+    const active = await readSession({ id: googleIdentity.subject, convexUserId: userId, convexSessionId: sessionId });
     const activeSession = await active.json();
-    expect(activeSession).toMatchObject({ user: { id: googleIdentity.subject }, convexUserId: userId });
+    expect(activeSession).toMatchObject({ user: { id: googleIdentity.subject }, convexUserId: userId, convexSessionId: sessionId });
     const [url, request] = vi.mocked(fetch).mock.calls[0];
     expect(url).toMatch(/\/api\/query$/);
     expect(JSON.parse(request?.body as string)).toMatchObject({ path: "users:sessionActive", args: [{}] });
     expect(request?.cache).toBe("no-store");
     const authorization = new Headers(request?.headers).get("authorization");
     const { payload } = await jwtVerify(authorization!.slice("Bearer ".length), createLocalJWKSet(await publicJwks()));
-    expect(payload).toMatchObject({ sub: googleIdentity.subject, pipelixr_user_id: userId });
+    expect(payload).toMatchObject({ sub: googleIdentity.subject, pipelixr_user_id: userId, pipelixr_session_id: sessionId });
     expect(payload).not.toHaveProperty("email_verified");
     readAuthSession.mockResolvedValueOnce(activeSession);
     const issued = await getConvexToken(convexTokenRequest);
     expect(issued.status).toBe(200);
     const { token } = await issued.json();
     const { payload: issuedPayload } = await jwtVerify(token, createLocalJWKSet(await publicJwks()));
-    expect(issuedPayload).toMatchObject({ sub: googleIdentity.subject, pipelixr_user_id: userId });
+    expect(issuedPayload).toMatchObject({ sub: googleIdentity.subject, pipelixr_user_id: userId, pipelixr_session_id: sessionId });
 
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ status: "success", value: false }));
-    const revoked = await readSession({ id: googleIdentity.subject, convexUserId: userId });
+    const revoked = await readSession({ id: googleIdentity.subject, convexUserId: userId, convexSessionId: sessionId });
     const revokedSession = await revoked.json();
     expect(revokedSession).toBeNull();
     expect(revoked.headers.get("set-cookie")).toContain("Max-Age=0");
     readAuthSession.mockResolvedValueOnce(revokedSession);
     expect((await getConvexToken(convexTokenRequest)).status).toBe(401);
 
-    const unbound = await readSession({ id: googleIdentity.subject });
+    const unbound = await readSession({ id: googleIdentity.subject, convexUserId: userId });
     expect(await unbound.json()).toBeNull();
     expect(unbound.headers.get("set-cookie")).toContain("Max-Age=0");
     expect(fetch).toHaveBeenCalledTimes(2);
@@ -170,7 +174,7 @@ describe("account-bound sessions", () => {
     const harness = createHarness();
     const google = harness.withIdentity(googleIdentity);
     const userId = await google.mutation(api.users.upsertGoogleUser, {});
-    const session = harness.withIdentity({ ...googleIdentity, pipelixr_user_id: userId });
+    const { client: session } = await browserSession(harness, googleIdentity, userId);
     const workspace = { name: "Synthetic workspace" };
 
     await expect(google.query(api.users.sessionActive, {})).resolves.toBe(false);
@@ -185,20 +189,21 @@ describe("account-bound sessions", () => {
     const replacementId = await google.mutation(api.users.upsertGoogleUser, {});
     expect(replacementId).not.toBe(userId);
     await expect(session.mutation(api.foundation.createBusiness, workspace)).rejects.toThrow("UNAUTHENTICATED");
-    await expect(harness.withIdentity({ ...googleIdentity, pipelixr_user_id: replacementId }).mutation(api.foundation.createBusiness, workspace)).resolves.toEqual(expect.any(String));
+    const { client: replacement } = await browserSession(harness, googleIdentity, replacementId);
+    await expect(replacement.mutation(api.foundation.createBusiness, workspace)).resolves.toEqual(expect.any(String));
   });
 
   it("rejects deleted or mismatched credential account tokens, including for allowlisted admins", async () => {
     const harness = createHarness();
-    const userId = await harness.run((ctx) => ctx.db.insert("users", { name: "Operator", password: "synthetic-test-hash" }));
+    const userId = await harness.run((ctx) => ctx.db.insert("users", { name: "Operator", password: "synthetic-test-hash", emailVerified: Date.now() }));
     const subject = `credentials:${userId}`;
     vi.stubEnv("ADMIN_USER_IDS", subject);
-    const identity = { issuer: googleIdentity.issuer, subject, pipelixr_user_id: userId };
-    const session = harness.withIdentity(identity);
+    const identity = { issuer: googleIdentity.issuer, subject };
+    const { client: session, sessionId } = await browserSession(harness, identity, userId);
 
     await expect(session.query(api.users.sessionActive, {})).resolves.toBe(true);
-    await expect(session.query(api.admin.access, {})).resolves.toEqual({ isAdmin: true, configured: true });
-    await expect(harness.withIdentity({ ...identity, subject: googleIdentity.subject }).query(api.users.sessionActive, {})).resolves.toBe(false);
+    await expect(session.query(api.admin.access, {})).resolves.toMatchObject({ isAdmin: false, configured: true, needsMfa: true });
+    await expect(harness.withIdentity({ ...identity, subject: googleIdentity.subject, pipelixr_user_id: userId, pipelixr_session_id: sessionId }).query(api.users.sessionActive, {})).resolves.toBe(false);
     await harness.run((ctx) => ctx.db.delete(userId));
     await expect(session.query(api.users.sessionActive, {})).resolves.toBe(false);
     await expect(session.query(api.admin.overview, { rangeDays: 30 })).rejects.toThrow("ADMIN_FORBIDDEN");

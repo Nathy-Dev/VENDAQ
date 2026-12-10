@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values";
-import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery, mutation, query, type QueryCtx, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
 import { requireBusiness } from "./lib/authorization";
 import { detectCommitment, detectException, detectMemoryCandidates } from "./lib/commerceIntelligence";
 import { canProcessInboxMessage } from "./lib/inboxAi";
@@ -8,6 +9,7 @@ import { canProcessInboxMessage } from "./lib/inboxAi";
 const knowledgeKind = v.union(v.literal("business_fact"), v.literal("product"), v.literal("price"), v.literal("inventory"), v.literal("delivery"), v.literal("payment"), v.literal("returns"), v.literal("warranty"), v.literal("policy"), v.literal("faq"));
 const exceptionState = v.union(v.literal("open"), v.literal("waiting_on_business"), v.literal("waiting_on_customer"), v.literal("resolved"), v.literal("dismissed"));
 const conversationOutcome = v.union(v.literal("paid"), v.literal("booked"), v.literal("qualified"), v.literal("abandoned"), v.literal("lost_price"), v.literal("lost_stock"), v.literal("lost_delivery"), v.literal("resolved_support"), v.literal("unresolved_support"));
+const paymentMatch = v.object({ businessId: v.id("businesses"), customerId: v.id("customers"), orderId: v.id("orders"), amountMinor: v.number(), currency: v.literal("NGN"), reference: v.string() });
 
 function clean(value: string, maximum: number): string {
   return value.replaceAll("\u0000", "").replace(/\s+/g, " ").trim().slice(0, maximum);
@@ -28,6 +30,23 @@ function paymentAmount(content: string): number | undefined {
 function paymentReference(content: string): string | undefined {
   const match = /\b(?:reference|ref|transaction id|session id)\s*[:#-]?\s*([a-z0-9-]{5,40})\b/i.exec(content);
   return match ? clean(match[1], 40) : undefined;
+}
+
+async function expectedPayment(ctx: QueryCtx | MutationCtx, proof: Doc<"paymentProofs">) {
+  if (!proof.orderId || !proof.extractedReference || proof.extractedAmount === undefined) return null;
+  const [order, customer] = await Promise.all([ctx.db.get(proof.orderId), ctx.db.get(proof.customerId)]);
+  if (!customer || customer.businessId !== proof.businessId || customer.deletedAt !== undefined || !order || order.businessId !== proof.businessId || order.customerId !== proof.customerId || order.status !== "awaiting_payment" || order.paymentCurrency !== "NGN" || order.paymentReference !== proof.extractedReference) return null;
+  const amountMinor = Math.round(order.totalAmount * 100);
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || Math.round(proof.extractedAmount * 100) !== amountMinor) return null;
+  return { businessId: order.businessId, customerId: customer._id, orderId: order._id, reference: order.paymentReference, amountMinor, currency: order.paymentCurrency };
+}
+
+function paymentState(proof: Doc<"paymentProofs">) {
+  return proof.verificationState === "verified" && !proof.verifiedPaymentKey ? "unavailable" : proof.verificationState;
+}
+
+function memoryState(memory: Doc<"customerMemories">) {
+  return memory.state === "verified" && memory.approvedValue !== memory.value ? "observed" : memory.state;
 }
 
 export const captureFromInteraction = internalMutation({
@@ -52,7 +71,11 @@ export const captureFromInteraction = internalMutation({
     if (interaction.role === "customer") {
       for (const memory of detectMemoryCandidates(interaction.content)) {
         const existing = await ctx.db.query("customerMemories").withIndex("by_customer_key", (builder) => builder.eq("customerId", customer._id).eq("key", memory.key)).unique();
-        if (existing) await ctx.db.patch(existing._id, { value: memory.value, category: memory.category, sourceInteractionId: interaction._id, state: existing.state === "verified" ? "verified" : "observed", confidence: Math.max(existing.confidence, memory.confidence), lastObservedAt: interaction.timestamp, updatedAt: now });
+        if (existing) {
+          if (existing.state === "forgotten" || interaction.timestamp < existing.lastObservedAt) continue;
+          if (existing.value === memory.value && existing.category === memory.category) continue;
+          await ctx.db.patch(existing._id, { value: memory.value, category: memory.category, sourceInteractionId: interaction._id, state: "observed", confidence: memory.confidence, verifiedAt: undefined, approvedValue: undefined, lastObservedAt: interaction.timestamp, updatedAt: now });
+        }
         else await ctx.db.insert("customerMemories", { businessId: business._id, customerId: customer._id, key: memory.key, value: memory.value, category: memory.category, sourceInteractionId: interaction._id, state: "observed", confidence: memory.confidence, lastObservedAt: interaction.timestamp, createdAt: now, updatedAt: now });
       }
       const exception = detectException(interaction.content);
@@ -125,18 +148,15 @@ export const paymentProofForVerification = internalQuery({
   args: { proofId: v.id("paymentProofs") },
   returns: v.union(v.null(), v.object({
     proofId: v.id("paymentProofs"),
-    businessId: v.id("businesses"),
-    customerId: v.id("customers"),
-    orderId: v.union(v.id("orders"), v.null()),
-    amount: v.union(v.number(), v.null()),
-    reference: v.union(v.string(), v.null()),
+    expected: paymentMatch,
   })),
   handler: async (ctx, args) => {
     const proof = await ctx.db.get(args.proofId);
     if (!proof || proof.verificationState !== "pending") return null;
     const [business, interaction] = await Promise.all([ctx.db.get(proof.businessId), ctx.db.get(proof.interactionId)]);
     if (!interaction || interaction.businessId !== proof.businessId || !canProcessInboxMessage(business, interaction)) return null;
-    return { proofId: proof._id, businessId: proof.businessId, customerId: proof.customerId, orderId: proof.orderId ?? null, amount: proof.extractedAmount ?? null, reference: proof.extractedReference ?? null };
+    const expected = await expectedPayment(ctx, proof);
+    return expected ? { proofId: proof._id, expected } : null;
   },
 });
 
@@ -145,6 +165,8 @@ export const finishPaymentVerification = internalMutation({
     proofId: v.id("paymentProofs"),
     state: v.union(v.literal("verified"), v.literal("not_found"), v.literal("mismatch"), v.literal("unavailable")),
     provider: v.optional(v.string()),
+    match: v.optional(paymentMatch),
+    transactionId: v.optional(v.string()),
     reason: v.string(),
   },
   returns: v.null(),
@@ -157,15 +179,30 @@ export const finishPaymentVerification = internalMutation({
       await ctx.db.patch(proof._id, { verificationState: "not_started", receiptState: "review_required", verificationReason: "Automatic verification was skipped. Review the receipt manually.", updatedAt: now });
       return null;
     }
+    let state = args.state;
+    let paymentKey: string | undefined;
+    if (state === "verified") {
+      const expected = await expectedPayment(ctx, proof);
+      const match = args.match;
+      if (expected && match && args.transactionId && /^[\w.:-]{1,120}$/.test(args.transactionId) && Object.entries(expected).every(([key, value]) => match[key as keyof typeof match] === value)) {
+        const key = `${args.provider ?? "configured-provider"}:${args.transactionId}`;
+        const [priorReference, priorTransaction] = await Promise.all([
+          ctx.db.query("paymentProofs").withIndex("by_business_verified_reference", (index) => index.eq("businessId", proof.businessId).eq("verifiedReference", expected.reference)).first(),
+          ctx.db.query("paymentProofs").withIndex("by_verified_payment_key", (index) => index.eq("verifiedPaymentKey", key)).first(),
+        ]);
+        if (!priorReference && !priorTransaction) paymentKey = key;
+      }
+      if (!paymentKey) state = "mismatch";
+    }
     await ctx.db.patch(proof._id, {
-      verificationState: args.state,
-      receiptState: args.state === "verified" ? "matched" : "review_required",
+      verificationState: state,
+      receiptState: state === "verified" ? "matched" : "review_required",
       ...(args.provider ? { verificationProvider: clean(args.provider, 120) } : {}),
-      verificationReason: clean(args.reason, 500),
-      ...(args.state === "verified" ? { verifiedAt: now } : {}),
+      verificationReason: state !== args.state ? "Payment details could not be matched to this order or were already used. Review manually." : clean(args.reason, 500),
+      ...(paymentKey && args.match ? { verifiedAt: now, verifiedPaymentKey: paymentKey, verifiedReference: args.match.reference } : {}),
       updatedAt: now,
     });
-    if (args.state === "verified") {
+    if (state === "verified") {
       const rescue = await ctx.db.query("ownerRescueRequests").withIndex("by_interaction", (builder) => builder.eq("interactionId", proof.interactionId)).first();
       if (rescue?.state === "open" && rescue.reason === "payment_review") await ctx.db.patch(rescue._id, { state: "answered", ownerAnswer: "Payment independently verified.", answeredAt: now, updatedAt: now });
     }
@@ -189,20 +226,23 @@ export const verifyPaymentProof = internalAction({
       return null;
     }
     try {
+      const expected = proof.expected;
       const response = await fetch(url, {
         method: "POST",
+        redirect: "error",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ businessId: proof.businessId, customerId: proof.customerId, orderId: proof.orderId, amount: proof.amount, reference: proof.reference }),
+        body: JSON.stringify(expected),
         signal: AbortSignal.timeout(15_000),
       });
       if (!response.ok) throw new Error(`PAYMENT_PROVIDER_HTTP_${response.status}`);
-      const result = await response.json() as { verified?: boolean; matched?: boolean; reason?: string; provider?: string };
-      const state = result.verified === true && result.matched !== false ? "verified" : result.matched === false ? "mismatch" : "not_found";
+      const result = await response.json() as Record<string, unknown> | null;
+      const exact = result?.verified === true && result.matched === true && result.status === "success" && typeof result.transactionId === "string" && Object.entries(expected).every(([key, value]) => result[key] === value);
+      const state = exact ? "verified" : result?.verified === true || result?.matched === false ? "mismatch" : "not_found";
       await ctx.runMutation(internal.commerceIntelligence.finishPaymentVerification, {
         proofId: proof.proofId,
         state,
-        ...(result.provider ? { provider: result.provider } : {}),
-        reason: result.reason || (state === "verified" ? "Payment independently verified." : state === "mismatch" ? "The transaction did not match the expected payment." : "No matching transaction was found."),
+        ...(exact ? { match: expected, transactionId: result.transactionId as string, provider: (process.env.PAYMENT_VERIFICATION_PROVIDER?.trim() || "configured-provider").slice(0, 80) } : {}),
+        reason: state === "verified" ? "Payment independently verified." : state === "mismatch" ? "The transaction did not match the expected payment." : "No matching transaction was found.",
       });
     } catch {
       await ctx.runMutation(internal.commerceIntelligence.finishPaymentVerification, { proofId: proof.proofId, state: "unavailable", reason: "Independent verification could not be completed. Review the receipt manually." });
@@ -220,7 +260,7 @@ export const gateForAssistant = internalQuery({
     const rescue = await ctx.db.query("ownerRescueRequests").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).first();
     if (rescue?.state === "open") return { holdingReply: rescue.customerHoldingReply };
     const proof = await ctx.db.query("paymentProofs").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).unique();
-    if (proof && proof.verificationState !== "verified") return { holdingReply: "Thanks, I have received the payment receipt. I am checking it properly now and will confirm once the payment is verified." };
+    if (proof && paymentState(proof) !== "verified") return { holdingReply: "Thank you. I’ll pass this to the team to review." };
     return null;
   },
 });
@@ -264,32 +304,17 @@ export const assistantContext = internalQuery({
   returns: v.object({
     knowledge: v.array(v.object({ title: v.string(), kind: knowledgeKind, content: v.string(), confidence: v.number(), verifiedAt: v.union(v.number(), v.null()) })),
     memories: v.array(v.object({ key: v.string(), value: v.string(), state: v.string(), confidence: v.number() })),
-    commitments: v.array(v.object({ kind: v.string(), actor: v.string(), summary: v.string(), dueAt: v.union(v.number(), v.null()) })),
-    exceptions: v.array(v.object({ kind: v.string(), severity: v.string(), summary: v.string(), state: v.string() })),
-    negotiation: v.union(v.null(), v.object({ maximumDiscountPercent: v.number(), minimumPrice: v.union(v.number(), v.null()), freeDeliveryThreshold: v.union(v.number(), v.null()), requireApprovalBelow: v.union(v.number(), v.null()) })),
-    payment: v.union(v.null(), v.object({ receiptState: v.string(), verificationState: v.string(), reason: v.union(v.string(), v.null()) })),
   }),
   handler: async (ctx, args) => {
     const [customer, conversation] = await Promise.all([ctx.db.get(args.customerId), ctx.db.get(args.conversationId)]);
-    if (!customer || !conversation || customer.businessId !== args.businessId || conversation.businessId !== args.businessId || conversation.customerId !== customer._id) return { knowledge: [], memories: [], commitments: [], exceptions: [], negotiation: null, payment: null };
-    const [knowledge, memories, commitments, openExceptions, waitingExceptions, policies, payments] = await Promise.all([
+    if (!customer || customer.deletedAt !== undefined || !conversation || customer.businessId !== args.businessId || conversation.businessId !== args.businessId || conversation.customerId !== customer._id) return { knowledge: [], memories: [] };
+    const [knowledge, memories] = await Promise.all([
       ctx.db.query("businessKnowledge").withIndex("by_business_status_updated", (builder) => builder.eq("businessId", args.businessId).eq("status", "active")).order("desc").take(40),
       ctx.db.query("customerMemories").withIndex("by_customer_state_updated", (builder) => builder.eq("customerId", args.customerId).eq("state", "verified")).order("desc").take(20),
-      ctx.db.query("conversationCommitments").withIndex("by_conversation_state", (builder) => builder.eq("conversationId", args.conversationId).eq("state", "open")).order("desc").take(20),
-      ctx.db.query("commerceExceptions").withIndex("by_customer_state_updated", (builder) => builder.eq("customerId", args.customerId).eq("state", "open")).order("desc").take(10),
-      ctx.db.query("commerceExceptions").withIndex("by_customer_state_updated", (builder) => builder.eq("customerId", args.customerId).eq("state", "waiting_on_business")).order("desc").take(10),
-      ctx.db.query("negotiationPolicies").withIndex("by_business_active_scope", (builder) => builder.eq("businessId", args.businessId).eq("isActive", true).eq("scope", "all")).order("desc").take(1),
-      ctx.db.query("paymentProofs").withIndex("by_customer_created", (builder) => builder.eq("customerId", args.customerId)).order("desc").take(1),
     ]);
-    const policy = policies[0];
-    const payment = payments[0];
     return {
-      knowledge: knowledge.filter((entry) => entry.expiresAt === undefined || entry.expiresAt > args.now).map((entry) => ({ title: entry.title, kind: entry.kind, content: entry.content, confidence: entry.confidence, verifiedAt: entry.verifiedAt ?? null })),
-      memories: memories.filter((memory) => memory.expiresAt === undefined || memory.expiresAt > args.now).map((memory) => ({ key: memory.key, value: memory.value, state: memory.state, confidence: memory.confidence })),
-      commitments: commitments.map((entry) => ({ kind: entry.kind, actor: entry.actor, summary: entry.summary, dueAt: entry.dueAt ?? null })),
-      exceptions: [...waitingExceptions, ...openExceptions].map((entry) => ({ kind: entry.kind, severity: entry.severity, summary: entry.summary, state: entry.state })),
-      negotiation: policy ? { maximumDiscountPercent: policy.maximumDiscountPercent, minimumPrice: policy.minimumPrice ?? null, freeDeliveryThreshold: policy.freeDeliveryThreshold ?? null, requireApprovalBelow: policy.requireApprovalBelow ?? null } : null,
-      payment: payment ? { receiptState: payment.receiptState, verificationState: payment.verificationState, reason: payment.verificationReason ?? null } : null,
+      knowledge: knowledge.filter((entry) => entry.verifiedAt !== undefined && entry.sourceType !== "conversation" && !["price", "payment"].includes(entry.kind) && (entry.expiresAt === undefined || entry.expiresAt > args.now)).map((entry) => ({ title: entry.title, kind: entry.kind, content: entry.content, confidence: entry.confidence, verifiedAt: entry.verifiedAt ?? null })),
+      memories: memories.filter((memory) => memory.businessId === args.businessId && (memory.key === "preferred_size" || memory.key === "preferred_colour") && memoryState(memory) === "verified" && (memory.expiresAt === undefined || memory.expiresAt > args.now)).map((memory) => ({ key: memory.key, value: memory.value, state: memory.state, confidence: memory.confidence })),
     };
   },
 });
@@ -414,9 +439,9 @@ export const conversationIntelligence = query({
     ]);
     return {
       conversationId: conversation?._id ?? null,
-      memories: [...verified, ...observed, ...disputed, ...forgotten].map((memory) => ({ id: memory._id, key: memory.key, value: memory.value, state: memory.state, confidence: memory.confidence })),
+      memories: [...verified, ...observed, ...disputed, ...forgotten].map((memory) => ({ id: memory._id, key: memory.key, value: memory.state === "forgotten" ? "" : memory.value, state: memoryState(memory), confidence: memory.confidence })),
       commitments: [...overdueCommitments, ...openCommitments].map((item) => ({ id: item._id, summary: item.summary, state: item.state, dueAt: item.dueAt ?? null })),
-      payments: payments.map((proof) => ({ id: proof._id, receiptState: proof.receiptState, verificationState: proof.verificationState, amount: proof.extractedAmount ?? null, reason: proof.verificationReason ?? null, createdAt: proof.createdAt })),
+      payments: payments.map((proof) => ({ id: proof._id, receiptState: paymentState(proof) !== proof.verificationState ? "review_required" : proof.receiptState, verificationState: paymentState(proof), amount: proof.extractedAmount ?? null, reason: paymentState(proof) !== proof.verificationState ? "Older verification needs manual review." : proof.verificationReason ?? null, createdAt: proof.createdAt })),
       latestOutcome: latestOutcome ? { id: latestOutcome._id, outcome: latestOutcome.outcome, value: latestOutcome.value ?? null, objection: latestOutcome.objection ?? null, sourceCampaignId: latestOutcome.sourceCampaignId ?? null, sourceAdId: latestOutcome.sourceAdId ?? null, occurredAt: latestOutcome.occurredAt } : null,
       qualification: qualification ? { status: qualification.status, score: qualification.score, answers: qualification.answers.map((answer) => ({ field: answer.field, value: answer.value })), missingFields: qualification.missingFields, fitReason: qualification.fitReason ?? null, updatedAt: qualification.updatedAt } : null,
     };
@@ -425,7 +450,13 @@ export const conversationIntelligence = query({
 
 export const verifyMemory = mutation({
   args: { businessId: v.id("businesses"), memoryId: v.id("customerMemories"), state: v.union(v.literal("verified"), v.literal("disputed"), v.literal("forgotten")) }, returns: v.null(),
-  handler: async (ctx, args) => { await requireBusiness(ctx, args.businessId); const memory = await ctx.db.get(args.memoryId); if (!memory || memory.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" }); await ctx.db.patch(memory._id, { state: args.state, ...(args.state === "verified" ? { verifiedAt: Date.now() } : {}), updatedAt: Date.now() }); return null; },
+  handler: async (ctx, args) => {
+    await requireBusiness(ctx, args.businessId);
+    const memory = await ctx.db.get(args.memoryId);
+    if (!memory || memory.businessId !== args.businessId || memory.state === "forgotten") throw new ConvexError({ code: "NOT_FOUND" });
+    await ctx.db.patch(memory._id, { state: args.state, verifiedAt: args.state === "verified" ? Date.now() : undefined, approvedValue: args.state === "verified" ? memory.value : undefined, ...(args.state === "forgotten" ? { value: "", sourceInteractionId: undefined, confidence: 0 } : {}), updatedAt: Date.now() });
+    return null;
+  },
 });
 
 export const completeCommitment = mutation({
@@ -445,7 +476,7 @@ export const reviewPaymentProof = mutation({
     await requireBusiness(ctx, args.businessId);
     const proof = await ctx.db.get(args.proofId);
     if (!proof || proof.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" });
-    if (proof.verificationState === "verified") throw new ConvexError({ code: "VERIFIED_PAYMENT_IMMUTABLE" });
+    if (paymentState(proof) === "verified") throw new ConvexError({ code: "VERIFIED_PAYMENT_IMMUTABLE" });
     await ctx.db.patch(proof._id, {
       receiptState: args.decision === "reject" ? "rejected" : "review_required",
       verificationReason: args.decision === "reject" ? "The business rejected this receipt as payment evidence." : proof.verificationReason,

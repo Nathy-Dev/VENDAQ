@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { api, internal } from "../convex/_generated/api";
-import { createHarness, drain, message, tenant, webhook } from "./harness";
+import { createThread } from "@convex-dev/agent";
+import { register as registerAgent } from "@convex-dev/agent/test";
+import { api, components, internal } from "../convex/_generated/api";
+import { identityDigest } from "../convex/lib/crypto";
+import { createHarness, drain, message, registeredGoogle, tenant, webhook } from "./harness";
 
 describe("durable recovery and privacy", () => {
   it("uses bounded backoff, exposes a dead letter, and replays once without duplicate effects", async () => {
@@ -71,21 +74,74 @@ describe("durable recovery and privacy", () => {
     expect(await source.owner.mutation(api.foundation.deleteCustomer, { businessId: source.businessId, customerId: contact.customerId })).toBe(jobId);
   });
 
+  it("deletes linked profiles and blocks directory or webhook reimport in a read-only workspace", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "linked-erasure");
+    const phone = "2348000000123@s.whatsapp.net";
+    const lid = "99912@lid";
+    const laterAlias = "99913@lid";
+    await webhook(harness, message(source, { id: "phone-history", chat: phone }));
+    await webhook(harness, message(source, { id: "lid-history", chat: lid }));
+    await drain(harness);
+    expect(await harness.run((ctx) => ctx.db.query("customers").collect())).toHaveLength(2);
+    const mapping = { businessId: source.businessId, contacts: [{ jid: phone, name: "Saved private name" }], groups: [], mappings: [{ canonicalJid: phone, canonicalIdentityKey: await identityDigest(source.businessId, phone), aliases: [lid] }] };
+    await harness.mutation(internal.directorySync.apply, mapping);
+    const contacts = await source.owner.query(api.foundation.customers, { businessId: source.businessId });
+    expect(contacts.find((record) => record.identity === phone)?.name).toBe("Saved private name");
+    const linkedProfile = await harness.run(async (ctx) => {
+      const canonical = await ctx.db.query("contactAliases").withIndex("by_business_jid", (index) => index.eq("businessId", source.businessId).eq("jid", phone)).unique();
+      await ctx.db.delete(canonical!._id);
+      return await ctx.db.query("customers").withIndex("by_business_phone", (index) => index.eq("businessId", source.businessId).eq("phone", lid)).unique();
+    });
+    await harness.run(async (ctx) => {
+      const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (index) => index.eq("businessId", source.businessId)).unique();
+      await ctx.db.patch(subscription!._id, { status: "expired", currentPeriodEnd: Date.now() - 1 });
+    });
+    const jobId = await source.owner.mutation(api.foundation.deleteCustomer, { businessId: source.businessId, customerId: linkedProfile!._id });
+    expect(await source.owner.query(api.foundation.customers, { businessId: source.businessId })).toEqual([]);
+    await drain(harness);
+    expect(await harness.run((ctx) => ctx.db.get(jobId))).toMatchObject({ state: "done" });
+    expect(await harness.run((ctx) => ctx.db.query("interactions").collect())).toEqual([]);
+    await harness.mutation(internal.directorySync.apply, mapping);
+    await webhook(harness, message(source, { id: "new-alias", chat: laterAlias, info: { SenderAlt: phone } }));
+    await webhook(harness, message(source, { id: "alias-alone", chat: laterAlias }));
+    await webhook(harness, message(source, { id: "lid-alone", chat: lid }));
+    await drain(harness);
+    expect(await source.owner.query(api.foundation.customers, { businessId: source.businessId })).toEqual([]);
+    expect(await harness.run((ctx) => ctx.db.query("interactions").collect())).toEqual([]);
+    expect(await harness.run((ctx) => ctx.db.query("contactAliases").collect())).toEqual([]);
+  });
+
   it("ages out content and profiles without recreating old messages on replay", async () => {
     const harness = createHarness();
+    registerAgent(harness);
     const source = await tenant(harness);
     await harness.run((ctx) => ctx.db.patch(source.businessId, { messageRetentionDays: 1 }));
     const body = message(source);
     await webhook(harness, body);
     await drain(harness);
+    const threadId = await harness.run(async (ctx) => {
+      const conversation = await ctx.db.query("conversations").first();
+      const threadId = await createThread(ctx, components.agent, { userId: source.businessId, title: "Synthetic Buyer WhatsApp conversation" });
+      await ctx.db.patch(conversation!._id, { agentThreadId: threadId });
+      return threadId;
+    });
+    const thread = () => harness.query(components.agent.threads.getThread, { threadId });
+    expect(await harness.mutation(internal.migrations.scrubOldSecurityData, { scope: "conversations", dryRun: true })).toMatchObject({ affected: 1 });
+    expect(await thread()).toMatchObject({ title: "Synthetic Buyer WhatsApp conversation" });
+    expect(await harness.mutation(internal.migrations.scrubOldSecurityData, { scope: "conversations", dryRun: false })).toMatchObject({ affected: 1 });
+    expect(await thread()).toMatchObject({ title: "WhatsApp conversation" });
     vi.setSystemTime(Date.now() + 8 * 86400000);
     // Retention is applied by the deterministic maintenance sweep rather than
     // clock reads inside reactive queries.
-    expect(await source.owner.query(api.foundation.customers, { businessId: source.businessId })).toHaveLength(1);
+    const renewed = await registeredGoogle(harness, "seller-one");
+    expect(await renewed.query(api.foundation.customers, { businessId: source.businessId })).toHaveLength(1);
     await harness.mutation(internal.maintenance.sweep, {});
     expect(await harness.run((ctx) => ctx.db.query("interactions").collect())).toHaveLength(0);
     expect(await harness.run((ctx) => ctx.db.query("customers").collect())).toHaveLength(0);
     expect(await harness.run((ctx) => ctx.db.query("inboundEvents").collect())).toHaveLength(0);
+    await drain(harness);
+    expect(await thread()).toBeNull();
     await webhook(harness, body);
     await drain(harness);
     expect(await harness.run((ctx) => ctx.db.query("interactions").collect())).toHaveLength(0);

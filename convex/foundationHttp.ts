@@ -2,7 +2,7 @@ import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { encryptSecret, identityDigest, secretMatches, sha256 } from "./lib/crypto";
-import { normalizeEvent, readBoundedJson, semanticEventKey, text } from "./lib/events";
+import { normalizeEvent, readBoundedBytes, readBoundedJson, semanticEventKey, text } from "./lib/events";
 import { logEvent } from "./lib/policy";
 import type { NormalizedEvent } from "./lib/validators";
 import { businessAiOptions, streamBusinessSystemPrompt, transcribeBusinessDescription } from "./businessProfileHttp";
@@ -68,16 +68,16 @@ http.route({
   path: "/api/webhook/paystack",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const contentLength = Number(request.headers.get("content-length") ?? "0");
-    if (contentLength > 256_000) return Response.json({ error: "PAYLOAD_TOO_LARGE" }, { status: 413 });
-    const rawBody = await request.text();
-    if (new TextEncoder().encode(rawBody).byteLength > 256_000) return Response.json({ error: "PAYLOAD_TOO_LARGE" }, { status: 413 });
     const signature = request.headers.get("x-paystack-signature") ?? "";
+    if (!/^[a-f0-9]{128}$/i.test(signature)) return Response.json({ error: "INVALID_SIGNATURE" }, { status: 401 });
+    let rawBody: string;
+    try { rawBody = new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBytes(request, 256_000)); }
+    catch (error) { return Response.json({ error: "INVALID_PAYLOAD" }, { status: error instanceof Error && error.message === "PAYLOAD_TOO_LARGE" ? 413 : 400 }); }
     if (!(await verifyPaystackSignature(rawBody, signature))) return Response.json({ error: "INVALID_SIGNATURE" }, { status: 401 });
     let payload: ProviderObject;
     try { payload = JSON.parse(rawBody) as ProviderObject; }
     catch { return Response.json({ error: "INVALID_JSON" }, { status: 400 }); }
-    const eventType = safeProviderString(payload.event, 120);
+    const eventType = safeProviderString(payload?.event, 120);
     if (!eventType) return Response.json({ error: "INVALID_EVENT" }, { status: 400 });
     const data = payload.data && typeof payload.data === "object" && !Array.isArray(payload.data) ? payload.data as ProviderObject : {};
     const customer = data.customer && typeof data.customer === "object" && !Array.isArray(data.customer) ? data.customer as ProviderObject : {};

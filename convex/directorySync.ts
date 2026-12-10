@@ -6,6 +6,7 @@ import type { Id } from "./_generated/dataModel";
 import type { Doc } from "./_generated/dataModel";
 import { decryptSecret, encryptSecret, identityDigest, sha256 } from "./lib/crypto";
 import { normalizeIdentity } from "./lib/events";
+import { directoryContactSuppressed } from "./lib/contactPrivacy";
 import { providerAccountAliases, providerContacts, providerGroups, providerIdentityMappings, providerInstances, providerRequest } from "./lib/evolution";
 
 const contactItem = v.object({ jid: v.string(), name: v.string() });
@@ -108,13 +109,18 @@ export const apply = internalMutation({
       let canonicalJid: string;
       try { canonicalJid = normalizeIdentity(contact.jid); } catch { continue; }
       if (!canonicalJid.endsWith("@s.whatsapp.net")) continue;
-      await upsertAlias(ctx, args.businessId, canonicalJid, canonicalJid, undefined, contact.name, now);
+      const alias = await ctx.db.query("contactAliases").withIndex("by_business_jid", (index) => index.eq("businessId", args.businessId).eq("jid", canonicalJid)).unique();
+      if (await directoryContactSuppressed(ctx, args.businessId, [canonicalJid, ...(alias ? [alias.canonicalJid] : [])], alias?.canonicalIdentityKey ? [alias.canonicalIdentityKey] : [])) continue;
       const customer = await ctx.db.query("customers").withIndex("by_business_phone", (builder) => builder.eq("businessId", args.businessId).eq("phone", canonicalJid)).unique();
-      if (customer && customer.deletedAt === undefined) await ctx.db.patch(customer._id, { name: contact.name });
+      if (customer && customer.deletedAt === undefined) {
+        await upsertAlias(ctx, args.businessId, canonicalJid, alias?.canonicalJid ?? canonicalJid, alias?.canonicalIdentityKey, contact.name, now);
+        await ctx.db.patch(customer._id, { name: contact.name });
+      }
     }
     for (const mapping of args.mappings.slice(0, 1_000)) {
       const name = names.get(mapping.canonicalJid) ?? "";
       const aliases = [...new Set([mapping.canonicalJid, ...mapping.aliases])];
+      if (await directoryContactSuppressed(ctx, args.businessId, aliases, [mapping.canonicalIdentityKey])) continue;
       const customers: Doc<"customers">[] = [];
       for (const jid of aliases) {
         await upsertAlias(ctx, args.businessId, jid, mapping.canonicalJid, mapping.canonicalIdentityKey, name, now);
@@ -135,6 +141,7 @@ export const apply = internalMutation({
       }
     }
     for (const group of args.groups.slice(0, 500)) {
+      if (await directoryContactSuppressed(ctx, args.businessId, [group.jid])) continue;
       const existing = await ctx.db.query("managedGroups").withIndex("by_business_group", (builder) => builder.eq("businessId", args.businessId).eq("groupJid", group.jid)).unique();
       if (existing) await ctx.db.patch(existing._id, { groupName: group.name, memberCount: group.memberCount, role: group.role, lastRefreshedAt: now, updatedAt: now });
       else await ctx.db.insert("managedGroups", { businessId: args.businessId, groupJid: group.jid, groupName: group.name, memberCount: group.memberCount, role: group.role, isEnabled: false, mentionOnly: true, lastRefreshedAt: now, addedAt: now, updatedAt: now });
@@ -186,7 +193,10 @@ export const sync = internalAction({
       const mappings = await Promise.all(rawMappings.map(async (mapping) => ({ ...mapping, canonicalIdentityKey: await identityDigest(authorized.businessId, mapping.canonicalJid) })));
       const relevantJids = new Set([...capturedJids.filter((jid: string) => jid.endsWith("@s.whatsapp.net")), ...mappings.map((mapping) => mapping.canonicalJid)]);
       const contacts = allContacts.filter((contact) => relevantJids.has(contact.jid));
-      await ctx.runMutation(internal.directorySync.apply, { businessId: authorized.businessId, contacts, mappings, groups });
+      const batchSize = 100;
+      for (let offset = 0; offset < Math.max(contacts.length, mappings.length, groups.length); offset += batchSize) {
+        await ctx.runMutation(internal.directorySync.apply, { businessId: authorized.businessId, contacts: contacts.slice(offset, offset + batchSize), mappings: mappings.slice(offset, offset + batchSize), groups: groups.slice(offset, offset + batchSize) });
+      }
       await ctx.runMutation(internal.directorySync.markSucceeded, { sessionId: authorized.sessionId, generation: authorized.generation, syncedAt: Date.now() });
     } catch {
       // A failed directory refresh must never degrade connection state or message ingestion.

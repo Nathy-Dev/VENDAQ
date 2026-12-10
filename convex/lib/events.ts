@@ -64,7 +64,8 @@ export function normalizeEvent(body: Record<string, unknown>, now: number, inclu
     // SendMessage events already carry the actual recipient in Info.Chat.
     const senderAlt = optionalIdentity(info.SenderAlt);
     const recipientAlt = optionalIdentity(info.RecipientAlt);
-    const preferredPrivateAlias = fromMe ? recipientAlt : senderAlt;
+    const alternate = fromMe ? recipientAlt : senderAlt;
+    const preferredPrivateAlias = (rawChat.endsWith("@lid") && alternate.endsWith("@s.whatsapp.net")) || (rawChat.endsWith("@s.whatsapp.net") && alternate.endsWith("@lid")) ? alternate : "";
     const chat = !isGroup && rawChat.endsWith("@lid") && preferredPrivateAlias.endsWith("@s.whatsapp.net")
       ? preferredPrivateAlias
       : rawChat;
@@ -135,10 +136,11 @@ export async function readBoundedJson(request: Request): Promise<Record<string, 
   return object(parsed);
 }
 
-export async function readBoundedBytes(request: Request, maximum: number): Promise<ArrayBuffer> {
+export async function readBoundedBytes(request: Request, maximum: number, mediaTypes = ["application/json"]): Promise<ArrayBuffer> {
   const declared = Number(request.headers.get("content-length") ?? 0);
   if (declared > maximum) throw new Error("PAYLOAD_TOO_LARGE");
-  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new Error("INVALID_CONTENT_TYPE");
+  const mediaType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  if (!mediaType || !mediaTypes.includes(mediaType)) throw new Error("INVALID_CONTENT_TYPE");
   if (!request.body) throw new Error("INVALID_JSON");
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];

@@ -8,7 +8,7 @@ import { decryptSecret, encryptSecret } from "./lib/crypto";
 import { paystackRequest, paystackTimestamp, safeProviderString, type ProviderObject } from "./lib/paystack";
 import { hasCurrentLegalAcceptance } from "./lib/compliance";
 import { aiAssistantPatch } from "./lib/inboxAi";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 
 const purchasablePlan = v.union(v.literal("starter"), v.literal("growth"));
@@ -36,7 +36,7 @@ function transactionFacts(data: ProviderObject) {
     currency: safeProviderString(data.currency, 8),
     transactionId: data.id === undefined ? undefined : String(data.id).slice(0, 120),
     channel: safeProviderString(data.channel, 40),
-    paidAt: paystackTimestamp(data.paid_at ?? data.paidAt) ?? Date.now(),
+    paidAt: paystackTimestamp(data.paid_at ?? data.paidAt),
     providerPlanCode: safeProviderString(plan.plan_code ?? data.plan, 120),
     providerCustomerCode: safeProviderString(customer.customer_code ?? customer.code, 120),
     providerSubscriptionCode: safeProviderString(subscription.subscription_code ?? data.subscription_code, 120),
@@ -122,11 +122,23 @@ export const accessForOwner = internalQuery({
   },
 });
 
+async function isNewPayment(ctx: MutationCtx, businessId: Id<"businesses">, facts: { reference: string; transactionId?: string; amountKobo: number; paidAt: number }) {
+  const [reference, transaction] = await Promise.all([
+    ctx.db.query("billingPayments").withIndex("by_provider_reference", (index) => index.eq("provider", "paystack").eq("reference", facts.reference)).unique(),
+    facts.transactionId ? ctx.db.query("billingPayments").withIndex("by_provider_transaction", (index) => index.eq("provider", "paystack").eq("providerTransactionId", facts.transactionId)).first() : null,
+  ]);
+  if (transaction && transaction.reference !== facts.reference || reference && (reference.businessId !== businessId || reference.amountKobo !== facts.amountKobo || reference.status !== "success" || reference.providerTransactionId && facts.transactionId && reference.providerTransactionId !== facts.transactionId)) throw new Error("BILLING_PAYMENT_MISMATCH");
+  return !reference && !transaction;
+}
+
 async function applySuccessfulPayment(ctx: MutationCtx, intent: Doc<"billingCheckoutIntents">, facts: { reference: string; amountKobo: number; currency: string; transactionId?: string; channel?: string; paidAt: number; providerPlanCode?: string; providerCustomerCode?: string; providerSubscriptionCode?: string; providerEmailToken?: string }) {
-  if (facts.amountKobo !== intent.amountKobo || facts.currency !== "NGN" || (facts.providerPlanCode && facts.providerPlanCode !== intent.providerPlanCode)) throw new Error("BILLING_PAYMENT_MISMATCH");
-  const existingPayment = await ctx.db.query("billingPayments").withIndex("by_provider_reference", (q) => q.eq("provider", "paystack").eq("reference", facts.reference)).unique();
-  if (!existingPayment) await ctx.db.insert("billingPayments", { businessId: intent.businessId, provider: "paystack", reference: facts.reference, providerTransactionId: facts.transactionId, amountKobo: facts.amountKobo, currency: "NGN", status: "success", channel: facts.channel, paidAt: facts.paidAt, createdAt: Date.now() });
+  if (facts.reference !== intent.reference || facts.amountKobo !== intent.amountKobo || facts.currency !== intent.currency || facts.paidAt < intent.createdAt - 5 * 60_000 || facts.paidAt > Date.now() + 5 * 60_000 || (facts.providerPlanCode && facts.providerPlanCode !== intent.providerPlanCode)) throw new Error("BILLING_PAYMENT_MISMATCH");
+  const business = await ctx.db.get(intent.businessId);
+  if (!business || business.foundationVersion !== 1 || business.ownerId !== intent.ownerId) throw new Error("BILLING_PAYMENT_MISMATCH");
+  if (intent.state === "completed" || !await isNewPayment(ctx, business._id, facts)) return;
   const existing = await ctx.db.query("businessSubscriptions").withIndex("by_business", (q) => q.eq("businessId", intent.businessId)).unique();
+  if (existing && existing.amountKobo > 0 && (["active", "past_due", "cancel_at_period_end"].includes(existing.status) || (existing.lastPaymentAt ?? 0) >= facts.paidAt)) throw new Error("BILLING_PAYMENT_MISMATCH");
+  await ctx.db.insert("billingPayments", { businessId: intent.businessId, provider: "paystack", reference: facts.reference, providerTransactionId: facts.transactionId, amountKobo: facts.amountKobo, currency: "NGN", status: "success", channel: facts.channel, paidAt: facts.paidAt, createdAt: Date.now() });
   const periodStart = facts.paidAt;
   const emailTokenCiphertext = facts.providerEmailToken ? await encryptSecret(facts.providerEmailToken, `billing:${intent.businessId}:paystack-email-token`) : undefined;
   const patch = { provider: "paystack" as const, plan: intent.plan, billingInterval: intent.billingInterval, status: "active" as const, providerPlanCode: intent.providerPlanCode, providerCustomerCode: facts.providerCustomerCode ?? existing?.providerCustomerCode, providerSubscriptionCode: facts.providerSubscriptionCode ?? existing?.providerSubscriptionCode, providerEmailTokenCiphertext: emailTokenCiphertext ?? existing?.providerEmailTokenCiphertext, currency: "NGN" as const, amountKobo: intent.amountKobo, currentPeriodStart: periodStart, currentPeriodEnd: periodEndFrom(periodStart, intent.billingInterval), graceEndsAt: undefined, cancelAtPeriodEnd: false, cancelledAt: undefined, lastPaymentAt: facts.paidAt, updatedAt: Date.now() };
@@ -185,7 +197,7 @@ export const verifyCheckout = action({
     if (intent.state === "completed") return { active: true };
     const payload = await paystackRequest(`/transaction/verify/${encodeURIComponent(args.reference)}`);
     const facts = transactionFacts(providerObject(payload.data));
-    if (facts.status !== "success" || facts.reference !== args.reference || facts.amountKobo === undefined || !facts.currency) return { active: false };
+    if (facts.status !== "success" || facts.reference !== args.reference || facts.amountKobo === undefined || !facts.currency || facts.paidAt === undefined) return { active: false };
     const active: boolean = await ctx.runMutation(internal.billing.reconcileVerifiedPayment, { reference: args.reference, amountKobo: facts.amountKobo, currency: facts.currency, paidAt: facts.paidAt, ...(facts.transactionId ? { transactionId: facts.transactionId } : {}), ...(facts.channel ? { channel: facts.channel } : {}), ...(facts.providerPlanCode ? { providerPlanCode: facts.providerPlanCode } : {}), ...(facts.providerCustomerCode ? { providerCustomerCode: facts.providerCustomerCode } : {}), ...(facts.providerSubscriptionCode ? { providerSubscriptionCode: facts.providerSubscriptionCode } : {}), ...(facts.providerEmailToken ? { providerEmailToken: facts.providerEmailToken } : {}) });
     return { active };
   },
@@ -235,21 +247,27 @@ export const processWebhook = internalMutation({
     const now = Date.now();
     const intent = args.reference ? await ctx.db.query("billingCheckoutIntents").withIndex("by_reference", (q) => q.eq("reference", args.reference!)).unique() : null;
     let subscription = args.providerSubscriptionCode ? await ctx.db.query("businessSubscriptions").withIndex("by_provider_subscription", (q) => q.eq("provider", "paystack").eq("providerSubscriptionCode", args.providerSubscriptionCode)).unique() : null;
-    if (!subscription && args.providerCustomerCode) subscription = await ctx.db.query("businessSubscriptions").withIndex("by_provider_customer", (q) => q.eq("provider", "paystack").eq("providerCustomerCode", args.providerCustomerCode)).unique();
-    if (!subscription && intent) subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (q) => q.eq("businessId", intent!.businessId)).unique();
+    if (!subscription && args.providerCustomerCode && args.providerPlanCode) {
+      const candidates = await ctx.db.query("businessSubscriptions").withIndex("by_provider_customer", (index) => index.eq("provider", "paystack").eq("providerCustomerCode", args.providerCustomerCode)).take(2);
+      const candidate = candidates.length === 1 ? candidates[0] : null;
+      if (candidate?.providerPlanCode === args.providerPlanCode && (!args.providerSubscriptionCode || !candidate.providerSubscriptionCode)) subscription = candidate;
+    }
+    if (subscription && (args.providerCustomerCode && subscription.providerCustomerCode && args.providerCustomerCode !== subscription.providerCustomerCode || args.providerPlanCode && args.providerPlanCode !== subscription.providerPlanCode || intent && intent.businessId !== subscription.businessId || (await ctx.db.get(subscription.businessId))?.foundationVersion !== 1)) subscription = null;
     let processed = false;
     try {
-      if (args.eventType === "charge.success" && intent && args.reference && args.amountKobo !== undefined && args.currency && args.paidAt) {
+      if (args.eventType === "charge.success" && args.status === "success" && intent && args.reference && args.amountKobo !== undefined && args.currency && args.paidAt) {
         await applySuccessfulPayment(ctx, intent, { reference: args.reference, amountKobo: args.amountKobo, currency: args.currency, paidAt: args.paidAt, transactionId: args.transactionId, channel: args.channel, providerPlanCode: args.providerPlanCode, providerCustomerCode: args.providerCustomerCode, providerSubscriptionCode: args.providerSubscriptionCode, providerEmailToken: args.providerEmailToken });
         processed = true;
-      } else if (args.eventType === "charge.success" && subscription && args.reference && args.amountKobo === subscription.amountKobo && args.currency === "NGN" && args.paidAt) {
-        const payment = await ctx.db.query("billingPayments").withIndex("by_provider_reference", (q) => q.eq("provider", "paystack").eq("reference", args.reference!)).unique();
-        if (!payment) await ctx.db.insert("billingPayments", { businessId: subscription.businessId, provider: "paystack", reference: args.reference, providerTransactionId: args.transactionId, amountKobo: args.amountKobo, currency: "NGN", status: "success", channel: args.channel, paidAt: args.paidAt, createdAt: now });
-        const start = subscription.currentPeriodEnd && subscription.currentPeriodEnd > args.paidAt - 3 * 86_400_000 ? subscription.currentPeriodEnd : args.paidAt;
-        await ctx.db.patch(subscription._id, { status: "active", currentPeriodStart: start, currentPeriodEnd: periodEndFrom(start, subscription.billingInterval), graceEndsAt: undefined, cancelAtPeriodEnd: false, lastPaymentAt: args.paidAt, providerCustomerCode: args.providerCustomerCode ?? subscription.providerCustomerCode, providerSubscriptionCode: args.providerSubscriptionCode ?? subscription.providerSubscriptionCode, ...(args.providerEmailToken ? { providerEmailTokenCiphertext: await encryptSecret(args.providerEmailToken, `billing:${subscription.businessId}:paystack-email-token`) } : {}), updatedAt: now });
+      } else if (args.eventType === "charge.success" && args.status === "success" && !intent && subscription && args.reference && args.amountKobo === subscription.amountKobo && args.amountKobo > 0 && args.currency === subscription.currency && args.paidAt && args.paidAt <= now + 5 * 60_000 && subscription.lastPaymentAt !== undefined) {
+        if (await isNewPayment(ctx, subscription.businessId, { reference: args.reference, transactionId: args.transactionId, amountKobo: args.amountKobo, paidAt: args.paidAt })) {
+          if (args.paidAt <= subscription.lastPaymentAt || subscription.cancelAtPeriodEnd || subscription.status === "cancelled" || args.paidAt < (subscription.currentPeriodEnd ?? 0) - 3 * 86_400_000) throw new Error("BILLING_PAYMENT_MISMATCH");
+          await ctx.db.insert("billingPayments", { businessId: subscription.businessId, provider: "paystack", reference: args.reference, providerTransactionId: args.transactionId, amountKobo: args.amountKobo, currency: "NGN", status: "success", channel: args.channel, paidAt: args.paidAt, createdAt: now });
+          const start = Math.max(subscription.currentPeriodEnd ?? 0, args.paidAt);
+          await ctx.db.patch(subscription._id, { status: "active", currentPeriodStart: start, currentPeriodEnd: periodEndFrom(start, subscription.billingInterval), graceEndsAt: undefined, lastPaymentAt: args.paidAt, updatedAt: now });
+        }
         processed = true;
       } else if ((args.eventType === "subscription.create" || args.eventType === "subscription.enable") && subscription) {
-        await ctx.db.patch(subscription._id, { status: "active", providerCustomerCode: args.providerCustomerCode ?? subscription.providerCustomerCode, providerSubscriptionCode: args.providerSubscriptionCode ?? subscription.providerSubscriptionCode, ...(args.providerEmailToken ? { providerEmailTokenCiphertext: await encryptSecret(args.providerEmailToken, `billing:${subscription.businessId}:paystack-email-token`) } : {}), ...(args.nextPaymentAt ? { currentPeriodEnd: args.nextPaymentAt } : {}), cancelAtPeriodEnd: false, updatedAt: now });
+        await ctx.db.patch(subscription._id, { providerCustomerCode: args.providerCustomerCode ?? subscription.providerCustomerCode, providerSubscriptionCode: args.providerSubscriptionCode ?? subscription.providerSubscriptionCode, ...(args.providerEmailToken ? { providerEmailTokenCiphertext: await encryptSecret(args.providerEmailToken, `billing:${subscription.businessId}:paystack-email-token`) } : {}), updatedAt: now });
         processed = true;
       } else if ((args.eventType === "invoice.payment_failed" || args.eventType === "charge.failed") && subscription && ["active", "past_due", "cancel_at_period_end"].includes(subscription.status)) {
         const graceEndsAt = subscription.status === "past_due" && subscription.graceEndsAt

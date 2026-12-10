@@ -6,6 +6,7 @@ import { requireIdentity } from "./lib/authorization";
 import { businessSystemPromptMessages, cleanBusinessText, promptSourceMaximum, promptSourceMinimum } from "./lib/businessPrompt";
 import { audioExtension, resolveTranscriptionModel, transcribeWithOpenAI, transcriptionErrorCode } from "./lib/openaiTranscription";
 import { BUSINESS_SYSTEM_PROMPT_MAX_LENGTH } from "./lib/launch";
+import { readBoundedBytes } from "./lib/events";
 
 const maximumRecordingBytes = 10 * 1024 * 1024;
 
@@ -30,9 +31,9 @@ function noStoreHeaders(request?: Request, extra?: HeadersInit): Headers {
   return headers;
 }
 
-async function authorize(ctx: Parameters<Parameters<typeof httpAction>[0]>[0], businessId: Id<"businesses">) {
-  const identity = await requireIdentity(ctx);
-  return await ctx.runQuery(internal.businessProfile.authorizeForGeneration, { businessId, ownerId: identity.subject });
+function uploadError(request: Request, error: unknown, fallback: string) {
+  const code = error instanceof Error && ["PAYLOAD_TOO_LARGE", "INVALID_CONTENT_TYPE"].includes(error.message) ? error.message : fallback;
+  return Response.json({ error: code }, { status: code === "PAYLOAD_TOO_LARGE" ? 413 : code === "INVALID_CONTENT_TYPE" ? 415 : 400, headers: noStoreHeaders(request) });
 }
 
 function errorResponse(request: Request, error: unknown, fallback: string): Response {
@@ -134,13 +135,18 @@ function completionTextStream(source: ReadableStream<Uint8Array>): ReadableStrea
 
 export const transcribeBusinessDescription = httpAction(async (ctx, request) => {
   try {
-    const form = await request.formData();
+    const identity = await requireIdentity(ctx);
+    let form: FormData;
+    try {
+      const bytes = await readBoundedBytes(request, maximumRecordingBytes + 16_384, ["multipart/form-data"]);
+      form = await new Response(bytes, { headers: { "Content-Type": request.headers.get("content-type")! } }).formData();
+    } catch (error) { return uploadError(request, error, "INVALID_RECORDING"); }
     const businessId = form.get("businessId");
     const recording = form.get("recording");
     if (typeof businessId !== "string" || !(recording instanceof Blob)) {
       return Response.json({ error: "INVALID_RECORDING" }, { status: 400, headers: noStoreHeaders(request) });
     }
-    if (!(await authorize(ctx, businessId as Id<"businesses">))) {
+    if (!(await ctx.runQuery(internal.businessProfile.authorizeForGeneration, { businessId: businessId as Id<"businesses">, ownerId: identity.subject }))) {
       return Response.json({ error: "NOT_FOUND" }, { status: 404, headers: noStoreHeaders(request) });
     }
     if (recording.size < 512 || recording.size > maximumRecordingBytes || !recording.type.toLowerCase().startsWith("audio/")) {
@@ -170,16 +176,14 @@ export const transcribeBusinessDescription = httpAction(async (ctx, request) => 
 
 export const streamBusinessSystemPrompt = httpAction(async (ctx, request) => {
   try {
-    if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
-      return Response.json({ error: "INVALID_CONTENT_TYPE" }, { status: 415, headers: noStoreHeaders(request) });
-    }
-    const declared = Number(request.headers.get("content-length") ?? 0);
-    if (declared > 16_384) return Response.json({ error: "PAYLOAD_TOO_LARGE" }, { status: 413, headers: noStoreHeaders(request) });
-    const body = await request.json() as { businessId?: unknown; businessDescription?: unknown };
-    if (typeof body.businessId !== "string" || typeof body.businessDescription !== "string") {
+    const identity = await requireIdentity(ctx);
+    let body: { businessId?: unknown; businessDescription?: unknown } | null;
+    try { body = JSON.parse(new TextDecoder().decode(await readBoundedBytes(request, 16_384))); }
+    catch (error) { return uploadError(request, error, "INVALID_BUSINESS_DESCRIPTION"); }
+    if (!body || typeof body.businessId !== "string" || typeof body.businessDescription !== "string") {
       return Response.json({ error: "INVALID_BUSINESS_DESCRIPTION" }, { status: 400, headers: noStoreHeaders(request) });
     }
-    const business = await authorize(ctx, body.businessId as Id<"businesses">);
+    const business = await ctx.runQuery(internal.businessProfile.authorizeForGeneration, { businessId: body.businessId as Id<"businesses">, ownerId: identity.subject });
     if (!business) return Response.json({ error: "NOT_FOUND" }, { status: 404, headers: noStoreHeaders(request) });
     const description = cleanBusinessText(body.businessDescription);
     if (description.length < promptSourceMinimum || description.length > promptSourceMaximum) {

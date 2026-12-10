@@ -1,4 +1,5 @@
 import HomeSessionGate from "@/components/HomeSessionGate";
+import { headers } from "next/headers";
 import LandingPage from "@/components/LandingPage";
 import { publicPageMetadata, publicPages, siteName, siteOrigin } from "@/lib/seo";
 
@@ -23,10 +24,11 @@ const structuredData = {
   ],
 };
 
-export default function Home() {
+export default async function Home() {
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     <>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData).replace(/</g, "\\u003c") }} />
+      <script nonce={nonce} type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData).replace(/</g, "\\u003c") }} />
       <HomeSessionGate><LandingPage /></HomeSessionGate>
     </>
   );

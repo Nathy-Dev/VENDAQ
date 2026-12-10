@@ -48,7 +48,7 @@ Use this URL in the live Paystack dashboard:
 https://<production-deployment>.convex.site/api/webhook/paystack
 ```
 
-The endpoint verifies `x-paystack-signature` with HMAC-SHA512 before parsing or storing an event and rejects bodies over 256 KiB. The implementation handles:
+The endpoint verifies `x-paystack-signature` with HMAC-SHA512 before parsing or storing an event and rejects bodies over 256,000 bytes. The implementation handles:
 
 - `charge.success`
 - `charge.failed`
@@ -96,6 +96,8 @@ Do not restart a partial run from an invented cursor. Use the exact cursor retur
 
 - Active subscribers cannot self-switch plans. Checkout returns `PLAN_CHANGE_REQUIRES_SUPPORT`; support must cancel the old renewal and coordinate the replacement plan to avoid duplicate subscriptions.
 - A failed renewal starts a fixed seven-day grace period. Repeated failure events do not extend it.
+- A successful renewal must match the subscription and expected amount and currency, use a new payment reference, and fall within the expected renewal window. Receiving the same payment event again does not extend access a second time. Check signed events and the Paystack dashboard before adjusting a rejected renewal manually.
+- A customer's receipt screenshot is not Paystack subscription evidence or proof that the seller was paid. The current seller order flow does not bind receipts to trusted order references, so keep `PAYMENT_VERIFICATION_URL` and `PAYMENT_VERIFICATION_API_KEY` unset and review receipts against the seller's payment records. A future verified adapter needs an exact workspace, customer, order, amount, currency, reference and unique transaction match.
 - After expiry, the workspace is read-only and automation is disabled. Automatic business deletion is not part of billing; use the existing privacy/deletion workflow after the stated retention review.
 - No add-on or overage purchases are implemented. Never promise or manually charge an overage that the product cannot represent.
 - Refund webhooks are not yet automated. Reconcile refunds in Paystack and update access through a reviewed operational procedure.

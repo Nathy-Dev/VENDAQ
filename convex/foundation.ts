@@ -2,6 +2,8 @@ import { ConvexError, v } from "convex/values";
 import { query, mutation, internalQuery, internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireBusiness, requireIdentity } from "./lib/authorization";
+import { eraseContactAliases, queueCustomerErasure, suppressIdentity } from "./lib/contactPrivacy";
+import { identityDigest } from "./lib/crypto";
 import { canChooseConnectionProvider, DISCLOSURE_VERSION, foundationPolicy } from "./lib/policy";
 import { activeMessageAiEpoch, canProcessInboxMessage, isAiAssistantEnabled } from "./lib/inboxAi";
 import { connectionState, metaSyncState, pairingMethod, sessionDocument } from "./lib/validators";
@@ -136,19 +138,16 @@ export const retryEvent = mutation({
 export const deleteCustomer = mutation({
   args: { businessId: v.id("businesses"), customerId: v.id("customers") }, returns: v.id("deletionJobs"),
   handler: async (ctx, args) => {
-    await requireBusiness(ctx, args.businessId);
+    await requireBusiness(ctx, args.businessId, { allowReadOnly: true });
     const customer = await ctx.db.get(args.customerId);
     if (!customer || customer.businessId !== args.businessId || !customer.identityKey) throw new ConvexError({ code: "NOT_FOUND" });
-    const existing = await ctx.db.query("deletionJobs").withIndex("by_customer", (builder) => builder.eq("customerId", args.customerId)).unique();
-    if (existing) return existing._id;
-    const identityKey = customer.identityKey;
-    const suppression = await ctx.db.query("privacySuppressions").withIndex("by_business_identity", (builder) => builder.eq("businessId", args.businessId).eq("identityKey", identityKey)).unique();
-    if (!suppression) await ctx.db.insert("privacySuppressions", { businessId: args.businessId, identityKey: customer.identityKey, createdAt: Date.now() });
-    await ctx.db.patch(customer._id, { deletedAt: Date.now(), name: undefined, phone: "deleted", tags: [], memoryIgnoredOffers: undefined, memoryLastAskedTopic: undefined, memoryLastObjection: undefined, memoryPreferredCategory: undefined });
-    const jobId = await ctx.db.insert("deletionJobs", { businessId: args.businessId, customerId: args.customerId, requestedAt: Date.now(), state: "pending", attempts: 1, dueAt: Date.now() });
-    const scheduledId = await ctx.scheduler.runAfter(0, internal.maintenance.deleteCustomerBatch, { jobId });
-    await ctx.db.patch(jobId, { scheduledId });
-    return jobId;
+    if (customer.deletedAt !== undefined || customer.isGroup) return await queueCustomerErasure(ctx, customer);
+    const alias = await ctx.db.query("contactAliases").withIndex("by_business_jid", (index) => index.eq("businessId", args.businessId).eq("jid", customer.phone)).unique();
+    const canonicalJid = alias?.canonicalJid ?? customer.phone;
+    for (const jid of new Set([customer.phone, canonicalJid])) await suppressIdentity(ctx, args.businessId, await identityDigest(args.businessId, jid));
+    if (alias?.canonicalIdentityKey) await suppressIdentity(ctx, args.businessId, alias.canonicalIdentityKey);
+    const more = await eraseContactAliases(ctx, args.businessId, canonicalJid, true, customer._id);
+    return await queueCustomerErasure(ctx, customer, more ? canonicalJid : undefined);
   },
 });
 
@@ -418,7 +417,7 @@ export const privacyJobs = query({
 export const retryDeletion = mutation({
   args: { businessId: v.id("businesses"), jobId: v.id("deletionJobs") }, returns: v.null(),
   handler: async (ctx, args) => {
-    await requireBusiness(ctx, args.businessId);
+    await requireBusiness(ctx, args.businessId, { allowReadOnly: true });
     const job = await ctx.db.get(args.jobId);
     if (!job || job.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" });
     if (job.state !== "dead_letter") return null;
