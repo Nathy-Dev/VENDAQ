@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { action, internalQuery, mutation, query } from "./_generated/server";
+import { action, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireBusiness, requireIdentity } from "./lib/authorization";
 import {
@@ -10,8 +10,6 @@ import {
   requiredBusinessDocuments,
   requiredCheckoutDocuments,
 } from "./lib/compliance";
-import { decryptSecret } from "./lib/crypto";
-import { paystackRequest } from "./lib/paystack";
 import type { Id } from "./_generated/dataModel";
 
 const legalDocument = v.union(v.literal("terms"), v.literal("privacy"), v.literal("dpa"), v.literal("billing"), v.literal("acceptable_use"));
@@ -69,10 +67,10 @@ export const recordCustomerCommunication = mutation({
   args: { businessId: v.id("businesses"), customerId: v.id("customers"), decision: v.union(v.literal("marketing_granted"), v.literal("marketing_withdrawn")), evidence: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const business = await requireBusiness(ctx, args.businessId);
+    const business = await requireBusiness(ctx, args.businessId, { allowReadOnly: args.decision === "marketing_withdrawn" });
     const identity = await requireIdentity(ctx);
     const customer = await ctx.db.get(args.customerId);
-    if (!customer || customer.businessId !== business._id || !customer.identityKey || customer.isGroup) throw new ConvexError({ code: "NOT_FOUND" });
+    if (!customer || customer.businessId !== business._id || customer.deletedAt !== undefined || !customer.identityKey || customer.isGroup) throw new ConvexError({ code: "NOT_FOUND" });
     const evidence = args.evidence?.trim();
     if (args.decision === "marketing_granted" && (!evidence || evidence.length < 10 || evidence.length > 500)) throw new ConvexError({ code: "CONSENT_EVIDENCE_REQUIRED" });
     const now = Date.now();
@@ -139,30 +137,17 @@ export const deletionStatus = query({
   },
 });
 
-export const accountDeletionPreparation = internalQuery({
-  args: { ownerId: v.string() },
-  returns: v.union(v.null(), v.object({ businessId: v.id("businesses"), businessName: v.string(), subscriptionStatus: v.union(v.string(), v.null()), subscriptionCode: v.union(v.string(), v.null()), emailTokenCiphertext: v.union(v.string(), v.null()) })),
-  handler: async (ctx, args) => {
-    const business = await ctx.db.query("businesses").withIndex("by_owner", (builder) => builder.eq("ownerId", args.ownerId)).unique();
-    if (!business) return null;
-    const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (builder) => builder.eq("businessId", business._id)).unique();
-    return { businessId: business._id, businessName: business.name, subscriptionStatus: subscription?.status ?? null, subscriptionCode: subscription?.providerSubscriptionCode ?? null, emailTokenCiphertext: subscription?.providerEmailTokenCiphertext ?? null };
-  },
-});
-
 export const requestAccountDeletion = action({
   args: { businessId: v.id("businesses"), confirmation: v.string() },
   returns: v.id("adminAccountDeletionJobs"),
   handler: async (ctx, args): Promise<Id<"adminAccountDeletionJobs">> => {
     const identity = await requireIdentity(ctx);
-    const preparation = await ctx.runQuery(internal.compliance.accountDeletionPreparation, { ownerId: identity.subject });
-    if (!preparation || preparation.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" });
+    const preparation = await ctx.runQuery(internal.adminDeletion.accountDeletionPreparation, { businessId: args.businessId, ownerId: identity.subject });
+    if (!preparation) throw new ConvexError({ code: "NOT_FOUND" });
     if (args.confirmation !== preparation.businessName) throw new ConvexError({ code: "DELETION_CONFIRMATION_MISMATCH" });
-    if (preparation.subscriptionStatus && ["active", "past_due", "cancel_at_period_end"].includes(preparation.subscriptionStatus)) {
-      if (!preparation.subscriptionCode || !preparation.emailTokenCiphertext) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
-      const emailToken = await decryptSecret(preparation.emailTokenCiphertext, `billing:${preparation.businessId}:paystack-email-token`);
-      await paystackRequest("/subscription/disable", { method: "POST", body: { code: preparation.subscriptionCode, token: emailToken } });
-    }
+    if (preparation.openCheckout) throw new ConvexError({ code: "BILLING_CHECKOUT_REVIEW_REQUIRED" });
+    if (preparation.renewalPending && !preparation.cancellation) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
+    if (preparation.cancellation) await ctx.runAction(internal.billing.cancelPaystackRenewal, preparation.cancellation);
     return await ctx.runMutation(internal.adminDeletion.beginAccountDeletion, { businessId: preparation.businessId, requestedBy: identity.subject });
   },
 });

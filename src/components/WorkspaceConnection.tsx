@@ -25,16 +25,16 @@ const providerOptions = [
 ] as const;
 
 function ProviderConnection({ workspace, embedded }: { workspace: Workspace; embedded: boolean }) {
-  const availability = useQuery(api.connections.providers, { businessId: workspace.businessId });
+  const availability = useQuery(api.connections.providers, workspace.readOnly ? "skip" : { businessId: workspace.businessId });
   const [selection, setSelection] = useState<Provider | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   const moveFocus = useRef(false);
   const canChoose = workspace.canChooseConnectionProvider;
-  const provider = canChoose ? selection : workspace.connectionProvider ?? "evolution";
+  const provider = canChoose ? workspace.readOnly ? null : selection : workspace.connectionProvider ?? "evolution";
   const setupWorkspace = canChoose && provider !== workspace.connectionProvider
     ? { ...workspace, state: "disconnected" as const, lastError: null, lastHealthAt: null }
     : workspace;
-  const changeProvider = canChoose ? () => choose(null) : undefined;
+  const changeProvider = canChoose && !workspace.readOnly ? () => choose(null) : undefined;
   const pickerHeading = useId();
 
   useEffect(() => {
@@ -49,8 +49,9 @@ function ProviderConnection({ workspace, embedded }: { workspace: Workspace; emb
   }
 
   return <div ref={panel}>
-    {provider === "meta" ? <MetaWhatsAppConnection workspace={setupWorkspace} config={availability?.meta} embedded={embedded} onChangeProvider={changeProvider} /> :
+    {provider === "meta" ? <MetaWhatsAppConnection key={String(workspace.readOnly)} workspace={setupWorkspace} config={availability?.meta} embedded={embedded} onChangeProvider={changeProvider} /> :
       provider === "evolution" ? <EvolutionConnectionPanel workspace={setupWorkspace} pairingAvailable={availability?.evolution} embedded={embedded} onChangeProvider={changeProvider} /> :
+      workspace.readOnly ? <section className={embedded ? styles.setupPanel : styles.card}><h2>WhatsApp setup is paused</h2><p className={styles.helper}>Restore your subscription to connect a provider.</p></section> :
       <section className={embedded ? styles.setupPanel : styles.card} aria-labelledby={pickerHeading}>
         <div className={styles.connectionTop}><span className={styles.connectionIcon}><Link2 size={19} aria-hidden="true" /></span><div><h2 id={pickerHeading} tabIndex={-1}>Choose a WhatsApp provider</h2><p>Use one provider per workspace. Reply permissions are set separately.</p></div></div>
         {!availability ? <p className={styles.helper} role="status">Checking available providers…</p> : <>
@@ -90,9 +91,9 @@ function EvolutionConnectionPanel({ workspace, embedded, pairingAvailable, onCha
   const state = workspace.state;
   const activeMethod = pairing?.pairingMethod ?? "qr";
   const method = selectedMethod ?? activeMethod;
-  const canPair = pairingAvailable === true && state !== "connected" && state !== "revoked";
+  const canPair = !workspace.readOnly && pairingAvailable === true && state !== "connected" && state !== "revoked";
   const canRevoke = ["connected", "pending", "provisioning", "error"].includes(state) || (state === "disconnected" && !workspace.canChooseConnectionProvider);
-  const isPending = state === "pending" && pairing?.state !== "connected";
+  const isPending = !workspace.readOnly && state === "pending" && pairing?.state !== "connected";
   const qr = isPending && method === "qr" ? pairing?.qr : null;
   const pairingCode = isPending && method === "phone" ? pairing?.pairingCode : null;
   const codeExpiresAt = pairing?.pairingCodeExpiresAt;
@@ -103,7 +104,7 @@ function EvolutionConnectionPanel({ workspace, embedded, pairingAvailable, onCha
   }, []);
 
   useEffect(() => {
-    if (state !== "pending") return;
+    if (workspace.readOnly || state !== "pending") return;
     let active = true;
     let polling = false;
     async function poll() {
@@ -123,7 +124,7 @@ function EvolutionConnectionPanel({ workspace, embedded, pairingAvailable, onCha
     void poll();
     const timer = setInterval(() => void poll(), 15000);
     return () => { active = false; clearInterval(timer); };
-  }, [state, refresh, workspace.businessId]);
+  }, [state, refresh, workspace.businessId, workspace.readOnly]);
 
   useEffect(() => {
     if (!codeExpiresAt) return;
@@ -178,7 +179,7 @@ function EvolutionConnectionPanel({ workspace, embedded, pairingAvailable, onCha
   }
 
   async function resetConnection() {
-    if (requestPending.current) return;
+    if (workspace.readOnly || requestPending.current) return;
     beginRequest();
     setPairing(null);
     try {
@@ -207,9 +208,10 @@ function EvolutionConnectionPanel({ workspace, embedded, pairingAvailable, onCha
         <p><strong>Unofficial integration.</strong> Evolution Go links WhatsApp as a device. WhatsApp may restrict or ban your number for using an unofficial integration.</p>
         <p>Eligible incoming messages are kept for {workspace.retentionDays} days. Automatic replies are authorized separately.</p>
       </div>
+      {workspace.readOnly && <p className={styles.helper}>Pairing is paused while the workspace is read-only. You can still revoke an existing connection.</p>}
       {state !== "connected" && state !== "revoked" && pairingAvailable === false && <p className={styles.helper} role="status">Evolution Go pairing isn’t currently available. Ask your workspace administrator or contact support.</p>}
       {state === "disconnected" && canRevoke && <p className={styles.helper}>To use another provider, revoke this connection and reset it after the old Evolution Go instance is removed.</p>}
-      {state === "revoked" ? <><div className={styles.infoBanner}><ShieldCheck size={17} aria-hidden="true" /><p>This connection was revoked. Reset it to create fresh credentials and pair again. The reset stays blocked if the old provider instance still exists.</p></div><div className={styles.actions}><button type="button" className={buttonClass.primary} disabled={busy} onClick={() => void resetConnection()}>{busy ? "Resetting…" : "Reset connection"}</button></div></> : (
+      {state === "revoked" ? <><div className={styles.infoBanner}><ShieldCheck size={17} aria-hidden="true" /><p>{workspace.readOnly ? "This connection was revoked. It can be reset once your subscription is restored." : "This connection was revoked. Reset it to create fresh credentials and pair again. The reset stays blocked if the old provider instance still exists."}</p></div>{!workspace.readOnly && <div className={styles.actions}><button type="button" className={buttonClass.primary} disabled={busy} onClick={() => void resetConnection()}>{busy ? "Resetting…" : "Reset connection"}</button></div>}</> : (
         <>
           {canPair && <>
             <fieldset className={styles.pairingMethods} disabled={busy}>

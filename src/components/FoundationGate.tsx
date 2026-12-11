@@ -1,46 +1,42 @@
 "use client";
 
 import { Component, type ReactNode, useEffect, useState } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import { useConvexAuth } from "convex/react";
-import FoundationWorkspace from "./FoundationWorkspace";
-import Brand from "./Brand";
+import { workspaceDestination } from "@/lib/workspace-ui";
 import DocumentLink from "./DocumentLink";
 import Loader from "./Loader";
 import { buttonClass } from "./dashboard-ui";
-import styles from "./FoundationWorkspace.module.css";
-import AdminConsole from "./admin/AdminConsole";
 import LegalAcceptanceGate from "./LegalAcceptanceGate";
-
-const protectedRoots = ["/dashboard", "/onboarding", "/pipeline", "/status", "/revenue", "/settings", "/profile", "/billing", "/admin"];
-
-export function isFoundationRoute(pathname: string): boolean {
-  return protectedRoots.some((root) => pathname === root || pathname.startsWith(`${root}/`));
-}
+import { PageState } from "./PageState";
 
 export default function FoundationGate({ children }: { children: ReactNode }) {
-  const pathname = usePathname();
-  if (!isFoundationRoute(pathname)) return children;
-  return <FoundationErrorBoundary><FoundationAccess /></FoundationErrorBoundary>;
+  return <FoundationErrorBoundary><FoundationAccess>{children}</FoundationAccess></FoundationErrorBoundary>;
 }
 
-function FoundationAccess() {
+function FoundationAccess({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const query = useSearchParams().toString();
   const { status, data: session } = useSession();
   const { isAuthenticated } = useConvexAuth();
+  const loginHref = `/login?${new URLSearchParams({ next: workspaceDestination(query ? `${pathname}?${query}` : pathname) })}`;
+
+  if (status === "unauthenticated") return <PageState title="Sign in to your workspace" description="Sign in to return to the page you were opening."><DocumentLink href={loginHref} className={buttonClass.primary}>Sign in</DocumentLink><DocumentLink href="/" className={buttonClass.secondary}>Back to home</DocumentLink></PageState>;
+  if (status === "authenticated" && !session?.user?.id) return <PageState title="Please sign in again" description="Your session needs to be renewed to securely open this workspace."><button type="button" className={buttonClass.primary} onClick={() => void signOut({ redirectTo: loginHref })}>Sign in again</button></PageState>;
+  if (status === "loading" || !isAuthenticated) return <SecureConnectionPending loginHref={loginHref} />;
+  return <LegalAcceptanceGate>{children}</LegalAcceptanceGate>;
+}
+
+function SecureConnectionPending({ loginHref }: { loginHref: string }) {
   const [timedOut, setTimedOut] = useState(false);
 
   useEffect(() => {
-    // Missing JWT configuration should produce a useful error, not an endless spinner.
     const timer = setTimeout(() => setTimedOut(true), 12000);
     return () => clearTimeout(timer);
   }, []);
 
-  if (status === "unauthenticated") return <GateMessage title="Sign in to your workspace" description="Your conversations and business records are private. Sign in to pick up where you left off."><DocumentLink href="/login" className={buttonClass.primary}>Sign in</DocumentLink><DocumentLink href="/" className={buttonClass.secondary}>Back to home</DocumentLink></GateMessage>;
-  if (status === "authenticated" && !session?.user?.id) return <GateMessage title="Please sign in again" description="Your session needs to be renewed to securely open this workspace."><button type="button" className={buttonClass.primary} onClick={() => void signOut({ callbackUrl: "/login" })}>Sign in again</button></GateMessage>;
-  if (!isAuthenticated) return timedOut ? <GateMessage title="Workspace connection unavailable" description="Your secure connection couldn't be established. Reload to try again, or ask your administrator to check the authentication setup. No WhatsApp actions have been taken."><button type="button" className={buttonClass.primary} onClick={() => window.location.reload()}>Try again</button><button type="button" className={buttonClass.secondary} onClick={() => void signOut({ callbackUrl: "/login" })}>Sign out</button></GateMessage> : <Loader label="Opening your secure workspace…" />;
-  return <LegalAcceptanceGate>{pathname === "/admin" || pathname.startsWith("/admin/") ? <AdminConsole /> : <FoundationWorkspace />}</LegalAcceptanceGate>;
+  return timedOut ? <PageState title="Workspace connection unavailable" description="We couldn’t open a secure connection. Check your internet connection, then try again or sign in again."><button type="button" className={buttonClass.primary} onClick={() => window.location.reload()}>Try again</button><button type="button" className={buttonClass.secondary} onClick={() => void signOut({ redirectTo: loginHref })}>Sign in again</button></PageState> : <Loader label="Opening your secure workspace…" />;
 }
 
 // Do not expose server error payloads, identifiers, or configuration values in UI.
@@ -48,11 +44,7 @@ class FoundationErrorBoundary extends Component<{ children: ReactNode }, { faile
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
-    if (this.state.failed) return <GateMessage title="Workspace unavailable" description="We couldn't load your workspace. The deployment or account migration may need attention. Your existing data has not been removed."><button type="button" className={buttonClass.primary} onClick={() => window.location.reload()}>Retry connection</button><DocumentLink href="/" className={buttonClass.secondary}>Back to home</DocumentLink></GateMessage>;
+    if (this.state.failed) return <PageState title="Workspace unavailable" description="We couldn’t load your workspace. Try again, or contact support if the issue continues."><button type="button" className={buttonClass.primary} onClick={() => window.location.reload()}>Retry connection</button><DocumentLink href="/" className={buttonClass.secondary}>Back to home</DocumentLink></PageState>;
     return this.props.children;
   }
-}
-
-function GateMessage({ title, description, children }: { title: string; description: string; children: ReactNode }) {
-  return <main className={styles.gate}><section className={styles.gateCard} role="alert"><DocumentLink href="/" aria-label="Pipelixr home"><Brand /></DocumentLink><h1>{title}</h1><p>{description}</p><div className={styles.actions}>{children}</div></section></main>;
 }

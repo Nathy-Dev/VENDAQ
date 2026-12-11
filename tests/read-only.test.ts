@@ -87,6 +87,30 @@ describe("Phase 2 read-only revenue evidence", () => {
     await expect(source.owner.mutation(api.readOnly.setResponseWindow, { businessId: source.businessId, responseWindowMinutes: 14 })).rejects.toThrow("INVALID_RESPONSE_WINDOW");
   });
 
+  it("opens a retained conversation outside the recent list without sharing it across workspaces", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "older-conversations");
+    const other = await tenant(harness, "different-workspace");
+    const olderContact = await harness.run(async (ctx) => {
+      const now = Date.now();
+      const older = await ctx.db.insert("customers", { businessId: source.businessId, name: "Earlier buyer", phone: "2348000000030@s.whatsapp.net", totalValue: 0, lastInteraction: now - 600_000, tags: [] });
+      for (let index = 0; index < 50; index++) {
+        const recent = await ctx.db.insert("customers", { businessId: source.businessId, phone: `234801000${String(index).padStart(4, "0")}@s.whatsapp.net`, totalValue: 0, lastInteraction: now, tags: [] });
+        await ctx.db.insert("conversations", { businessId: source.businessId, customerId: recent, identityKey: `recent-${index}`, lastEventAt: now, messageCount: 1, revision: 1 });
+      }
+      await ctx.db.insert("conversations", { businessId: source.businessId, customerId: older, identityKey: "older-contact", lastEventAt: now - 600_000, messageCount: 1, revision: 1 });
+      return older;
+    });
+    expect(await source.owner.query(api.foundation.customers, { businessId: source.businessId })).not.toContainEqual(expect.objectContaining({ customerId: olderContact }));
+    expect(await source.owner.query(api.foundation.contact, { businessId: source.businessId, selection: olderContact })).toMatchObject({ customerId: olderContact, name: "Earlier buyer" });
+    expect(await source.owner.query(api.foundation.contact, { businessId: source.businessId, selection: "invalid" })).toBeNull();
+    expect(await other.owner.query(api.foundation.contact, { businessId: other.businessId, selection: olderContact })).toBeNull();
+    await expect(other.owner.query(api.foundation.contact, { businessId: source.businessId, selection: olderContact })).rejects.toThrow("NOT_FOUND");
+    await expect(harness.query(api.foundation.contact, { businessId: source.businessId, selection: olderContact })).rejects.toThrow("UNAUTHENTICATED");
+    await harness.run((ctx) => ctx.db.patch(olderContact, { deletedAt: Date.now() }));
+    expect(await source.owner.query(api.foundation.contact, { businessId: source.businessId, selection: olderContact })).toBeNull();
+  });
+
   it("purges labels and opportunities with customer deletion and retention", async () => {
     const harness = createHarness();
     const source = await aiTenant(harness);

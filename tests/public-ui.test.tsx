@@ -17,13 +17,14 @@ describe("public UI", () => {
     const html = renderToStaticMarkup(<LandingPage />);
     expect(html).toContain("Turn busy WhatsApp chats");
     expect(html).toContain("into sales.");
-    expect(html).toContain("Pipelixr finds serious buyers in your WhatsApp conversations, qualifies leads, replies using your business details, follows up on opportunities, and tracks which conversations turn into sales.");
+    expect(html).toContain("Spot buying signals in WhatsApp, draft replies using your business details, and keep track of follow-ups and seller-recorded orders.");
     expect(html).toContain('data-live-agent-demo="true"');
     expect(html).toContain('src="/pipelixr-agent-typing-still.webp"');
     expect(html).not.toContain('/pipelixr-agent-typing.webp');
     expect(html).toContain("Buyer detected");
-    expect(html).toContain("reply ready");
-    expect(html).toContain("Follow-up scheduled");
+    expect(html).toContain("Draft ready");
+    expect(html).toContain("Follow-up to review");
+    expect(html).toContain("Next example");
     expect(html).toContain("Start my free trial");
     expect(html).toContain("No card required");
   });
@@ -55,7 +56,16 @@ describe("public UI", () => {
     expect(html).toContain("Brown linen set");
     expect(html).toContain("Checks your business details");
     expect(html).toContain("Reply prepared");
-    expect(html).toContain("Next move protected");
+    expect(html).toContain("Suggested next step");
+  });
+
+  it("shows the available plans without unsupported multi-number sales promises", () => {
+    const html = renderToStaticMarkup(<LandingPage />);
+    expect(html).toContain("₦9,900");
+    expect(html).toContain("₦24,900");
+    expect(html).toContain("the trial does not automatically renew");
+    expect(html).not.toContain("Up to 3 WhatsApp numbers");
+    expect(html).not.toContain("Most popular");
   });
 
   it("renders accessible login fields and password visibility control", () => {
@@ -63,6 +73,13 @@ describe("public UI", () => {
     expect(html).toContain('autoComplete="email"');
     expect(html).toContain('autoComplete="current-password"');
     expect(html).toContain('aria-label="Show password"');
+  });
+
+  it("shows Google only when available and explains a provider error", () => {
+    expect(renderToStaticMarkup(<AuthScreen mode="login" />)).not.toContain("Continue with Google");
+    const html = renderToStaticMarkup(<AuthScreen mode="login" googleEnabled signInFailed />);
+    expect(html).toContain("Continue with Google");
+    expect(html).toContain('role="alert"');
   });
 
   it("asks for email before letting a new user choose a password", () => {

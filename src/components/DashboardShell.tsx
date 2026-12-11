@@ -12,8 +12,8 @@ export default function DashboardShell({ children }: { children: React.ReactNode
 
   return (
     <div className={`${styles.shell} ${isSettings ? styles.settingsShell : ""}`}>
-      <DashboardNavbar />
       <a className="skip-link" href="#main-content">Skip to content</a>
+      <DashboardNavbar />
       <main id="main-content" tabIndex={-1} className={`${styles.main} ${isSettings ? styles.settingsMain : ""}`}>
         <div className={`${styles.content} ${isSettings ? styles.settingsContent : ""}`}>{children}</div>
       </main>

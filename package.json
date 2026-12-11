@@ -7,8 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit --incremental false",
+    "typecheck": "next typegen && tsc --noEmit --incremental false",
     "test": "vitest run",
+    "test:browser": "node scripts/smoke-browser.mjs",
     "test:watch": "vitest",
     "classifier:eval": "node --no-warnings --experimental-strip-types scripts/evaluate-classifier.mts"
   },
@@ -38,10 +39,12 @@
     "@types/node": "^24",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "axe-core": "4.14.0",
     "convex-test": "0.0.46",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
     "eslint-plugin-react-hooks": "7.0.1",
+    "playwright": "1.65.1",
     "typescript": "^5",
     "vitest": "5.0.5"
   },

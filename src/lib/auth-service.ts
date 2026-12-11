@@ -4,7 +4,9 @@ import { ConvexHttpClient } from "convex/browser";
 import { mintConvexServiceToken } from "./convex-auth";
 
 export function authClient(token: string) {
-  return new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL || "https://dummy.convex.cloud", {
+  const deploymentUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
+  if (!deploymentUrl) throw new Error("AUTH_SERVICE_UNAVAILABLE");
+  return new ConvexHttpClient(deploymentUrl, {
     auth: token,
     fetch: (input, init) => fetch(input, { ...init, cache: "no-store", signal: AbortSignal.timeout(10_000) }),
   });

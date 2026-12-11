@@ -3,11 +3,11 @@ import styles from "./FoundationWorkspace.module.css";
 
 export default function Loader({ label = "Opening your workspace…" }: { label?: string }) {
   return (
-    <div className={styles.gate} role="status" aria-live="polite">
+    <main className={styles.gate}>
       <div className={styles.gateCard}>
         <Brand />
-        <p className={styles.loadingLabel}><span className={styles.spinner} aria-hidden="true" />{label}</p>
+        <p className={styles.loadingLabel} role="status"><span className={styles.spinner} aria-hidden="true" />{label}</p>
       </div>
-    </div>
+    </main>
   );
 }

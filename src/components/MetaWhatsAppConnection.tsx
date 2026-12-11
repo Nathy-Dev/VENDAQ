@@ -59,11 +59,12 @@ export default function MetaWhatsAppConnection({ workspace, config, embedded, on
   const businessId = workspace.businessId;
   const connected = workspace.state === "connected";
   const provisioning = workspace.state === "provisioning" || workspace.state === "pending";
+  const signupAllowed = !workspace.readOnly && !connected;
 
   useEffect(() => () => { cleanup.current?.(); }, []);
 
   async function prepare() {
-    if (!accepted || !ready || active.current) return;
+    if (!signupAllowed || !accepted || !ready || active.current) return;
     active.current = true;
     setBusy(true);
     setFeedback(null);
@@ -74,7 +75,7 @@ export default function MetaWhatsAppConnection({ workspace, config, embedded, on
 
   function launch() {
     const facebook = sdk();
-    if (!facebook || !config || !attempt || active.current) return;
+    if (!signupAllowed || !facebook || !config || !attempt || active.current) return;
     active.current = true;
     setBusy(true);
     setFeedback(null);
@@ -140,7 +141,7 @@ export default function MetaWhatsAppConnection({ workspace, config, embedded, on
   }
 
   return <section className={embedded ? styles.setupPanel : styles.card}>
-    {config && !connected && <Script id="meta-whatsapp-sdk" src="https://connect.facebook.net/en_US/sdk.js" strategy="afterInteractive" crossOrigin="anonymous" onReady={() => {
+    {config && signupAllowed && <Script id="meta-whatsapp-sdk" src="https://connect.facebook.net/en_US/sdk.js" strategy="afterInteractive" crossOrigin="anonymous" onReady={() => {
       const facebook = sdk();
       if (!facebook) { setFeedback({ text: "Meta could not load. Allow the Facebook SDK, then reload this page.", error: true }); return; }
       try { facebook.init({ appId: config.appId, version: metaSdkVersion, xfbml: false, autoLogAppEvents: false }); setReady(true); }
@@ -149,16 +150,17 @@ export default function MetaWhatsAppConnection({ workspace, config, embedded, on
     <div className={styles.connectionTop}><span className={styles.connectionIcon}><Link2 size={19} aria-hidden="true" /></span><div><h2 tabIndex={-1}>Meta Cloud API connection</h2><p>Connect through Meta and keep using the same number in the WhatsApp Business app.</p></div><Pill dot tone={connected ? "positive" : workspace.state === "error" ? "danger" : "neutral"}>{titleCase(workspace.state)}</Pill></div>
     {onChangeProvider && !attempt && <button type="button" className={`${buttonClass.ghost} ${styles.providerBack}`} onClick={onChangeProvider} disabled={busy}><ChevronLeft size={15} aria-hidden="true" />Change provider</button>}
     {workspace.meta && connected && <div className={styles.infoBanner} role="status"><p><strong>{workspace.meta.displayPhone}</strong> · Contacts: {titleCase(workspace.meta.contactsState)} · History: {workspace.meta.historyState === "declined" ? "Not shared" : workspace.meta.historyState === "complete" ? "Received by Pipelixr" : titleCase(workspace.meta.historyState)}{workspace.meta.historyState !== "complete" && workspace.meta.historyProgress !== undefined ? ` (${workspace.meta.historyProgress}%)` : ""}. Keep the WhatsApp Business app open during sync.</p></div>}
-    {!connected && <div className={styles.riskDisclosure}><p>Each workspace connects one Meta Messaging account and one existing WhatsApp Business number. Meta may unlink companion devices during setup; group chats and statuses do not sync.</p><p>Meta lets you choose whether to share your chat history. Pipelixr retains eligible messages for {workspace.retentionDays} days and never auto-replies to imported history.</p></div>}
-    {!connected && !!config && !attempt && !provisioning && <label className={styles.checkLabel}><input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} disabled={busy} /><span>I manage this number and authorize Pipelixr to process its WhatsApp messages.</span></label>}
+    {workspace.readOnly && <p className={styles.helper}>Meta signup is paused. You can still disconnect an existing connection.</p>}
+    {signupAllowed && <div className={styles.riskDisclosure}><p>Each workspace connects one Meta Messaging account and one existing WhatsApp Business number. Meta may unlink companion devices during setup; group chats and statuses do not sync.</p><p>Meta lets you choose whether to share your chat history. Pipelixr retains eligible messages for {workspace.retentionDays} days and never auto-replies to imported history.</p></div>}
+    {signupAllowed && !!config && !attempt && !provisioning && <label className={styles.checkLabel}><input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} disabled={busy} /><span>I manage this number and authorize Pipelixr to process its WhatsApp messages.</span></label>}
     <div className={styles.actions}>
-      {!connected && !!config && (attempt ? <button type="button" className={buttonClass.primary} onClick={launch} disabled={!ready || busy}>Continue with Meta</button> : !provisioning && <button type="button" className={buttonClass.primary} onClick={() => void prepare()} disabled={!accepted || !ready || busy}>Connect WhatsApp Business</button>)}
+      {signupAllowed && !!config && (attempt ? <button type="button" className={buttonClass.primary} onClick={launch} disabled={!ready || busy}>Continue with Meta</button> : !provisioning && <button type="button" className={buttonClass.primary} onClick={() => void prepare()} disabled={!accepted || !ready || busy}>Connect WhatsApp Business</button>)}
       {(connected || provisioning || workspace.state === "error") && <button type="button" className={buttonClass.ghost} onClick={() => setConfirm(true)} disabled={busy}>{provisioning ? "Cancel setup" : "Disconnect from Pipelixr"}</button>}
     </div>
     {busy && <p className={styles.helper} role="status">Working on your Meta connection…</p>}
-    {config === null && !connected && <p className={styles.helper}>Meta signup isn’t currently available. Ask your workspace administrator or contact support.</p>}
+    {config === null && signupAllowed && <p className={styles.helper}>Meta signup isn’t currently available. Ask your workspace administrator or contact support.</p>}
     {!connected && !provisioning && workspace.meta && <p className={styles.helper}>To choose another provider, first remove the link in WhatsApp Business → Settings → Account → Business Platform → Disconnect Account.</p>}
-    {!ready && config && !connected && <p className={styles.helper}>If Meta does not load, <a href="/onboarding/connect">open the connection page directly</a> and allow popups.</p>}
+    {!ready && config && signupAllowed && <p className={styles.helper}>If Meta does not load, <a href="/onboarding/connect">open the connection page directly</a> and allow popups.</p>}
     {workspace.lastError && !feedback && <p className={styles.helper} role="status">{signupError(workspace.lastError)}</p>}
     {feedback && <Notice feedback={feedback} />}
     <ConfirmDialog open={confirm} onClose={() => setConfirm(false)} onConfirm={() => void stop()} busy={busy} title="Disconnect from Pipelixr?" description="Pipelixr stops syncing and sending. To remove the official link as well, open WhatsApp Business → Settings → Account → Business Platform → Disconnect Account. Your number stays in the WhatsApp Business app." confirmLabel="Disconnect" />

@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 import { api, internal } from "../convex/_generated/api";
-import { createHarness, tenant } from "./harness";
+import { createHarness, tenant, type Harness } from "./harness";
 import { annualUsageWindow, BILLING_PLANS, PAYMENT_GRACE_DAYS, TRIAL_ASSISTED_CONVERSATIONS, periodEndFrom } from "../convex/lib/billingPlans";
 import { billingAccess, reserveAssistedConversation } from "../convex/lib/billingAccess";
+import { decryptSecret } from "../convex/lib/crypto";
 
 async function conversation(harness: ReturnType<typeof createHarness>, businessId: any, suffix: string) {
   return await harness.run(async (ctx) => {
@@ -11,6 +12,30 @@ async function conversation(harness: ReturnType<typeof createHarness>, businessI
     const customerId = await ctx.db.insert("customers", { businessId, phone: `2348000${suffix}@s.whatsapp.net`, identityKey: `billing-${suffix}`, totalValue: 0, lastInteraction: now, tags: [] });
     return await ctx.db.insert("conversations", { businessId, customerId, identityKey: `billing-${suffix}`, revision: 1, lastEventAt: now, messageCount: 1 });
   });
+}
+
+function mockCheckout(options: { amount?: number; url?: string; loseResponse?: boolean } = {}) {
+  vi.stubEnv("SITE_URL", "https://pipelixr.example.test");
+  vi.stubEnv("PAYSTACK_PLAN_STARTER_MONTHLY", "PLN_starter");
+  const request = vi.mocked(fetch);
+  request.mockImplementation(async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/plan/PLN_starter") return Response.json({ status: true, data: { plan_code: "PLN_starter", amount: options.amount ?? BILLING_PLANS.starter.monthlyAmountKobo, currency: "NGN", interval: "monthly" } });
+    if (path === "/integration/payment_session_timeout") return Response.json({ status: true, data: { payment_session_timeout: 1800 } });
+    if (path === "/transaction/initialize") {
+      if (options.loseResponse) throw new Error("CONNECTION_LOST_AFTER_INITIALIZATION");
+      const body = JSON.parse(String(init?.body));
+      return Response.json({ status: true, data: { reference: body.reference, authorization_url: options.url ?? "https://checkout.paystack.com/synthetic-session" } });
+    }
+    throw new Error("UNEXPECTED_PROVIDER_REQUEST");
+  });
+  return request;
+}
+
+function sendSignedWebhook(harness: Harness, event: string, data: Record<string, unknown>) {
+  const body = JSON.stringify({ event, data });
+  const signature = createHmac("sha512", process.env.PAYSTACK_SECRET_KEY!).update(body).digest("hex");
+  return harness.fetch("/api/webhook/paystack", { method: "POST", headers: { "content-type": "application/json", "x-paystack-signature": signature }, body });
 }
 
 describe("production billing", () => {
@@ -37,6 +62,143 @@ describe("production billing", () => {
     expect(await harness.query(internal.billing.checkoutLegalAccepted, { ownerId: "google:checkout-terms" })).toBe(false);
     await source.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
     expect(await harness.query(internal.billing.checkoutLegalAccepted, { ownerId: "google:checkout-terms" })).toBe(true);
+  });
+
+  it("opens one resumable checkout for parallel requests and returns it only to the seller", async () => {
+    const harness = createHarness();
+    const seller = await tenant(harness, "checkout-lock-owner");
+    const other = await tenant(harness, "checkout-lock-other");
+    await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
+    const request = mockCheckout();
+    const args = { plan: "starter", billingInterval: "monthly" } as const;
+    const outcomes = await Promise.allSettled([seller.owner.action(api.billing.createCheckout, args), seller.owner.action(api.billing.createCheckout, args)]);
+    const rejected = outcomes.filter((outcome) => outcome.status === "rejected");
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason.message).toContain("CHECKOUT_IN_PROGRESS");
+    const opened = outcomes.find((outcome) => outcome.status === "fulfilled");
+    if (!opened) throw new Error("Expected one checkout to open");
+    expect(opened.value.reference).toMatch(/^px-[a-z0-9]+-[a-f0-9]{32}$/);
+    const initializationCalls = request.mock.calls.filter(([input]) => String(input).endsWith("/transaction/initialize"));
+    expect(initializationCalls).toHaveLength(1);
+    expect(JSON.parse(String(initializationCalls[0][1]?.body))).toMatchObject({ amount: BILLING_PLANS.starter.monthlyAmountKobo, channels: ["card"], callback_url: `https://pipelixr.example.test/billing?reference=${opened.value.reference}` });
+    expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ checkout: { ...opened.value, state: "pending" }, checkoutOptions: [args] });
+    expect(await other.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ checkout: null });
+    await expect(other.owner.action(api.billing.verifyCheckout, { reference: opened.value.reference })).rejects.toThrow("CHECKOUT_NOT_FOUND");
+    await expect(harness.action(api.billing.verifyCheckout, { reference: opened.value.reference })).rejects.toThrow("UNAUTHENTICATED");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("refuses a Paystack plan price mismatch without opening a payment", async () => {
+    const seller = await tenant(createHarness(), "checkout-price-mismatch");
+    await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
+    const request = mockCheckout({ amount: BILLING_PLANS.starter.monthlyAmountKobo + 100 });
+    await expect(seller.owner.action(api.billing.createCheckout, { plan: "starter", billingInterval: "monthly" })).rejects.toThrow("BILLING_PLAN_MISMATCH");
+    expect(request.mock.calls.some(([input]) => String(input).endsWith("/transaction/initialize"))).toBe(false);
+    expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "trial", checkout: null });
+  });
+
+  it("does not return an unexpected checkout URL to the browser", async () => {
+    const seller = await tenant(createHarness(), "checkout-invalid-url");
+    await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
+    mockCheckout({ url: "https://payments.example.test/synthetic-session" });
+    await expect(seller.owner.action(api.billing.createCheckout, { plan: "starter", billingInterval: "monthly" })).rejects.toThrow("BILLING_UNAVAILABLE");
+    expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ checkout: { state: "pending", authorizationUrl: null } });
+  });
+
+  it("keeps an uncertain initialization locked and can still verify its payment", async () => {
+    const harness = createHarness();
+    const seller = await tenant(harness, "lost-checkout-response");
+    await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
+    const request = mockCheckout({ loseResponse: true });
+    const options = { plan: "starter", billingInterval: "monthly" } as const;
+    await expect(seller.owner.action(api.billing.createCheckout, options)).rejects.toThrow("CONNECTION_LOST_AFTER_INITIALIZATION");
+    const checkout = (await seller.owner.query(api.billing.overview, { now: Date.now() }))?.checkout;
+    expect(checkout).toMatchObject({ state: "pending", authorizationUrl: null });
+    await expect(seller.owner.action(api.billing.createCheckout, options)).rejects.toThrow("CHECKOUT_IN_PROGRESS");
+    expect(request.mock.calls.filter(([url]) => String(url).endsWith("/transaction/initialize"))).toHaveLength(1);
+    request.mockResolvedValueOnce(Response.json({ status: true, data: { reference: checkout?.reference, status: "success", amount: BILLING_PLANS.starter.monthlyAmountKobo, currency: "NGN", paid_at: new Date().toISOString(), plan_object: { plan_code: "PLN_starter" } } }));
+    expect(await seller.owner.action(api.billing.verifyCheckout, { reference: checkout!.reference })).toMatchObject({ state: "confirmed" });
+  });
+
+  it("does not open overlapping checkouts for the same payer in different workspaces", async () => {
+    const harness = createHarness();
+    await tenant(harness, "payer-first");
+    const other = await tenant(harness, "payer-other");
+    const args = { ownerId: "google:payer-first", reference: "px-payer-first", plan: "starter", billingInterval: "monthly", providerPlanCode: "PLN_starter", amountKobo: BILLING_PLANS.starter.monthlyAmountKobo, payerKey: "same-verified-payer" } as const;
+    expect(await harness.mutation(internal.billing.prepareCheckout, args)).toEqual({ ready: true });
+    expect(await harness.mutation(internal.billing.prepareCheckout, { ...args, ownerId: "google:payer-other", reference: "px-payer-other" })).toEqual({ ready: false, code: "CHECKOUT_IN_PROGRESS" });
+    expect(await other.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ checkout: null });
+  });
+
+  it("holds an abandoned checkout until the provider timeout and confirms late payments", async () => {
+    const harness = createHarness();
+    const seller = await tenant(harness, "checkout-late-status");
+    await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
+    const request = mockCheckout();
+    const args = { plan: "starter", billingInterval: "monthly" } as const;
+    const first = await seller.owner.action(api.billing.createCheckout, args);
+    const abandoned = () => Response.json({ status: true, data: { status: "abandoned", reference: first.reference } });
+    request.mockResolvedValueOnce(abandoned());
+    expect(await seller.owner.action(api.billing.verifyCheckout, { reference: first.reference })).toMatchObject({ state: "pending" });
+    vi.setSystemTime(Date.now() + 30 * 60_000 + 1);
+    await harness.mutation(internal.billing.sweep, {});
+    await expect(seller.owner.action(api.billing.createCheckout, args)).rejects.toThrow("CHECKOUT_IN_PROGRESS");
+    request.mockResolvedValueOnce(abandoned());
+    expect(await seller.owner.action(api.billing.verifyCheckout, { reference: first.reference })).toMatchObject({ state: "closed" });
+    const second = await seller.owner.action(api.billing.createCheckout, args);
+    vi.setSystemTime(Date.now() + 31 * 60_000);
+    request.mockResolvedValueOnce(Response.json({ status: true, data: { status: "success", reference: second.reference, amount: BILLING_PLANS.starter.monthlyAmountKobo, currency: "NGN", paid_at: new Date().toISOString() } }));
+    expect(await seller.owner.action(api.billing.verifyCheckout, { reference: second.reference })).toMatchObject({ state: "confirmed" });
+    expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "starter", status: "active", checkout: null });
+  });
+
+  it("blocks a replacement subscription until Paystack renewal and paid access end", async () => {
+    const harness = createHarness();
+    const seller = await tenant(harness, "checkout-replacement");
+    const intent = { ownerId: "google:checkout-replacement", reference: "px-original", plan: "starter", billingInterval: "monthly", providerPlanCode: "PLN_starter", amountKobo: BILLING_PLANS.starter.monthlyAmountKobo } as const;
+    await harness.mutation(internal.billing.prepareCheckout, intent);
+    await harness.mutation(internal.billing.reconcileVerifiedPayment, { reference: intent.reference, amountKobo: intent.amountKobo, currency: "NGN", paidAt: Date.now(), providerSubscriptionCode: "SUB_original", providerEmailToken: "email-token" });
+    const subscriptionId = await harness.run(async (ctx) => (await ctx.db.query("businessSubscriptions").withIndex("by_business", (index) => index.eq("businessId", seller.businessId)).unique())!._id);
+    expect(await harness.mutation(internal.billing.markCancellation, { subscriptionId, subscriptionCode: "SUB_different" })).toBe(false);
+    expect(await harness.mutation(internal.billing.prepareCheckout, { ...intent, reference: "px-replacement" })).toEqual({ ready: false, code: "PLAN_CHANGE_REQUIRES_SUPPORT" });
+    expect(await harness.mutation(internal.billing.markCancellation, { subscriptionId, subscriptionCode: "SUB_original" })).toBe(true);
+    expect(await harness.mutation(internal.billing.prepareCheckout, { ...intent, reference: "px-replacement" })).toEqual({ ready: false, code: "PLAN_CHANGE_REQUIRES_SUPPORT" });
+    await harness.run(async (ctx) => { await ctx.db.patch(subscriptionId, { currentPeriodEnd: Date.now() - 60_000 }); });
+    expect(await seller.owner.query(api.foundation.workspace, {})).toMatchObject({ readOnly: true, launchReady: false });
+    expect(await harness.mutation(internal.billing.prepareCheckout, { ...intent, reference: "px-replacement" })).toEqual({ ready: true });
+  });
+
+  it("does not delete a workspace while checkout can still create a subscription", async () => {
+    const harness = createHarness();
+    const seller = await tenant(harness, "deletion-open-checkout");
+    const args = { businessId: seller.businessId, confirmation: "deletion-open-checkout" };
+    const reference = "px-open-at-deletion";
+    await harness.mutation(internal.billing.prepareCheckout, { ownerId: "google:deletion-open-checkout", reference, plan: "starter", billingInterval: "monthly", providerPlanCode: "PLN_starter", amountKobo: BILLING_PLANS.starter.monthlyAmountKobo });
+    await harness.mutation(internal.billing.updateCheckout, { reference, state: "pending", timeoutSeconds: 1_800 });
+    await expect(seller.owner.action(api.compliance.requestAccountDeletion, args)).rejects.toThrow("BILLING_CHECKOUT_REVIEW_REQUIRED");
+    expect(await harness.run((ctx) => ctx.db.get(seller.businessId))).toMatchObject({ foundationVersion: 1 });
+  });
+
+  it("confirms Paystack renewal is off before deleting an expired paid workspace", async () => {
+    const harness = createHarness();
+    const seller = await tenant(harness, "deletion-expired-renewal");
+    const reference = "px-renewing-at-deletion";
+    const amountKobo = BILLING_PLANS.starter.monthlyAmountKobo;
+    await harness.mutation(internal.billing.prepareCheckout, { ownerId: "google:deletion-expired-renewal", reference, plan: "starter", billingInterval: "monthly", providerPlanCode: "PLN_starter", amountKobo });
+    await harness.mutation(internal.billing.reconcileVerifiedPayment, { reference, amountKobo, currency: "NGN", paidAt: Date.now(), providerSubscriptionCode: "SUB_delete", providerEmailToken: "synthetic-token" });
+    await harness.run(async (ctx) => {
+      const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (index) => index.eq("businessId", seller.businessId)).unique();
+      await ctx.db.patch(subscription!._id, { currentPeriodEnd: Date.now() - 1 });
+    });
+    await harness.mutation(internal.billing.sweep, {});
+    const args = { businessId: seller.businessId, confirmation: "deletion-expired-renewal" };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ status: false }, { status: 503 }));
+    await expect(seller.owner.action(api.compliance.requestAccountDeletion, args)).rejects.toThrow("PAYSTACK_REQUEST_FAILED");
+    expect(await harness.run((ctx) => ctx.db.get(seller.businessId))).toMatchObject({ foundationVersion: 1 });
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ status: true }));
+    await seller.owner.action(api.compliance.requestAccountDeletion, args);
+    expect(await harness.run((ctx) => ctx.db.get(seller.businessId))).toMatchObject({ foundationVersion: 0 });
+    expect(fetch).toHaveBeenLastCalledWith("https://api.paystack.co/subscription/disable", expect.objectContaining({ method: "POST", body: JSON.stringify({ code: "SUB_delete", token: "synthetic-token" }) }));
   });
 
   it("counts an AI-assisted customer chat once and stops at the trial limit", async () => {
@@ -155,6 +317,62 @@ describe("production billing", () => {
     expect(await harness.run((ctx) => ctx.db.query("billingWebhookEvents").collect())).toHaveLength(1);
   });
 
+  it.each([true, false])("binds the signed subscription and payment in either order (subscription first: %s)", async (subscriptionFirst) => {
+    const harness = createHarness();
+    const seller = await tenant(harness, "binding-owner");
+    const other = await tenant(harness, "binding-other");
+    const reference = "px-binding-reference";
+    const providerPlanCode = "PLN_starter";
+    const amountKobo = BILLING_PLANS.starter.monthlyAmountKobo;
+    const emailToken = "synthetic-cancellation-token";
+    const bindingFields = { customer: { customer_code: "CUS_binding" }, authorization: { authorization_code: "AUTH_binding" } };
+    const subscription = { ...bindingFields, subscription_code: "SUB_binding", email_token: emailToken, amount: amountKobo, plan: { plan_code: providerPlanCode }, createdAt: new Date().toISOString() };
+    const payment = { ...bindingFields, reference, status: "success", amount: amountKobo, currency: "NGN", paid_at: new Date().toISOString(), plan_object: { plan_code: providerPlanCode } };
+    await harness.mutation(internal.billing.prepareCheckout, { ownerId: "google:binding-owner", reference, plan: "starter", billingInterval: "monthly", providerPlanCode, amountKobo });
+    if (subscriptionFirst) {
+      expect((await sendSignedWebhook(harness, "subscription.create", subscription)).status).toBe(200);
+      const events = await harness.run((ctx) => ctx.db.query("billingWebhookEvents").collect());
+      expect(events).toEqual([expect.objectContaining({ state: "deferred", binding: expect.objectContaining({ subscriptionCode: "SUB_binding" }) })]);
+      expect(JSON.stringify(events)).not.toContain(emailToken);
+      expect(JSON.stringify(events)).not.toContain("AUTH_binding");
+      expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "trial", canCancel: false });
+      expect(await harness.run((ctx) => ctx.db.query("billingPayments").collect())).toHaveLength(0);
+    }
+    expect((await sendSignedWebhook(harness, "charge.success", payment)).status).toBe(200);
+    if (!subscriptionFirst) {
+      expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "starter", canCancel: false, renewalSyncPending: true });
+      expect((await sendSignedWebhook(harness, "subscription.create", subscription)).status).toBe(200);
+    }
+    expect((await sendSignedWebhook(harness, "subscription.create", subscription)).status).toBe(200);
+    expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "starter", canCancel: true, renewalSyncPending: false });
+    expect(await other.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "trial", canCancel: false });
+    const stored = await harness.query(internal.billing.cancellationDetails, { ownerId: "google:binding-owner" });
+    expect(stored).toMatchObject({ subscriptionCode: "SUB_binding", businessId: seller.businessId });
+    expect(await decryptSecret(stored!.emailTokenCiphertext, `billing:${seller.businessId}:paystack-email-token`)).toBe(emailToken);
+    expect(await harness.run((ctx) => ctx.db.query("billingPayments").collect())).toHaveLength(1);
+    expect(await harness.run((ctx) => ctx.db.query("billingWebhookEvents").collect())).toEqual(expect.arrayContaining([expect.objectContaining({ eventType: "subscription.create", state: "processed", businessId: seller.businessId })]));
+  });
+
+  it("never binds another authorization and clears expired encrypted webhook details", async () => {
+    const harness = createHarness();
+    const seller = await tenant(harness, "nonmatching-binding");
+    const reference = "px-no-binding";
+    const providerPlanCode = "PLN_starter";
+    const amountKobo = BILLING_PLANS.starter.monthlyAmountKobo;
+    const plan = { plan_code: providerPlanCode };
+    const customer = { customer_code: "CUS_shared" };
+    await harness.mutation(internal.billing.prepareCheckout, { ownerId: "google:nonmatching-binding", reference, plan: "starter", billingInterval: "monthly", providerPlanCode, amountKobo });
+    await sendSignedWebhook(harness, "subscription.create", { customer, plan, amount: amountKobo, authorization: { authorization_code: "AUTH_wrong" }, subscription_code: "SUB_wrong", email_token: "wrong-token", createdAt: new Date().toISOString() });
+    await sendSignedWebhook(harness, "charge.success", { reference, customer, plan, amount: amountKobo, authorization: { authorization_code: "AUTH_right" }, status: "success", currency: "NGN", paid_at: new Date().toISOString() });
+    expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "starter", canCancel: false, renewalSyncPending: true });
+    vi.setSystemTime(Date.now() + 7 * 86_400_000 + 1);
+    await harness.mutation(internal.billing.sweep, {});
+    const [event] = await harness.run((ctx) => ctx.db.query("billingWebhookEvents").withIndex("by_state_received", (index) => index.eq("state", "failed")).collect());
+    expect(event).toMatchObject({ code: "BILLING_SUBSCRIPTION_BINDING_UNMATCHED" });
+    expect(event.binding).toBeUndefined();
+    expect(event.businessId).toBeUndefined();
+  });
+
   it("records a signed payment mismatch once without applying access", async () => {
     const harness = createHarness();
     const source = await tenant(harness, "webhook-mismatch");
@@ -198,9 +416,15 @@ describe("production billing", () => {
       await ctx.db.patch(subscription!._id, { status: "past_due", currentPeriodEnd: Date.now() - 10_000, graceEndsAt: Date.now() - 1 });
       await ctx.db.patch(source.businessId, { customerAutoReplyEnabled: true, groupAutoReplyEnabled: true, aiEnabled: true, killSwitch: false });
     });
+    const other = await tenant(harness, "grace-still-active");
+    await harness.run(async (ctx) => {
+      const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (index) => index.eq("businessId", other.businessId)).unique();
+      await ctx.db.patch(subscription!._id, { status: "past_due", currentPeriodEnd: Date.now() - 60_000, graceEndsAt: Date.now() + 60_000 });
+    });
     await harness.mutation(internal.billing.sweep, {});
     const business = await harness.run((ctx) => ctx.db.get(source.businessId));
     expect(business).toMatchObject({ customerAutoReplyEnabled: false, groupAutoReplyEnabled: false, aiEnabled: false, killSwitch: true });
     expect((await source.owner.query(api.billing.overview, { now: Date.now() }))?.readOnly).toBe(true);
+    expect(await other.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ status: "past_due", readOnly: false });
   });
 });

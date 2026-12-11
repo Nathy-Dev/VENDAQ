@@ -1,12 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { signOut } from "next-auth/react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { Download, FileLock2, ShieldAlert } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
-import { formatDate, titleCase } from "@/lib/workspace-ui";
+import { billingSupportHref, formatDate, titleCase } from "@/lib/workspace-ui";
+import { convexErrorCode } from "@/lib/convex-errors";
 import { buttonClass, Pill } from "./dashboard-ui";
 import { Notice, type Feedback } from "./WorkspaceFeedback";
 import styles from "./FoundationWorkspace.module.css";
@@ -24,12 +26,25 @@ export default function PrivacyCenter({ workspace }: { workspace: Workspace }) {
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState<"request" | "delete" | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
+  const [deletionFeedback, setDeletionFeedback] = useState<Feedback>(null);
   const exportJson = useMemo(() => exportWorkspace ? JSON.stringify(exportWorkspace, null, 2) : null, [exportWorkspace]);
 
   function downloadExport() {
     if (!exportJson) return;
     const url = URL.createObjectURL(new Blob([exportJson], { type: "application/json" }));
     const link = document.createElement("a"); link.href = url; link.download = `pipelixr-${workspace.businessId}-export.json`; link.click(); URL.revokeObjectURL(url);
+  }
+
+  async function deleteAccount() {
+    if (busy || confirmation !== workspace.name || !window.confirm("Permanently delete this account and workspace? This cannot be undone.")) return;
+    setBusy("delete"); setDeletionFeedback(null);
+    try {
+      await requestDeletion({ businessId: workspace.businessId, confirmation });
+      await signOut({ callbackUrl: "/" });
+    } catch (error) {
+      const code = convexErrorCode(error);
+      setDeletionFeedback({ text: code === "BILLING_CHECKOUT_REVIEW_REQUIRED" ? "Check the open checkout in Billing before deleting. If it can’t be resolved, contact billing support." : code === "BILLING_PROVIDER_SYNC_PENDING" ? "We couldn’t confirm that renewal is turned off. Contact billing support. Your workspace has not been deleted." : "Deletion could not be started. Check the confirmation or contact support.", error: true });
+    } finally { setBusy(null); }
   }
 
   return <div className={styles.stack}>
@@ -53,7 +68,8 @@ export default function PrivacyCenter({ workspace }: { workspace: Workspace }) {
       {deletion ? <div className={styles.infoBanner}><ShieldAlert size={17} /><p>Deletion state: <strong>{titleCase(deletion.state)}</strong>. {deletion.deletedRecords} records removed.{deletion.errorCode ? ` Operator attention is required: ${deletion.errorCode}.` : ""}</p></div> : <>
         <p className={styles.helper}>Download an export first. Deletion disables the workspace immediately, disconnects the provider, removes stored records in batches, and cannot be undone. Type <strong>{workspace.name}</strong> exactly to confirm.</p>
         <label className={styles.field}>Business name confirmation<input className={styles.input} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="off" /></label>
-        <div className={styles.actions}><button type="button" className={buttonClass.danger} disabled={busy !== null || confirmation !== workspace.name} onClick={async () => { if (!window.confirm("Permanently delete this account and workspace? This cannot be undone.")) return; setBusy("delete"); setFeedback(null); try { await requestDeletion({ businessId: workspace.businessId, confirmation }); await signOut({ callbackUrl: "/" }); } catch { setFeedback({ text: "Deletion could not be started. Check the confirmation or contact support.", error: true }); setBusy(null); } }}>{busy === "delete" ? "Starting deletion…" : "Permanently delete account"}</button></div>
+        <div className={styles.actions}><button type="button" className={buttonClass.danger} disabled={busy !== null || confirmation !== workspace.name} onClick={() => void deleteAccount()}>{busy === "delete" ? "Starting deletion…" : "Permanently delete account"}</button></div>
+        {deletionFeedback && <><Notice feedback={deletionFeedback} /><div className={styles.actions}><Link className={buttonClass.secondary} href="/billing">Open billing</Link><Link className={buttonClass.secondary} href={billingSupportHref}>Contact billing support</Link></div></>}
       </>}
     </section>
   </div>;

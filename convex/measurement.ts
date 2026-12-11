@@ -25,9 +25,9 @@ export const dashboard = query({
     const limit = foundationPolicy().dashboardRecordLimit;
     const [customers, interactions, claims, missed, orders, attributions] = await Promise.all([
       ctx.db.query("customers").withIndex("by_business_last_interaction", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit),
-      ctx.db.query("interactions").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).take(limit),
+      ctx.db.query("interactions").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit),
       ctx.db.query("sellerActionEvents").withIndex("by_business_time", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit),
-      ctx.db.query("missedRevenueOpportunities").withIndex("by_business_state_due", (builder) => builder.eq("businessId", args.businessId).eq("state", "missed")).take(limit),
+      ctx.db.query("missedRevenueOpportunities").withIndex("by_business_state_due", (builder) => builder.eq("businessId", args.businessId).eq("state", "missed")).order("desc").take(limit),
       ctx.db.query("orders").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit),
       ctx.db.query("revenueAttributions").withIndex("by_business_time", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit),
     ]);

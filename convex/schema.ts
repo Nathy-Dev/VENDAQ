@@ -1,7 +1,7 @@
 
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import { eventFields, sessionFields } from "./lib/validators";
+import { eventFields, sessionFields, supportCategory, supportSeverity, supportStatus } from "./lib/validators";
 
 export default defineSchema({
   businesses: defineTable({
@@ -849,6 +849,7 @@ export default defineSchema({
     providerCustomerCode: v.optional(v.string()),
     providerSubscriptionCode: v.optional(v.string()),
     providerEmailTokenCiphertext: v.optional(v.string()),
+    providerBindingKey: v.optional(v.string()),
     currency: v.literal("NGN"),
     amountKobo: v.number(),
     currentPeriodStart: v.optional(v.number()),
@@ -864,10 +865,13 @@ export default defineSchema({
   }).index("by_business", ["businessId"])
     .index("by_provider_subscription", ["provider", "providerSubscriptionCode"])
     .index("by_provider_customer", ["provider", "providerCustomerCode"])
-    .index("by_status_period_end", ["status", "currentPeriodEnd"]),
+    .index("by_provider_binding", ["providerBindingKey"])
+    .index("by_status_period_end", ["status", "currentPeriodEnd"])
+    .index("by_status_grace_end", ["status", "graceEndsAt"]),
   billingCheckoutIntents: defineTable({
     businessId: v.id("businesses"),
     ownerId: v.string(),
+    payerKey: v.optional(v.string()),
     reference: v.string(),
     plan: v.union(v.literal("starter"), v.literal("growth")),
     billingInterval: v.union(v.literal("monthly"), v.literal("annual")),
@@ -876,26 +880,36 @@ export default defineSchema({
     currency: v.literal("NGN"),
     state: v.union(v.literal("initializing"), v.literal("pending"), v.literal("completed"), v.literal("failed"), v.literal("expired")),
     accessCode: v.optional(v.string()),
+    authorizationUrl: v.optional(v.string()),
     createdAt: v.number(),
     expiresAt: v.number(),
     completedAt: v.optional(v.number()),
   }).index("by_reference", ["reference"])
     .index("by_business", ["businessId"])
     .index("by_business_created", ["businessId", "createdAt"])
+    .index("by_business_state_expiry", ["businessId", "state", "expiresAt"])
+    .index("by_payer_state_expiry", ["payerKey", "state", "expiresAt"])
     .index("by_state_expiry", ["state", "expiresAt"]),
   billingWebhookEvents: defineTable({
     provider: v.literal("paystack"),
     eventDigest: v.string(),
     eventType: v.string(),
-    state: v.union(v.literal("processed"), v.literal("ignored"), v.literal("failed")),
+    state: v.union(v.literal("processed"), v.literal("ignored"), v.literal("failed"), v.literal("deferred")),
     receivedAt: v.number(),
     processedAt: v.number(),
     businessId: v.optional(v.id("businesses")),
     reference: v.optional(v.string()),
     code: v.optional(v.string()),
+    bindingKey: v.optional(v.string()),
+    bindingCreatedAt: v.optional(v.number()),
+    bindingExpiresAt: v.optional(v.number()),
+    binding: v.optional(v.object({ subscriptionCode: v.string(), amountKobo: v.number(), emailTokenCiphertext: v.string() })),
   }).index("by_provider_digest", ["provider", "eventDigest"])
     .index("by_business", ["businessId"])
-    .index("by_state_received", ["state", "receivedAt"]),
+    .index("by_state_received", ["state", "receivedAt"])
+    .index("by_binding_key_created", ["bindingKey", "bindingCreatedAt"])
+    .index("by_binding_subscription", ["binding.subscriptionCode"])
+    .index("by_state_binding_expiry", ["state", "bindingExpiresAt"]),
   billingPayments: defineTable({
     businessId: v.id("businesses"),
     provider: v.literal("paystack"),
@@ -1252,14 +1266,16 @@ export default defineSchema({
 
   supportRequests: defineTable({
     businessId: v.id("businesses"),
-    category: v.union(v.literal("connection"), v.literal("duplicate_send"), v.literal("reply_quality"), v.literal("data_processing"), v.literal("other")),
-    severity: v.union(v.literal("normal"), v.literal("urgent")),
-    status: v.union(v.literal("open"), v.literal("investigating"), v.literal("resolved")),
+    category: supportCategory,
+    severity: supportSeverity,
+    status: supportStatus,
     summary: v.string(),
     details: v.string(),
     createdBy: v.string(),
     createdAt: v.number(),
     updatedAt: v.number(),
+    updatedBy: v.optional(v.string()),
+    sellerUpdate: v.optional(v.string()),
     resolvedAt: v.optional(v.number()),
   }).index("by_business_status", ["businessId", "status", "createdAt"])
     .index("by_business", ["businessId"])

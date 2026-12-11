@@ -11,7 +11,6 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Banknote,
-  Bell,
   Bot,
   Brain,
   Building2,
@@ -43,6 +42,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import Brand from "../Brand";
 import DocumentLink from "../DocumentLink";
+import AdminSupportQueue from "./AdminSupportQueue";
 import styles from "./AdminConsole.module.css";
 
 type RangeDays = 7 | 30 | 90;
@@ -84,13 +84,13 @@ export default function AdminConsole() {
         <nav className={styles.nav} aria-label="Admin navigation">
           <p className={styles.navLabel}>Workspace</p>
           {navItems.map(({ section: itemSection, label, icon: Icon }) => (
-            <Link key={itemSection} href={itemSection === "overview" ? "/admin" : `/admin/${itemSection}`} onClick={() => setMobileOpen(false)} className={`${styles.navItem} ${section === itemSection ? styles.navItemActive : ""}`}>
+            <Link key={itemSection} href={itemSection === "overview" ? "/admin" : `/admin/${itemSection}`} onClick={() => setMobileOpen(false)} aria-current={section === itemSection ? "page" : undefined} className={`${styles.navItem} ${section === itemSection ? styles.navItemActive : ""}`}>
               <Icon size={18} /><span>{label}</span>{itemSection === "operations" && <i />}
             </Link>
           ))}
           <p className={styles.navLabel}>Product</p>
           <DocumentLink href="/dashboard" className={styles.navItem}><ExternalLink size={18} /><span>Seller workspace</span></DocumentLink>
-          <a href="mailto:support@pipelixr.com" className={styles.navItem}><LifeBuoy size={18} /><span>Support</span></a>
+          <a href="mailto:support@pipelixr.com" className={styles.navItem}><LifeBuoy size={18} /><span>Email support</span></a>
         </nav>
         <div className={styles.operator}>
           <span className={styles.avatar}>{initials(session?.user?.name ?? session?.user?.email ?? "Admin")}</span>
@@ -99,13 +99,13 @@ export default function AdminConsole() {
         </div>
       </aside>
       {mobileOpen && <button className={styles.backdrop} onClick={() => setMobileOpen(false)} aria-label="Close menu" />}
-      <main className={styles.main}>
+      <a className="skip-link" href="#admin-content">Skip to content</a>
+      <main id="admin-content" tabIndex={-1} className={styles.main}>
         <header className={styles.topbar}>
           <button className={styles.menuButton} onClick={() => setMobileOpen(true)} aria-label="Open menu"><Menu size={21} /></button>
           <div><span className={styles.eyebrow}>Pipelixr Control Center</span><strong>{navItems.find((item) => item.section === section)?.label}</strong></div>
           <div className={styles.topActions}>
             <span className={styles.live}><i /> Live</span>
-            <button aria-label="Notifications"><Bell size={18} /></button>
             <span className={styles.topAvatar}>{initials(session?.user?.name ?? "Admin")}</span>
           </div>
         </header>
@@ -130,21 +130,22 @@ function Overview() {
   const maxTrend = Math.max(1, ...data.revenueTrend.map((item) => item.grossKobo));
   return (
     <div className={styles.page}>
-      <PageHeading title="Good morning, Admin" description="Here’s what’s happening across Pipelixr today." controls={<RangeControl value={rangeDays} onChange={setRangeDays} />} />
+      <PageHeading title="Platform overview" description="Workspace health and recorded subscription activity across Pipelixr." controls={<RangeControl value={rangeDays} onChange={setRangeDays} />} />
       {!data.dataComplete && <DataNotice />}
       <section className={styles.metricsGrid}>
-        <MetricCard label="Monthly recurring revenue" value={money(data.subscriptions.mrrKobo)} helper={`${activeSubscriptions} paying or trialing`} icon={CircleDollarSign} tone="green" />
+        <MetricCard label="Estimated recurring revenue" value={money(data.subscriptions.mrrKobo)} helper="Monthly equivalent of current renewing subscriptions" icon={CircleDollarSign} tone="green" />
         <MetricCard label="Total businesses" value={number(data.businesses.total)} helper={`+${data.businesses.newInRange} in this period`} icon={Building2} tone="blue" />
         <MetricCard label="Connected workspaces" value={`${connectedRate}%`} helper={`${data.businesses.connected} healthy connections`} icon={Wifi} tone="violet" />
-        <MetricCard label="Net payment volume" value={money(data.revenue.netKobo)} helper={`${data.revenue.successfulPayments} successful payments`} icon={TrendingUp} tone="amber" />
+        <MetricCard label="Recorded successful charges" value={money(data.revenue.grossKobo)} helper={`${data.revenue.successfulPayments} successful charges; not net settlements`} icon={TrendingUp} tone="amber" />
       </section>
       <section className={styles.dashboardGrid}>
         <article className={`${styles.card} ${styles.chartCard}`}>
-          <CardHeader title="Payment volume" description={`Successful Paystack payments · Last ${rangeDays} days`} icon={Banknote} />
+          <CardHeader title="Payment volume" description={`Recorded successful charges · ${rangeDays} calendar days (UTC)`} icon={Banknote} />
           <div className={styles.chartTotal}><strong>{money(data.revenue.grossKobo)}</strong><span><ArrowUpRight size={14} /> gross volume</span></div>
-          <div className={styles.barChart} aria-label="Daily payment volume chart">
-            {data.revenueTrend.map((item, index) => <div key={item.day} className={styles.barColumn} title={`${date(item.day)}: ${money(item.grossKobo)}`}><span style={{ height: `${Math.max(3, (item.grossKobo / maxTrend) * 100)}%` }} /><i>{index % Math.max(1, Math.floor(rangeDays / 6)) === 0 ? shortDate(item.day) : ""}</i></div>)}
+          <div className={styles.barChart} role="img" aria-label={`Daily payment volume over ${rangeDays} calendar days. Total recorded successful charges: ${money(data.revenue.grossKobo)}.`}>
+            {data.revenueTrend.map((item, index) => <div key={item.day} className={styles.barColumn} title={`${shortDate(item.day)}: ${money(item.grossKobo)}`}><span style={{ height: `${(item.grossKobo / maxTrend) * 100}%` }} /><i>{index % Math.max(1, Math.floor(rangeDays / 6)) === 0 ? shortDate(item.day) : ""}</i></div>)}
           </div>
+          <details className={styles.chartTable}><summary>View daily totals</summary><div className={styles.tableWrap}><table className={styles.table}><thead><tr><th scope="col">Recorded date (UTC)</th><th scope="col">Charges</th><th scope="col">Amount</th></tr></thead><tbody>{data.revenueTrend.map((item) => <tr key={item.day}><th scope="row">{shortDate(item.day)}</th><td>{number(item.payments)}</td><td>{money(item.grossKobo)}</td></tr>)}</tbody></table></div></details>
         </article>
         <article className={styles.card}>
           <CardHeader title="Workspace health" description="Live connection distribution" icon={Gauge} />
@@ -302,9 +303,10 @@ function Operations() {
       <article className={styles.card}><CardHeader title="Send uncertainty" description="Unknown outcomes and duplicate-provider evidence" icon={AlertCircle} />
         <div className={styles.compactTable}>{data.unknownDispatches.map((item) => <div key={item.id}><span><strong>{item.businessName}</strong><small>{item.errorCode ?? "Provider did not confirm delivery"}</small></span><span><b>Unknown</b><small>{relative(item.createdAt)}</small></span></div>)}{data.duplicateDispatches.map((item) => <div key={item.id}><span><strong>{item.businessName}</strong><small>{item.providerMessageId ?? "Repeated provider message ID"}</small></span><span><b>Duplicate</b><small>{relative(item.detectedAt)}</small></span></div>)}{!data.unknownDispatches.length && !data.duplicateDispatches.length && <HealthyState label="No uncertain or duplicate sends" />}</div>
       </article>
-      <article className={styles.card}><CardHeader title="Support and incidents" description="Structured reports and active connection incidents" icon={LifeBuoy} />
-        <div className={styles.compactTable}>{data.openSupportRequests.map((item) => <div key={item.id}><span><strong>{item.businessName}: {item.summary}</strong><small>{title(item.category)} · {title(item.severity)}</small></span><span><b>Open</b><small>{relative(item.createdAt)}</small></span></div>)}{data.activeIncidents.map((item) => <div key={item.id}><span><strong>{item.businessName}</strong><small>{item.code ?? title(item.kind)}</small></span><span><b>Incident</b><small>{relative(item.startedAt)}</small></span></div>)}{!data.openSupportRequests.length && !data.activeIncidents.length && <HealthyState label="No active support or connection incidents" />}</div>
+      <article className={styles.card}><CardHeader title="Active connection incidents" description="Provider interruptions tracked by the workspace" icon={Activity} />
+        <div className={styles.compactTable}>{data.activeIncidents.map((item) => <div key={item.id}><span><strong>{item.businessName}</strong><small>{item.code ?? title(item.kind)}</small></span><span><b>Incident</b><small>{relative(item.startedAt)}</small></span></div>)}{!data.activeIncidents.length && <HealthyState label="No active connection incidents" />}</div>
       </article>
+      <AdminSupportQueue />
       <article className={`${styles.card} ${styles.fullWidth}`}><CardHeader title="Failed billing webhooks" description="Sanitized provider event metadata; payment secrets are never exposed" icon={ShieldCheck} />
         <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Business</th><th>Event</th><th>Error code</th><th>Received</th></tr></thead><tbody>{data.failedWebhooks.map((item) => <tr key={item.id}><td>{item.businessName}</td><td><code>{item.eventType}</code></td><td><Badge value={item.code ?? "unknown"} /></td><td>{dateTime(item.receivedAt)}</td></tr>)}</tbody></table>{!data.failedWebhooks.length && <HealthyState label="No failed webhooks" />}</div>
       </article>
@@ -350,25 +352,26 @@ function Billing() {
   const maxPlanMrr = Math.max(1, ...data.planMix.map((item) => item.mrrKobo));
   return <div className={styles.page}>
     <PageHeading title="Billing & revenue" description="Subscription health and verified Paystack payment activity." controls={<RangeControl value={rangeDays} onChange={setRangeDays} />} />
+    {!data.dataComplete && <DataNotice />}
     <section className={styles.metricsGrid}>
-      <MetricCard label="MRR" value={money(data.summary.mrrKobo)} helper={`${data.summary.active} active subscriptions`} icon={CircleDollarSign} tone="green" />
-      <MetricCard label="Gross volume" value={money(data.summary.grossKobo)} helper={`Last ${rangeDays} days`} icon={ArrowUpRight} tone="blue" />
-      <MetricCard label="Net volume" value={money(data.summary.netKobo)} helper="After recorded refunds" icon={Banknote} tone="violet" />
+      <MetricCard label="Estimated recurring revenue" value={money(data.summary.mrrKobo)} helper="Monthly equivalent of current renewing subscriptions" icon={CircleDollarSign} tone="green" />
+      <MetricCard label="Recorded successful charges" value={money(data.summary.grossKobo)} helper={`${rangeDays} calendar days (UTC); not net settlements`} icon={ArrowUpRight} tone="blue" />
+      <MetricCard label="Active subscriptions" value={number(data.summary.active)} helper="Does not include trials or subscriptions cancelling" icon={Banknote} tone="violet" />
       <MetricCard label="At risk" value={number(data.summary.pastDue + data.summary.cancelling)} helper={`${data.summary.pastDue} past due · ${data.summary.cancelling} cancelling`} icon={ArrowDownRight} tone="red" />
     </section>
     <section className={styles.billingGrid}>
       <article className={styles.card}><CardHeader title="Revenue by plan" description="Monthly recurring revenue contribution" icon={TrendingUp} /><div className={styles.planBars}>{data.planMix.map((item) => <div key={item.plan}><span><strong>{title(item.plan)}</strong><small>{item.subscriptions} subscriptions</small></span><div><i style={{ width: `${(item.mrrKobo / maxPlanMrr) * 100}%` }} /></div><b>{money(item.mrrKobo)}</b></div>)}{!data.planMix.length && <EmptyState title="No subscriptions yet" description="Plan revenue will appear after the first subscription is created." />}</div></article>
-      <article className={styles.card}><CardHeader title="Subscription health" description="Accounts requiring commercial follow-up" icon={AlertCircle} /><div className={styles.attentionAccounts}>{data.attention.map((item) => <div key={item.id}><span className={styles.entityMini}>{initials(item.businessName)}</span><div><strong>{item.businessName}</strong><small>{title(item.plan)} · {item.periodEnd ? `renews ${date(item.periodEnd)}` : "No period end"}</small></div><Badge value={item.status} /></div>)}{!data.attention.length && <HealthyState label="No at-risk subscriptions" />}</div></article>
+      <article className={styles.card}><CardHeader title="Subscription health" description="Accounts requiring commercial follow-up" icon={AlertCircle} /><div className={styles.attentionAccounts}>{data.attention.map((item) => <div key={item.id}><span className={styles.entityMini}>{initials(item.businessName)}</span><div><strong>{item.businessName}</strong><small>{title(item.plan)} · {item.periodEnd ? `${item.status === "cancel_at_period_end" ? "Paid period ends" : "Scheduled period end"} ${date(item.periodEnd)}` : "No period end"}</small></div><Badge value={item.status} /></div>)}{!data.attention.length && <HealthyState label="No at-risk subscriptions" />}</div></article>
       <article className={`${styles.card} ${styles.fullWidth}`}><CardHeader title="Recent payments" description="Latest verified and recorded transactions" icon={WalletCards} /><div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Business</th><th>Amount</th><th>Status</th><th>Channel</th><th>Paid</th></tr></thead><tbody>{data.recentPayments.map((payment) => <tr key={payment.id}><td><strong>{payment.businessName}</strong></td><td className={styles.moneyCell}>{money(payment.amountKobo)}</td><td><Badge value={payment.status} /></td><td>{title(payment.channel ?? "unknown")}</td><td>{dateTime(payment.paidAt)}</td></tr>)}</tbody></table>{!data.recentPayments.length && <EmptyState title="No payments in this period" description="Try a longer date range." />}</div></article>
     </section>
   </div>;
 }
 
 function PageHeading({ title: heading, description, controls }: { title: string; description: string; controls?: ReactNode }) { return <div className={styles.pageHeading}><div><h1>{heading}</h1><p>{description}</p></div>{controls && <div className={styles.headingControls}>{controls}</div>}</div>; }
-function RangeControl({ value, onChange }: { value: RangeDays; onChange: (value: RangeDays) => void }) { return <div className={styles.rangeControl}>{([7, 30, 90] as RangeDays[]).map((days) => <button key={days} onClick={() => onChange(days)} className={value === days ? styles.rangeActive : ""}>{days}D</button>)}</div>; }
+function RangeControl({ value, onChange }: { value: RangeDays; onChange: (value: RangeDays) => void }) { return <div className={styles.rangeControl} role="group" aria-label="Reporting range">{([7, 30, 90] as RangeDays[]).map((days) => <button key={days} type="button" aria-pressed={value === days} aria-label={`${days} days`} onClick={() => onChange(days)} className={value === days ? styles.rangeActive : ""}>{days}D</button>)}</div>; }
 function MetricCard({ label, value, helper, icon: Icon, tone }: { label: string; value: string; helper: string; icon: LucideIcon; tone: string }) { return <article className={styles.metricCard} data-tone={tone}><div className={styles.metricIcon}><Icon size={20} /></div><span>{label}</span><strong>{value}</strong><small>{helper}</small></article>; }
 function MiniStat({ label, value, icon: Icon }: { label: string; value: number; icon: LucideIcon }) { return <article className={styles.miniStat}><Icon size={18} /><div><strong>{number(value)}</strong><span>{label}</span></div></article>; }
-function CardHeader({ title: heading, description, icon: Icon }: { title: string; description: string; icon: LucideIcon }) { return <div className={styles.cardHeader}><div><span className={styles.cardIcon}><Icon size={17} /></span><div><h2>{heading}</h2><p>{description}</p></div></div><button aria-label={`More options for ${heading}`}>•••</button></div>; }
+function CardHeader({ title: heading, description, icon: Icon }: { title: string; description: string; icon: LucideIcon }) { return <div className={styles.cardHeader}><div><span className={styles.cardIcon}><Icon size={17} aria-hidden="true" /></span><div><h2>{heading}</h2><p>{description}</p></div></div></div>; }
 function LegendItem({ label, value, tone }: { label: string; value: number; tone: string }) { return <div className={styles.legendItem} data-tone={tone}><span><i />{label}</span><strong>{number(value)}</strong></div>; }
 function StatusRow({ label, value, total, tone }: { label: string; value: number; total: number; tone: string }) { return <div className={styles.statusRow} data-tone={tone}><span><i />{label}</span><div><b style={{ width: `${(value / total) * 100}%` }} /></div><strong>{value}</strong></div>; }
 function AttentionItem({ icon: Icon, label, value, tone }: { icon: LucideIcon; label: string; value: number; tone: string }) { return <div className={styles.attentionItem} data-tone={tone}><span><Icon size={16} /></span><strong>{label}</strong><b>{value}</b></div>; }
@@ -412,6 +415,6 @@ function nullablePercent(value: number | null) { return value === null ? "N/A" :
 function signedPercent(value: number | null) { return value === null ? "N/A" : `${value < 0 ? "−" : ""}${Math.abs(Math.round(value * 100))}%`; }
 function duration(value: number | null) { if (value === null) return "N/A"; const minutes = Math.round(value / 60_000); if (minutes < 60) return `${minutes}m`; const hours = Math.round(minutes / 60); if (hours < 48) return `${hours}h`; return `${Math.round(hours / 24)}d`; }
 function date(timestamp: number) { return new Intl.DateTimeFormat("en-NG", { day: "2-digit", month: "short", year: "numeric" }).format(timestamp); }
-function shortDate(timestamp: number) { return new Intl.DateTimeFormat("en-NG", { day: "numeric", month: "short" }).format(timestamp); }
+function shortDate(timestamp: number) { return new Intl.DateTimeFormat("en-NG", { day: "numeric", month: "short", timeZone: "UTC" }).format(timestamp); }
 function dateTime(timestamp: number) { return new Intl.DateTimeFormat("en-NG", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(timestamp); }
 function relative(timestamp: number) { const seconds = Math.round((timestamp - Date.now()) / 1000); const formatter = new Intl.RelativeTimeFormat("en", { numeric: "auto" }); const abs = Math.abs(seconds); if (abs < 60) return formatter.format(seconds, "second"); if (abs < 3600) return formatter.format(Math.round(seconds / 60), "minute"); if (abs < 86400) return formatter.format(Math.round(seconds / 3600), "hour"); return formatter.format(Math.round(seconds / 86400), "day"); }

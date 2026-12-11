@@ -3,7 +3,7 @@ import type { UserIdentity } from "convex/server";
 import { api } from "../_generated/api";
 import type { ActionCtx, QueryCtx, MutationCtx } from "../_generated/server";
 import type { Id } from "../_generated/dataModel";
-import { billingAccess } from "./billingAccess";
+import { workspaceIsReadOnly } from "./billingAccess";
 
 export type IdentityCtx = Pick<QueryCtx, "auth" | "db"> | Pick<ActionCtx, "auth" | "runQuery">;
 
@@ -47,9 +47,8 @@ export async function requireBusiness(ctx: QueryCtx | MutationCtx, businessId: I
   if (!business || business.ownerId !== identity.subject || business.foundationVersion !== 1) {
     throw new ConvexError({ code: "NOT_FOUND" });
   }
-  if ("scheduler" in ctx && !options?.allowReadOnly) {
-    const access = await billingAccess(ctx, business);
-    if (access.readOnly) throw new ConvexError({ code: "BILLING_READ_ONLY" });
+  if (options?.allowReadOnly === false || ("scheduler" in ctx && !options?.allowReadOnly)) {
+    if (await workspaceIsReadOnly(ctx, businessId)) throw new ConvexError({ code: "BILLING_READ_ONLY" });
   }
   return business;
 }

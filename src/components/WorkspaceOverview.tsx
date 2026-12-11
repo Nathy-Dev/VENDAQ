@@ -10,7 +10,7 @@ import { formatDate, formatMoney, initials } from "@/lib/workspace-ui";
 import type { Workspace } from "@/types/workspace";
 import { buttonClass, EmptyState, PageHeader, Panel, Pill, Stat, StatGrid } from "./dashboard-ui";
 import DashboardTour from "./DashboardTour";
-import { LoadingRows } from "./WorkspaceFeedback";
+import { LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
 import styles from "./FoundationWorkspace.module.css";
 
 export default function WorkspaceOverview({ workspace }: { workspace: Workspace }) {
@@ -22,23 +22,33 @@ export default function WorkspaceOverview({ workspace }: { workspace: Workspace 
   const contacts = useQuery(api.foundation.customers, { businessId: workspace.businessId });
   const firstName = session?.user?.name?.trim().split(/\s+/)[0];
   const connected = workspace.state === "connected";
+  const [demoFeedback, setDemoFeedback] = useState<Feedback>(null);
+  const [demoSaving, setDemoSaving] = useState(false);
+
+  async function savePreview(outcome: "completed" | "dismissed") {
+    if (demoSaving) return;
+    setDemoSaving(true); setDemoFeedback(null);
+    try { await recordDemo({ businessId: workspace.businessId, outcome }); }
+    catch { setDemoFeedback({ text: "Your preview progress couldn’t be saved. Try again.", error: true }); }
+    finally { setDemoSaving(false); }
+  }
 
   return (
     <>
       <PageHeader eyebrow={workspace.name} title={firstName ? `Hey, ${firstName}.` : "Your day, at a glance."} description="A little less catching up. A little more moving forward."
         actions={<><DashboardTour key={workspace.businessId} businessId={workspace.businessId} /><Link href="/pipeline" className={buttonClass.secondary}><MessageCircle size={15} />Open inbox</Link></>} />
       <StatGrid tourTarget="metrics">
-        <Stat label="Leads captured" value={metrics?.leadsCaptured ?? "N/A"} hint="Customer-initiated conversations" icon={UsersRound} />
+        <Stat label="Captured contacts" value={metrics?.leadsCaptured ?? "—"} hint="Contacts in the workspace, not all qualified leads" icon={UsersRound} />
         <Stat label="Actions to review" value={actions?.length ?? "N/A"} hint="Ready for your attention" icon={ListTodo} />
         <Stat label="Recorded orders" value={metrics?.orders ?? "N/A"} hint="Entered by you" icon={ShoppingBag} />
         <Stat label="Claimed revenue" value={metrics ? formatMoney(metrics.claimedRecoveredRevenue) : "N/A"} hint="Seller-recorded, not independently verified" />
       </StatGrid>
       <div className={styles.overviewGrid}>
         <div className={styles.stack}>
-          {!connected && <div className={styles.infoBanner}><MessageCircle size={18} /><div><strong>Your inbox is ready when you are.</strong><br />Connect WhatsApp to start capturing new conversations. <Link href="/onboarding/connect" style={{ textDecoration: "underline", textUnderlineOffset: 3 }}>Review connection</Link></div></div>}
-          {demo && !demo.completedAt && !demo.dismissedAt && <FirstFiveMinutes onComplete={() => void recordDemo({ businessId: workspace.businessId, outcome: "completed" })} onDismiss={() => void recordDemo({ businessId: workspace.businessId, outcome: "dismissed" })} />}
-          {connected && !workspace.aiEnabled && <div className={styles.infoBanner}><MessageCircle size={18} /><div><strong>AI Assistant is off.</strong><br />WhatsApp messages still sync. <Link href="/pipeline" style={{ textDecoration: "underline", textUnderlineOffset: 3 }}>Open your inbox</Link></div></div>}
-          {connected && workspace.aiEnabled && !workspace.hasBusinessSystemPrompt && <div className={styles.infoBanner}><Sparkles size={18} /><div><strong>Set up your reply playbook.</strong><br />If you want auto-replies, teach Pipelixr about your business and choose a reply scope. <Link href="/settings" style={{ textDecoration: "underline", textUnderlineOffset: 3 }}>Open settings</Link></div></div>}
+          {!connected && !workspace.readOnly && <div className={styles.infoBanner}><MessageCircle size={18} aria-hidden="true" /><div><strong>{workspace.state === "pending" ? "Finish connecting WhatsApp." : workspace.state === "disconnected" ? "Connect WhatsApp to see new conversations." : "Check your WhatsApp connection."}</strong><br /><Link href="/settings?section=connection" className={styles.textLink}>Open connection settings</Link></div></div>}
+          {demo && !demo.completedAt && !demo.dismissedAt && <FirstFiveMinutes busy={demoSaving} feedback={demoFeedback} onComplete={() => void savePreview("completed")} onDismiss={() => void savePreview("dismissed")} />}
+          {connected && !workspace.aiEnabled && !workspace.readOnly && <div className={styles.infoBanner}><MessageCircle size={18} aria-hidden="true" /><div><strong>AI Assistant is off.</strong><br />WhatsApp messages still sync. <Link href="/pipeline" className={styles.textLink}>Open your inbox</Link></div></div>}
+          {connected && !workspace.hasBusinessSystemPrompt && !workspace.readOnly && <div className={styles.infoBanner}><Sparkles size={18} aria-hidden="true" /><div><strong>Set up your reply playbook.</strong><br />Teach Pipelixr about your business before authorizing replies. <Link href="/settings?section=assistant" className={styles.textLink}>Teach Pipelixr</Link></div></div>}
           <Panel title="Your next steps" description="Payment reminders first, then buying signals and quiet inquiries." tourTarget="actions" flush action={<Link href="/revenue" className={buttonClass.ghost}>View all<ArrowRight size={13} /></Link>}>
             {actions === undefined ? <div style={{ padding: 20 }}><LoadingRows label="Loading your actions" /></div> : actions.length === 0 ?
               <EmptyState icon={CheckCheck} title="You're all caught up" description="When a conversation needs attention, your next step appears here." action={<Link href="/pipeline" className={buttonClass.secondary}>Browse your inbox</Link>} /> :
@@ -73,7 +83,7 @@ export default function WorkspaceOverview({ workspace }: { workspace: Workspace 
   );
 }
 
-function FirstFiveMinutes({ onComplete, onDismiss }: { onComplete: () => void; onDismiss: () => void }) {
+function FirstFiveMinutes({ onComplete, onDismiss, busy, feedback }: { onComplete: () => void; onDismiss: () => void; busy: boolean; feedback: Feedback }) {
   const [step, setStep] = useState(0);
   const steps = [
     { title: "A buyer message arrives", body: '“Hi, I like the blue two-piece. Is medium still available and can you deliver to Surulere?”', badge: "Customer message" },
@@ -82,5 +92,5 @@ function FirstFiveMinutes({ onComplete, onDismiss }: { onComplete: () => void; o
     { title: "You keep the outcome", body: "Record a paid order, qualified lead, follow-up, or lost-sale reason so the workspace learns what moved forward.", badge: "Seller-recorded" },
   ];
   const current = steps[step];
-  return <section className={styles.demoCard} aria-label="First five minutes preview"><div className={styles.demoHeader}><div><span>First five minutes</span><h2>Preview the workflow before real messages arrive.</h2></div><button type="button" onClick={onDismiss} aria-label="Dismiss preview"><X size={16} /></button></div><div className={styles.demoProgress}>{steps.map((_, index) => <i key={index} data-current={index <= step} />)}</div><div className={styles.demoScene}><Pill>{current.badge}</Pill><h3>{current.title}</h3><p>{current.body}</p></div><div className={styles.demoActions}><button type="button" className={buttonClass.ghost} disabled={step === 0} onClick={() => setStep((value) => Math.max(0, value - 1))}>Back</button>{step < steps.length - 1 ? <button type="button" className={buttonClass.primary} onClick={() => setStep((value) => value + 1)}>Next preview<ArrowRight size={13} /></button> : <button type="button" className={buttonClass.primary} onClick={onComplete}>Finish preview<CheckCheck size={13} /></button>}</div><p className={styles.finePrint}>This guided demo is illustrative and does not create fake customers or production conversations.</p></section>;
+  return <section className={styles.demoCard} aria-label="Sales workflow preview"><div className={styles.demoHeader}><div><span>Sales workflow preview</span><h2>Preview the workflow before real messages arrive.</h2></div><button type="button" onClick={onDismiss} disabled={busy} aria-label="Dismiss preview"><X size={16} aria-hidden="true" /></button></div><div className={styles.demoProgress} aria-hidden="true">{steps.map((example, index) => <i key={example.title} data-current={index <= step} />)}</div><div className={styles.demoScene} aria-live="polite" aria-atomic="true"><span className="sr-only">Step {step + 1} of {steps.length}. </span><Pill>{current.badge}</Pill><h3>{current.title}</h3><p>{current.body}</p></div><div className={styles.demoActions}><button type="button" className={buttonClass.ghost} disabled={busy || step === 0} onClick={() => setStep((value) => Math.max(0, value - 1))}>Back</button>{step < steps.length - 1 ? <button type="button" className={buttonClass.primary} disabled={busy} onClick={() => setStep((value) => Math.min(steps.length - 1, value + 1))}>Next preview<ArrowRight size={13} aria-hidden="true" /></button> : <button type="button" className={buttonClass.primary} disabled={busy} onClick={onComplete}>{busy ? "Saving…" : "Finish preview"}<CheckCheck size={13} aria-hidden="true" /></button>}</div><Notice feedback={feedback} /><p className={styles.finePrint}>This example does not create customers or send messages.</p></section>;
 }

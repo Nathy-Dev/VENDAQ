@@ -19,7 +19,7 @@ Pipelixr currently supports authorized automation through Evolution Go with expl
 2. `connectionIncidents` opens on disconnected/error transitions and resolves on reconnection.
 3. Assistant dispatches persist `reserved`, `submitting`, `accepted`, `failed`, `unknown`, or `cancelled` state.
 4. Repeated provider message IDs are recorded as duplicate-send evidence.
-5. Seller support requests are created from Workspace Health and appear in Admin Operations.
+5. Sellers can open and track support in Settings → Support. Connection health links to that area; operators investigate and reply from Admin Operations.
 6. For an unknown send, the operator and seller must check the WhatsApp chat before any manual resend.
 7. For a connection incident, keep the kill switch active if delivery or authorization cannot be trusted; never diagnose using copied credentials or raw private conversation content.
 

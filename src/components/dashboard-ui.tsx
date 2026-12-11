@@ -1,5 +1,3 @@
-"use client";
-
 import React from "react";
 import type { LucideIcon } from "lucide-react";
 import styles from "./dashboard-ui.module.css";

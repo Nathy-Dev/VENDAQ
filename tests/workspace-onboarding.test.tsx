@@ -8,6 +8,7 @@ type Providers = { meta: { appId: string; configId: string; version: string } | 
 const context = vi.hoisted(() => ({ pathname: "/onboarding/connect", workspace: null as Workspace | null | undefined, providers: undefined as Providers | undefined }));
 vi.mock("convex/react", () => ({ useAction: () => vi.fn(), useMutation: () => vi.fn(), useQuery: (ref: FunctionReference<"query">) => getFunctionName(ref) === "connections:providers" ? context.providers : context.workspace }));
 vi.mock("next/navigation", () => ({ usePathname: () => context.pathname, useRouter: () => ({ replace: vi.fn() }) }));
+vi.mock("next/script", () => ({ default: ({ src }: { src: string }) => <span data-script={src} /> }));
 vi.mock("../src/components/DashboardShell", () => ({ default: ({ children }: { children: React.ReactNode }) => <div data-dashboard-shell="true">Workspace navigation{children}</div> }));
 vi.mock("../src/components/WorkspaceOverview", () => ({ default: () => <div>Dashboard overview</div> }));
 vi.mock("../src/components/WorkspaceInbox", () => ({ default: () => null }));
@@ -20,7 +21,7 @@ vi.mock("../src/components/WorkspaceGroups", () => ({ default: ({ embedded }: { 
 import WorkspaceOnboarding from "../src/components/WorkspaceOnboarding";
 import ConnectionPanel from "../src/components/WorkspaceConnection";
 import FoundationWorkspace from "../src/components/FoundationWorkspace";
-import { parseMetaSignupMessage } from "../src/components/MetaWhatsAppConnection";
+import MetaWhatsAppConnection, { parseMetaSignupMessage } from "../src/components/MetaWhatsAppConnection";
 
 const metaConfig = { appId: "12345", configId: "23456", version: "v27.0" };
 beforeEach(() => { context.providers = { meta: metaConfig, evolution: true }; });
@@ -77,7 +78,7 @@ describe("workspace onboarding card", () => {
   ])("keeps navigation out of onboarding at $path ($content)", ({ path, data, content }) => {
     context.pathname = path;
     context.workspace = data;
-    const markup = renderToStaticMarkup(<FoundationWorkspace />);
+    const markup = renderToStaticMarkup(<FoundationWorkspace screen={path === "/dashboard" ? "overview" : "connect"} />);
     expect(markup).toContain(content);
     expect(markup).not.toContain('data-dashboard-shell="true"');
   });
@@ -85,10 +86,19 @@ describe("workspace onboarding card", () => {
   it("opens the actual dashboard with navigation even if WhatsApp is not connected", () => {
     context.pathname = "/dashboard";
     context.workspace = workspace("pending");
-    const markup = renderToStaticMarkup(<FoundationWorkspace />);
+    const markup = renderToStaticMarkup(<FoundationWorkspace screen="overview" />);
     expect(markup).toContain('data-dashboard-shell="true"');
     expect(markup).toContain("Dashboard overview");
     expect(markup).not.toContain("Skip for now");
+  });
+
+  it("offers billing recovery instead of connection setup when read-only", () => {
+    context.pathname = "/onboarding/connect";
+    context.workspace = { ...workspace("disconnected"), readOnly: true };
+    const markup = renderToStaticMarkup(<FoundationWorkspace screen="connect" />);
+    expect(markup).toContain("Setup is paused");
+    expect(markup).toContain('href="/billing"');
+    expect(markup).not.toContain("Choose a WhatsApp provider");
   });
 
   it("offers both methods in the connection step and gates pairing on consent", () => {
@@ -104,6 +114,24 @@ describe("workspace onboarding card", () => {
     const pending = workspace("pending");
     expect(render(pending)).not.toContain("Refresh status");
     expect(renderToStaticMarkup(<ConnectionPanel workspace={pending} />)).not.toContain("Refresh status");
+  });
+
+  it("pauses provider setup in read-only settings without hiding revocation", () => {
+    const evolution = renderToStaticMarkup(<ConnectionPanel workspace={{ ...workspace("pending"), readOnly: true }} />);
+    expect(evolution).toContain("Revoke connection");
+    expect(evolution).not.toContain("Use pairing code");
+    const fresh = renderToStaticMarkup(<ConnectionPanel workspace={{ ...workspace("disconnected"), readOnly: true }} />);
+    expect(fresh).toContain("WhatsApp setup is paused");
+    expect(fresh).not.toContain("Choose a WhatsApp provider");
+
+    const meta = { ...workspace("error"), connectionProvider: "meta" as const };
+    const enabled = renderToStaticMarkup(<MetaWhatsAppConnection workspace={meta} config={metaConfig} embedded={false} />);
+    expect(enabled).toContain("Connect WhatsApp Business");
+    expect(enabled).toContain("connect.facebook.net");
+    const readOnly = renderToStaticMarkup(<MetaWhatsAppConnection workspace={{ ...meta, readOnly: true }} config={metaConfig} embedded={false} />);
+    expect(readOnly).toContain("Disconnect from Pipelixr");
+    expect(readOnly).not.toContain("Connect WhatsApp Business");
+    expect(readOnly).not.toContain("connect.facebook.net");
   });
 
   it("offers both providers in onboarding and settings without starting either flow", () => {

@@ -1,6 +1,6 @@
 # Admin dashboard runbook
 
-The production admin console is available at `/admin`. Overview, learning, operations, and billing are read-only; the businesses section also supports guarded account deletion.
+The admin console is available at `/admin`. Overview, learning and billing are read-only. Operations supports seller replies, and Businesses supports guarded account deletion.
 
 ## Access
 
@@ -17,13 +17,20 @@ If `ADMIN_USER_IDS` is absent or empty, the console fails closed for everyone. R
 ## Data and safety
 
 - The first deletion operator types the exact business name and requests deletion. A different deletion operator must review and approve the same workspace within 30 minutes. Both operators need an authenticator check from the last five minutes at their respective step.
-- A paid workspace must pass Paystack cancellation before deletion starts. Once it starts, the workspace and automation are disabled and tenant records are removed in bounded background batches. If WhatsApp disconnection then fails, the workspace stays disabled for operator review.
+- An open checkout must be reconciled, and a paid workspace that can still renew must pass Paystack cancellation before deletion starts, even if its access has expired. Once deletion starts, the workspace and automation are disabled and tenant records are removed in bounded background batches. If WhatsApp disconnection then fails, the workspace stays disabled for operator review.
 - Account deletion removes the local user record for both credentials and Google sign-ins. It does not delete the account at Google.
 - Dashboard sessions are bound to the local user record. After deletion, the old session no longer grants access, even if that Google account signs up again. Roll out the Convex functions and Next.js app together; existing sessions require a fresh sign-in once.
 - After deploying the Convex functions and then the web app, existing Google users appear in `users` the next time they sign in with Google. Their workspace ownership does not change.
 - Queries are bounded to protect production database reads. The UI shows a snapshot notice when a safety limit is reached.
 - Customer message bodies, WhatsApp tokens, Paystack secrets, payment references, and provider credentials are never returned.
 - The business CSV export is generated in the operator’s browser from the already authorized table data. Keep exports restricted to authorized staff.
+
+## Seller support and reporting
+
+1. Open **Operations → Support requests** and review **Open** and **Investigating** during the staffed shift. Use **Load more** where available; the top-level operational cards are bounded summaries, not the complete queue.
+2. Confirm the workspace, topic and severity. Assign a named owner in the operations register. Publish a short seller-visible update when investigation starts, and resolve only when the outcome and next steps are clear. The seller sees the latest update in **Settings → Support**. No email notification or dedicated support-only role is provided.
+3. For billing, reconcile through the [billing runbook](billing-production-runbook.md). Don't request passwords, payment-card data, provider credentials or customer conversations. Escalate privacy-rights requests to the privacy lead and keep any full export in the secure workflow described in the [privacy runbook](privacy-rights-dsar-runbook.md).
+4. Treat MRR as a snapshot estimate. Collected platform charges are not bank settlements, and seller outcomes are not platform subscription revenue. Use the date selector and truncation notices when interpreting the overview; reconcile financial reports using processor and bank records.
 
 ## Verification
 
@@ -34,6 +41,7 @@ npm run typecheck
 npm test
 npm run lint
 npm run build
+npm run test:browser
 ```
 
-The authorization regression tests are in `tests/admin.test.ts`.
+Authorization and queue regressions are in `tests/admin.test.ts` and `tests/support.test.ts`. Rehearse the signed-in operator and seller handoff on preview before launch; the local browser smoke only covers signed-out admin access.

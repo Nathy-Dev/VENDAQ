@@ -26,7 +26,7 @@ export function proxy(request: NextRequest) {
   response.headers.set("Content-Security-Policy", csp);
   response.headers.set("Cache-Control", "private, no-store");
   if (workspace) response.headers.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
-  if (request.nextUrl.pathname === "/verify-email" || request.nextUrl.pathname === "/reset-password") response.headers.set("Referrer-Policy", "no-referrer");
+  if (["/verify-email", "/reset-password", "/billing", "/login"].includes(request.nextUrl.pathname)) response.headers.set("Referrer-Policy", "no-referrer");
   return response;
 }
 

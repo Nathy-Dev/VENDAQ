@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../convex/_generated/api";
-import { adminCode, createHarness, registeredGoogle, syntheticAdminSecret } from "./harness";
+import { adminCode, createHarness, registeredGoogle, syntheticAdminSecret, tenant } from "./harness";
 
 describe("admin console authorization", () => {
   it("fails closed when no allowlist is configured", async () => {
@@ -33,6 +33,35 @@ describe("admin console authorization", () => {
     expect(await admin.action(api.auth.verifyAdmin, { code: adminCode(Date.now(), "0a1b2c3d4e5f6g7h8i9j") })).toBe(true);
     vi.setSystemTime(Date.now() + 8 * 60 * 60_000);
     expect(await admin.query(api.admin.access, {})).toMatchObject({ isAdmin: false, needsSignIn: true });
+  });
+
+  it("uses consistent charge dates for totals and charts and excludes cancelling revenue", async () => {
+    vi.stubEnv("ADMIN_USER_IDS", "google:operator");
+    vi.stubEnv("ADMIN_TOTP_SECRETS", JSON.stringify({ "google:operator": syntheticAdminSecret }));
+    const harness = createHarness();
+    const operator = await registeredGoogle(harness, "operator");
+    expect(await operator.action(api.auth.verifyAdmin, { code: adminCode() })).toBe(true);
+    const renewing = await tenant(harness, "annual-seller");
+    const cancelling = await tenant(harness, "cancelling-seller");
+    const now = Date.now();
+    const charge = { businessId: renewing.businessId, provider: "paystack", amountKobo: 990_000, currency: "NGN", status: "success" } as const;
+    await harness.run(async (ctx) => {
+      const first = await ctx.db.query("businessSubscriptions").withIndex("by_business", (index) => index.eq("businessId", renewing.businessId)).unique();
+      const second = await ctx.db.query("businessSubscriptions").withIndex("by_business", (index) => index.eq("businessId", cancelling.businessId)).unique();
+      await ctx.db.patch(first!._id, { plan: "starter", status: "active", billingInterval: "annual", amountKobo: 9_900_000, currentPeriodEnd: now + 1_000_000 });
+      await ctx.db.patch(second!._id, { plan: "starter", status: "cancel_at_period_end", cancelAtPeriodEnd: true, amountKobo: 990_000, currentPeriodEnd: now + 1_000_000 });
+      await ctx.db.insert("billingPayments", { ...charge, reference: "px-newly-recorded", createdAt: now, paidAt: now - 9 * 86_400_000 });
+      await ctx.db.insert("billingPayments", { ...charge, reference: "px-outside-calendar-range", createdAt: now - 7 * 86_400_000 + 3_600_000 });
+    });
+    const overview = await operator.query(api.admin.overview, { rangeDays: 7 });
+    expect(overview.subscriptions.mrrKobo).toBe(825_000);
+    expect(overview.revenue).toMatchObject({ grossKobo: charge.amountKobo, successfulPayments: 1 });
+    expect(overview.revenueTrend).toHaveLength(7);
+    expect(overview.revenueTrend.at(-1)).toMatchObject({ grossKobo: charge.amountKobo, payments: 1 });
+    const billing = await operator.query(api.admin.billing, { rangeDays: 7 });
+    expect(billing.dataComplete).toBe(true);
+    expect(billing.summary).toMatchObject({ grossKobo: overview.revenue.grossKobo, mrrKobo: overview.subscriptions.mrrKobo });
+    expect(billing.recentPayments).toEqual([expect.objectContaining({ businessName: "annual-seller" })]);
   });
 
   it("requires two recently verified operators and deletes only the confirmed tenant", async () => {

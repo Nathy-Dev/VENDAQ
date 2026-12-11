@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireBusiness, requireIdentity } from "./lib/authorization";
+import { supportCategory, supportSeverity, supportStatus } from "./lib/validators";
 
 type Milestone =
   | "firstConnectedAt"
@@ -185,19 +186,19 @@ export const incidents = query({
 
 export const supportQueue = query({
   args: { businessId: v.id("businesses") },
-  returns: v.array(v.object({ id: v.id("supportRequests"), category: v.string(), severity: v.string(), status: v.string(), summary: v.string(), createdAt: v.number(), updatedAt: v.number() })),
+  returns: v.array(v.object({ id: v.id("supportRequests"), category: supportCategory, severity: supportSeverity, status: supportStatus, summary: v.string(), sellerUpdate: v.union(v.string(), v.null()), createdAt: v.number(), updatedAt: v.number() })),
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId, { allowReadOnly: true });
     const requests = await ctx.db.query("supportRequests").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(20);
-    return requests.map((request) => ({ id: request._id, category: request.category, severity: request.severity, status: request.status, summary: request.summary, createdAt: request.createdAt, updatedAt: request.updatedAt }));
+    return requests.map((request) => ({ id: request._id, category: request.category, severity: request.severity, status: request.status, summary: request.summary, sellerUpdate: request.sellerUpdate ?? null, createdAt: request.createdAt, updatedAt: request.updatedAt }));
   },
 });
 
 export const createSupportRequest = mutation({
   args: {
     businessId: v.id("businesses"),
-    category: v.union(v.literal("connection"), v.literal("duplicate_send"), v.literal("reply_quality"), v.literal("data_processing"), v.literal("other")),
-    severity: v.union(v.literal("normal"), v.literal("urgent")),
+    category: supportCategory,
+    severity: supportSeverity,
     summary: v.string(),
     details: v.string(),
   },
@@ -205,10 +206,14 @@ export const createSupportRequest = mutation({
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId, { allowReadOnly: true });
     const identity = await requireIdentity(ctx);
-    const summary = args.summary.replaceAll("\u0000", "").trim().slice(0, 120);
-    const details = args.details.replaceAll("\u0000", "").trim().slice(0, 2_000);
-    if (summary.length < 5 || details.length < 10) throw new ConvexError({ code: "INVALID_SUPPORT_REQUEST" });
+    const summary = args.summary.replaceAll("\u0000", "").trim();
+    const details = args.details.replaceAll("\u0000", "").trim();
+    if (summary.length < 5 || summary.length > 120 || details.length < 10 || details.length > 2_000) throw new ConvexError({ code: "INVALID_SUPPORT_REQUEST" });
     const now = Date.now();
+    const recent = await ctx.db.query("supportRequests").withIndex("by_business", (index) => index.eq("businessId", args.businessId).gte("_creationTime", now - 60 * 60_000)).order("desc").take(5);
+    const duplicate = recent.find((request) => request.status !== "resolved" && request.category === args.category && request.summary === summary && request.details === details);
+    if (duplicate) return duplicate._id;
+    if (recent.length === 5) throw new ConvexError({ code: "SUPPORT_REQUEST_LIMIT" });
     const id = await ctx.db.insert("supportRequests", { businessId: args.businessId, category: args.category, severity: args.severity, status: "open", summary, details, createdBy: identity.subject, createdAt: now, updatedAt: now });
     await recordBusinessActivity(ctx, args.businessId, now);
     return id;

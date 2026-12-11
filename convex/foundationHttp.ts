@@ -6,8 +6,7 @@ import { normalizeEvent, readBoundedBytes, readBoundedJson, semanticEventKey, te
 import { logEvent } from "./lib/policy";
 import type { NormalizedEvent } from "./lib/validators";
 import { businessAiOptions, streamBusinessSystemPrompt, transcribeBusinessDescription } from "./businessProfileHttp";
-import { verifyPaystackSignature, paystackTimestamp, safeProviderString, type ProviderObject } from "./lib/paystack";
-import { sha256 as digestSha256 } from "./lib/crypto";
+import { verifyPaystackSignature, paystackFacts, paystackTimestamp, providerObject, safeProviderString, type ProviderObject } from "./lib/paystack";
 import { receive as receiveMetaWebhook, verify as verifyMetaWebhook } from "./metaHttp";
 
 // This is the only active HTTP router during the foundation phase.
@@ -79,26 +78,12 @@ http.route({
     catch { return Response.json({ error: "INVALID_JSON" }, { status: 400 }); }
     const eventType = safeProviderString(payload?.event, 120);
     if (!eventType) return Response.json({ error: "INVALID_EVENT" }, { status: 400 });
-    const data = payload.data && typeof payload.data === "object" && !Array.isArray(payload.data) ? payload.data as ProviderObject : {};
-    const customer = data.customer && typeof data.customer === "object" && !Array.isArray(data.customer) ? data.customer as ProviderObject : {};
-    const subscription = data.subscription && typeof data.subscription === "object" && !Array.isArray(data.subscription) ? data.subscription as ProviderObject : data;
-    const plan = data.plan && typeof data.plan === "object" && !Array.isArray(data.plan) ? data.plan as ProviderObject : {};
-    const eventDigest = await digestSha256(rawBody);
+    const data = providerObject(payload.data);
     const result = await ctx.runMutation(internal.billing.processWebhook, {
-      eventDigest,
+      eventDigest: await sha256(rawBody),
       eventType,
-      ...(safeProviderString(data.reference, 120) ? { reference: safeProviderString(data.reference, 120) } : {}),
-      ...(safeProviderString(data.status, 40) ? { status: safeProviderString(data.status, 40) } : {}),
-      ...(typeof data.amount === "number" ? { amountKobo: data.amount } : {}),
-      ...(safeProviderString(data.currency, 8) ? { currency: safeProviderString(data.currency, 8) } : {}),
-      ...(data.id !== undefined ? { transactionId: String(data.id).slice(0, 120) } : {}),
-      ...(safeProviderString(data.channel, 40) ? { channel: safeProviderString(data.channel, 40) } : {}),
-      ...(paystackTimestamp(data.paid_at ?? data.paidAt) ? { paidAt: paystackTimestamp(data.paid_at ?? data.paidAt) } : {}),
-      ...(safeProviderString(plan.plan_code ?? data.plan, 120) ? { providerPlanCode: safeProviderString(plan.plan_code ?? data.plan, 120) } : {}),
-      ...(safeProviderString(customer.customer_code ?? customer.code, 120) ? { providerCustomerCode: safeProviderString(customer.customer_code ?? customer.code, 120) } : {}),
-      ...(safeProviderString(subscription.subscription_code ?? data.subscription_code, 120) ? { providerSubscriptionCode: safeProviderString(subscription.subscription_code ?? data.subscription_code, 120) } : {}),
-      ...(safeProviderString(subscription.email_token ?? data.email_token, 500) ? { providerEmailToken: safeProviderString(subscription.email_token ?? data.email_token, 500) } : {}),
-      ...(paystackTimestamp(subscription.next_payment_date ?? data.next_payment_date) ? { nextPaymentAt: paystackTimestamp(subscription.next_payment_date ?? data.next_payment_date) } : {}),
+      ...await paystackFacts(data),
+      ...(eventType === "subscription.create" ? { subscriptionCreatedAt: paystackTimestamp(data.createdAt ?? data.created_at) } : {}),
     });
     return Response.json({ received: true, processed: result.processed }, { status: 200, headers: { "Cache-Control": "no-store" } });
   }),

@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { connection } from "next/server";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import { ConvexClientProvider } from "@/components/ConvexClientProvider";
 import { noIndex, siteName, siteOrigin } from "@/lib/seo";
 
 const geistSans = Geist({
@@ -31,9 +30,7 @@ export default async function RootLayout({
   return (
     <html lang="en">
       <body className={`${geistSans.variable} ${geistMono.variable}`}>
-        <ConvexClientProvider>
-          {children}
-        </ConvexClientProvider>
+        {children}
       </body>
     </html>
   );

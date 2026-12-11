@@ -3,16 +3,15 @@
 import { ConvexProviderWithAuth, ConvexReactClient } from "convex/react";
 import { ReactNode, useCallback, useMemo } from "react";
 import { SessionProvider, useSession } from "next-auth/react";
-import FoundationGate from "./FoundationGate";
 
 const convex = new ConvexReactClient(
-  process.env.NEXT_PUBLIC_CONVEX_URL || "https://dummy.convex.cloud"
+  process.env.NEXT_PUBLIC_CONVEX_URL || "https://unconfigured.invalid"
 );
 
 export function ConvexClientProvider({ children }: { children: ReactNode }) {
   return (
     <SessionProvider>
-      <ConvexProviderWithAuth client={convex} useAuth={useConvexSession}><FoundationGate>{children}</FoundationGate></ConvexProviderWithAuth>
+      <ConvexProviderWithAuth client={convex} useAuth={useConvexSession}>{children}</ConvexProviderWithAuth>
     </SessionProvider>
   );
 }

@@ -10,7 +10,8 @@
 .checkoutDisclosure label { display: flex; align-items: flex-start; gap: 9px; color: #3e4a46; font-size: 12px; line-height: 1.55; }
 .checkoutDisclosure input { width: 16px; height: 16px; margin-top: 2px; flex: 0 0 auto; }
 .checkoutDisclosure a, .finePrint a { color: var(--dash-accent); text-decoration: underline; text-underline-offset: 2px; }
-.planGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
+.planGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
+.paymentActions { display: flex; flex-wrap: wrap; gap: 10px; }
 .planGrid > section { display: flex; flex-direction: column; }
 .planGrid > section > div:last-child { display: flex; flex-direction: column; flex: 1; }
 .featured { border-color: #9ad2bc; box-shadow: 0 14px 35px rgb(17 94 70 / 9%); }
@@ -23,5 +24,5 @@
 .manage strong { font-size: 13px; }
 .manage p, .finePrint { margin-top: 5px; color: var(--dash-text-muted); font-size: 11px; line-height: 1.6; }
 .finePrint { text-align: center; margin: 0; }
-@media (max-width: 1000px) { .planGrid { grid-template-columns: 1fr; } }
+@media (max-width: 680px) { .planGrid { grid-template-columns: 1fr; } }
 @media (max-width: 600px) { .manage { align-items: stretch; flex-direction: column; } .manage button { width: 100%; } }

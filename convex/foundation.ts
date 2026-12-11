@@ -7,13 +7,15 @@ import { identityDigest } from "./lib/crypto";
 import { canChooseConnectionProvider, DISCLOSURE_VERSION, foundationPolicy } from "./lib/policy";
 import { activeMessageAiEpoch, canProcessInboxMessage, isAiAssistantEnabled } from "./lib/inboxAi";
 import { connectionState, metaSyncState, pairingMethod, sessionDocument } from "./lib/validators";
-import type { Id } from "./_generated/dataModel";
+import type { Doc } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
 import { TRIAL_DAYS } from "./lib/billingPlans";
+import { workspaceIsReadOnly } from "./lib/billingAccess";
 import { recordBusinessActivity, recordConnectionTransition } from "./productAnalytics";
 
 export const workspace = query({
   args: {},
-  returns: v.union(v.null(), v.object({ businessId: v.id("businesses"), name: v.string(), timezone: v.string(), retentionDays: v.number(), responseWindowMinutes: v.number(), state: connectionState, lastError: v.union(v.string(), v.null()), lastHealthAt: v.union(v.number(), v.null()), aiEnabled: v.boolean(), customerAutoReplyEnabled: v.boolean(), groupAutoReplyEnabled: v.boolean(), hasBusinessSystemPrompt: v.boolean(), launchReady: v.boolean(), canChooseConnectionProvider: v.boolean(), connectionProvider: v.optional(v.union(v.literal("meta"), v.literal("evolution"))), meta: v.optional(v.object({ displayPhone: v.string(), contactsState: metaSyncState, historyState: metaSyncState, historyProgress: v.optional(v.number()) })) })),
+  returns: v.union(v.null(), v.object({ businessId: v.id("businesses"), name: v.string(), timezone: v.string(), retentionDays: v.number(), responseWindowMinutes: v.number(), state: connectionState, lastError: v.union(v.string(), v.null()), lastHealthAt: v.union(v.number(), v.null()), aiEnabled: v.boolean(), customerAutoReplyEnabled: v.boolean(), groupAutoReplyEnabled: v.boolean(), hasBusinessSystemPrompt: v.boolean(), launchReady: v.boolean(), readOnly: v.boolean(), canChooseConnectionProvider: v.boolean(), connectionProvider: v.optional(v.union(v.literal("meta"), v.literal("evolution"))), meta: v.optional(v.object({ displayPhone: v.string(), contactsState: metaSyncState, historyState: metaSyncState, historyProgress: v.optional(v.number()) })) })),
   handler: async (ctx) => {
     const identity = await requireIdentity(ctx);
     const business = await ctx.db.query("businesses").withIndex("by_owner", (builder) => builder.eq("ownerId", identity.subject)).unique();
@@ -25,7 +27,8 @@ export const workspace = query({
     const groupAutoReplyEnabled = business.groupAutoReplyEnabled ?? false;
     const meta = session?.meta;
     const connectionProvider = session ? session.provider ?? ("evolution" as const) : undefined;
-    return { businessId: business._id, name: business.name, timezone: business.timezone ?? "Africa/Lagos", retentionDays: business.messageRetentionDays ?? foundationPolicy().messageRetentionDays, responseWindowMinutes: business.responseWindowMinutes ?? foundationPolicy().responseWindowMinutes, state: session?.state ?? "disconnected", lastError: session?.lastError ?? null, lastHealthAt: session?.lastHealthAt ?? null, aiEnabled, customerAutoReplyEnabled, groupAutoReplyEnabled, hasBusinessSystemPrompt, launchReady: session?.state === "connected" && aiEnabled && business.killSwitch === false && hasBusinessSystemPrompt && (customerAutoReplyEnabled || (session.provider !== "meta" && groupAutoReplyEnabled)), canChooseConnectionProvider: canChooseConnectionProvider(session, Date.now()), ...(connectionProvider ? { connectionProvider } : {}), ...(meta ? { meta: { displayPhone: meta.displayPhone, contactsState: meta.contactsState, historyState: meta.historyState, historyProgress: meta.historyProgress } } : {}) };
+    const readOnly = await workspaceIsReadOnly(ctx, business._id);
+    return { businessId: business._id, name: business.name, timezone: business.timezone ?? "Africa/Lagos", retentionDays: business.messageRetentionDays ?? foundationPolicy().messageRetentionDays, responseWindowMinutes: business.responseWindowMinutes ?? foundationPolicy().responseWindowMinutes, state: session?.state ?? "disconnected", lastError: session?.lastError ?? null, lastHealthAt: session?.lastHealthAt ?? null, aiEnabled, customerAutoReplyEnabled, groupAutoReplyEnabled, hasBusinessSystemPrompt, launchReady: !readOnly && session?.state === "connected" && aiEnabled && business.killSwitch === false && hasBusinessSystemPrompt && (customerAutoReplyEnabled || (session.provider !== "meta" && groupAutoReplyEnabled)), readOnly, canChooseConnectionProvider: canChooseConnectionProvider(session, Date.now()), ...(connectionProvider ? { connectionProvider } : {}), ...(meta ? { meta: { displayPhone: meta.displayPhone, contactsState: meta.contactsState, historyState: meta.historyState, historyProgress: meta.historyProgress } } : {}) };
   },
 });
 
@@ -51,32 +54,53 @@ export const createBusiness = mutation({
   },
 });
 
+const workspaceContact = v.object({ customerId: v.id("customers"), name: v.string(), identity: v.string(), isGroup: v.boolean(), lastActivityAt: v.number(), firstInboundAt: v.union(v.number(), v.null()) });
+
+async function contactAlias(ctx: QueryCtx, customer: Doc<"customers">) {
+  return customer.isGroup ? null : await ctx.db.query("contactAliases").withIndex("by_business_jid", (index) => index.eq("businessId", customer.businessId).eq("jid", customer.phone)).unique();
+}
+
+function contactSummary(customer: Doc<"customers">, alias: Doc<"contactAliases"> | null, lastActivityAt: number) {
+  const identity = alias?.canonicalJid ?? customer.phone;
+  return { customerId: customer._id, name: alias?.name || customer.name || (customer.isGroup ? "WhatsApp group" : identity.split("@")[0]), identity, isGroup: customer.isGroup ?? false, lastActivityAt, firstInboundAt: customer.firstInboundAt ?? null };
+}
+
 export const customers = query({
   args: { businessId: v.id("businesses") },
-  returns: v.array(v.object({ customerId: v.id("customers"), name: v.string(), identity: v.string(), isGroup: v.boolean(), lastActivityAt: v.number(), firstInboundAt: v.union(v.number(), v.null()) })),
+  returns: v.array(workspaceContact),
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId);
     const conversations = await ctx.db.query("conversations").withIndex("by_business_activity", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(50);
-    const output = new Map<string, { customerId: Id<"customers">; name: string; identity: string; isGroup: boolean; lastActivityAt: number; firstInboundAt: number | null }>();
+    const output = new Map<string, ReturnType<typeof contactSummary>>();
     for (const conversation of conversations) {
       const customer = await ctx.db.get(conversation.customerId);
       if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined) continue;
-      const alias = !customer.isGroup ? await ctx.db.query("contactAliases").withIndex("by_business_jid", (builder) => builder.eq("businessId", args.businessId).eq("jid", customer.phone)).unique() : null;
-      const identity = alias?.canonicalJid ?? customer.phone;
+      const alias = await contactAlias(ctx, customer);
+      const summary = contactSummary(customer, alias, conversation.lastEventAt);
       const key = alias?.canonicalJid ?? customer.identityKey ?? customer.phone;
       const current = output.get(key);
-      const candidateName = alias?.name || customer.name || (customer.isGroup ? "WhatsApp group" : identity.split("@")[0]);
-      const customerId = current && current.identity === identity ? current.customerId : customer._id;
+      const customerId = current && current.identity === summary.identity ? current.customerId : customer._id;
       output.set(key, {
+        ...summary,
         customerId,
-        name: alias?.name || current?.name || candidateName,
-        identity,
-        isGroup: customer.isGroup ?? false,
+        name: alias?.name || current?.name || summary.name,
         lastActivityAt: Math.max(current?.lastActivityAt ?? 0, conversation.lastEventAt),
         firstInboundAt: current?.firstInboundAt === null || current?.firstInboundAt === undefined || customer.firstInboundAt === undefined ? current?.firstInboundAt ?? customer.firstInboundAt ?? null : Math.min(current.firstInboundAt, customer.firstInboundAt),
       });
     }
     return [...output.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  },
+});
+
+export const contact = query({
+  args: { businessId: v.id("businesses"), selection: v.string() },
+  returns: v.union(v.null(), workspaceContact),
+  handler: async (ctx, args) => {
+    await requireBusiness(ctx, args.businessId);
+    const customerId = args.selection.length <= 100 ? ctx.db.normalizeId("customers", args.selection) : null;
+    const customer = customerId ? await ctx.db.get(customerId) : null;
+    if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined) return null;
+    return contactSummary(customer, await contactAlias(ctx, customer), customer.lastInteraction);
   },
 });
 
@@ -87,7 +111,7 @@ export const messages = query({
     const business = await requireBusiness(ctx, args.businessId);
     const customer = await ctx.db.get(args.customerId);
     if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined) throw new ConvexError({ code: "NOT_FOUND" });
-    const alias = !customer.isGroup ? await ctx.db.query("contactAliases").withIndex("by_business_jid", (builder) => builder.eq("businessId", args.businessId).eq("jid", customer.phone)).unique() : null;
+    const alias = await contactAlias(ctx, customer);
     const linkedCustomers = [customer];
     if (alias) {
       const aliases = await ctx.db.query("contactAliases").withIndex("by_business_canonical", (builder) => builder.eq("businessId", args.businessId).eq("canonicalJid", alias.canonicalJid)).take(20);
@@ -154,7 +178,7 @@ export const deleteCustomer = mutation({
 export const ownedSession = internalQuery({
   args: { businessId: v.id("businesses") }, returns: v.union(v.null(), sessionDocument),
   handler: async (ctx, args) => {
-    await requireBusiness(ctx, args.businessId);
+    await requireBusiness(ctx, args.businessId, { allowReadOnly: false });
     return await ctx.db.query("whatsappSessions").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).unique();
   },
 });
@@ -163,7 +187,7 @@ export const ownedBusiness = internalQuery({
   args: { businessId: v.id("businesses") },
   returns: v.object({ _id: v.id("businesses"), name: v.string() }),
   handler: async (ctx, args) => {
-    const business = await requireBusiness(ctx, args.businessId);
+    const business = await requireBusiness(ctx, args.businessId, { allowReadOnly: false });
     return { _id: business._id, name: business.name };
   },
 });
@@ -283,7 +307,7 @@ export const repairSessionCredential = internalMutation({
 export const revokeSession = mutation({
   args: { businessId: v.id("businesses") }, returns: v.null(),
   handler: async (ctx, args) => {
-    await requireBusiness(ctx, args.businessId);
+    await requireBusiness(ctx, args.businessId, { allowReadOnly: true });
     const session = await ctx.db.query("whatsappSessions").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).unique();
     if (!session || session.state === "revoked") return null;
     if (session.provider === "meta") throw new ConvexError({ code: "USE_META_DISCONNECT" });

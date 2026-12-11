@@ -4,6 +4,15 @@ import { annualUsageWindow, BILLING_PLANS, TRIAL_ASSISTED_CONVERSATIONS, monthWi
 
 type DbCtx = Pick<QueryCtx, "db"> | Pick<MutationCtx, "db">;
 
+export async function openCheckout(ctx: DbCtx, businessId: Id<"businesses">, now: number) {
+  const pending = await ctx.db.query("billingCheckoutIntents").withIndex("by_business_state_expiry", (index) => index.eq("businessId", businessId).eq("state", "pending")).first();
+  return pending ?? await ctx.db.query("billingCheckoutIntents").withIndex("by_business_state_expiry", (index) => index.eq("businessId", businessId).eq("state", "initializing").gt("expiresAt", now)).first();
+}
+
+export function subscriptionMayRenew(subscription: Doc<"businessSubscriptions"> | null) {
+  return Boolean(subscription && subscription.provider === "paystack" && subscription.amountKobo > 0 && !subscription.cancelAtPeriodEnd);
+}
+
 export type BillingAccess = {
   plan: BillingPlan | "trial" | "none";
   status: string;
@@ -29,6 +38,18 @@ function usageWindow(subscription: Doc<"businessSubscriptions"> | null, now: num
   return monthWindow(now);
 }
 
+function subscriptionAccess(subscription: Doc<"businessSubscriptions"> | null, now: number) {
+  const trialActive = subscription?.status === "trialing" && (subscription.trialEndsAt ?? 0) > now;
+  const paidActive = subscription && (subscription.status === "active" || subscription.status === "cancel_at_period_end") && (subscription.currentPeriodEnd ?? 0) > now;
+  const inGrace = subscription?.status === "past_due" && (subscription.graceEndsAt ?? 0) > now;
+  return { trialActive, readOnly: !trialActive && !paidActive && !inGrace };
+}
+
+export async function workspaceIsReadOnly(ctx: DbCtx, businessId: Id<"businesses">) {
+  const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (index) => index.eq("businessId", businessId)).unique();
+  return subscriptionAccess(subscription, Date.now()).readOnly;
+}
+
 export async function billingAccess(ctx: DbCtx, business: Doc<"businesses">, now = Date.now()): Promise<BillingAccess> {
   const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (q) => q.eq("businessId", business._id)).unique();
   const window = usageWindow(subscription, now);
@@ -36,18 +57,15 @@ export async function billingAccess(ctx: DbCtx, business: Doc<"businesses">, now
   const used = usage?.quantity ?? 0;
   if (!subscription) return { plan: "none", status: "inactive", canUsePaidFeatures: false, readOnly: true, assistedConversationLimit: 0, assistedConversationsUsed: used, enabledGroupLimit: 0, automation: false, periodStart: window.start, periodEnd: window.end, trialEndsAt: null, graceEndsAt: null };
 
-  const trialActive = subscription.status === "trialing" && (subscription.trialEndsAt ?? 0) > now;
-  const paidActive = ["active", "cancel_at_period_end"].includes(subscription.status) && (subscription.currentPeriodEnd ?? Number.MAX_SAFE_INTEGER) > now;
-  const inGrace = subscription.status === "past_due" && (subscription.graceEndsAt ?? 0) > now;
+  const { trialActive, readOnly } = subscriptionAccess(subscription, now);
   const entitlement = BILLING_PLANS[subscription.plan];
   const limit = trialActive ? TRIAL_ASSISTED_CONVERSATIONS : entitlement.assistedConversationLimit;
-  const accountActive = trialActive || paidActive || inGrace;
-  const canUsePaidFeatures = accountActive && used < limit;
+  const canUsePaidFeatures = !readOnly && used < limit;
   return {
     plan: trialActive ? "trial" : subscription.plan,
     status: subscription.status,
     canUsePaidFeatures,
-    readOnly: !accountActive,
+    readOnly,
     assistedConversationLimit: limit,
     assistedConversationsUsed: used,
     enabledGroupLimit: trialActive ? BILLING_PLANS.growth.enabledGroupLimit : entitlement.enabledGroupLimit,

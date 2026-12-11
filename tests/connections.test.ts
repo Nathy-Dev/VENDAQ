@@ -13,6 +13,27 @@ function enableProvider() {
 }
 
 describe("read-only provider sessions", () => {
+  it("lets expired sellers revoke Evolution without starting or restoring pairing", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "expired-connection");
+    const other = await tenant(harness, "expired-connection-other");
+    await harness.run(async (ctx) => {
+      const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (index) => index.eq("businessId", source.businessId)).unique();
+      await ctx.db.patch(subscription!._id, { status: "expired" });
+      await ctx.db.patch(source.sessionId, { state: "pending", pairingCodeCiphertext: "synthetic-pairing-ciphertext", pairingCodeExpiresAt: Date.now() + 60_000 });
+    });
+    const args = { businessId: source.businessId };
+    await expect(source.owner.action(api.connections.connect, { ...args, disclosureVersion: "phase-1-2026-10-27", acceptedRisk: true })).rejects.toThrow("BILLING_READ_ONLY");
+    await expect(source.owner.action(api.connections.refresh, args)).rejects.toThrow("BILLING_READ_ONLY");
+    await expect(other.owner.mutation(api.foundation.revokeSession, args)).rejects.toThrow("NOT_FOUND");
+    await source.owner.mutation(api.foundation.revokeSession, args);
+    const session = await harness.run((ctx) => ctx.db.get(source.sessionId));
+    expect(session?.state).toBe("revoked");
+    expect(session?.pairingCodeCiphertext).toBeUndefined();
+    await expect(source.owner.action(api.connections.resetRevoked, args)).rejects.toThrow("BILLING_READ_ONLY");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("reports deployment availability without exposing credentials or contacting providers", async () => {
     const harness = createHarness();
     const source = await tenant(harness);

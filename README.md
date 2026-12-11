@@ -1,12 +1,12 @@
 # PIPELIXR
 
-Revenue recovery for solo WhatsApp sellers in Nigeria. This repository is an existing prototype, not a production-readiness claim.
+Revenue recovery for solo WhatsApp sellers in Nigeria. The [production readiness audit and release checklist](planning/production-readiness-audit.md) records the verified changes, known limits, and launch gates. Local verification does not certify a deployment.
 
 ## Discovery and implementation approval
 
 Start with the [Phase 0 discovery packet](planning/phase-0-discovery.md), [source audit](planning/repository-audit.md), accepted [architecture](planning/adr/0001-stack-and-queues.md), [send-safety](planning/adr/0002-send-safety-and-evidence.md), [Phase 1 foundation handoff](planning/phase-1-foundation.md), [Phase 2 read-only handoff](planning/phase-2-read-only.md), [Phase 3 suggest-first handoff](planning/phase-3-suggest-first.md), [Phase 4 seller actions](planning/phase-4-seller-actions.md), [Phase 5 measurement](planning/phase-5-measurement.md), and [Phase 6 extensions and hardening](planning/phase-6-extensions-and-hardening.md).
 
-The production billing subsystem is documented in the [billing production runbook](planning/billing-production-runbook.md). Activation remains gated on live Paystack credentials, a reviewed data migration, and an explicit production deployment approval.
+The [billing production runbook](planning/billing-production-runbook.md) covers Paystack setup, test-mode qualification, legacy reconciliation, and explicit approval before live billing.
 
 ## Production Security
 
@@ -14,7 +14,7 @@ Password signup and recovery use single-use email links from `Pipelixr <verify@p
 
 ## WhatsApp Workspace
 
-Phases 4 through 6 add a ranked seller action queue, seller-recorded orders and outcomes, payment reminders, stalled-inquiry actions, conservative revenue measurement, a manual Status viewer list, and connection-risk readiness. Existing broad legacy modules remain fail-closed. No read marking, reactions, presence, customer messaging, automatic outreach, provider-confirmed sends, or independently confirmed recovered revenue is enabled.
+The workspace includes a ranked seller action queue, seller-recorded orders and outcomes, payment reminders, and connection health. WhatsApp replies require a qualified connection and separately authorized sending scopes. Status viewer collection and unsolicited outreach are not available. Seller-recorded outcomes do not count as independently confirmed recovered revenue.
 
 Onboarding and **Settings → Connection** offer **Meta Cloud API** (recommended for eligible WhatsApp Business app numbers) and **Evolution Go** (unofficial QR or pairing-code setup). Options are enabled independently on the Convex deployment. Pipelixr does not automatically migrate or replace a provider that still has a connection or an in-progress setup.
 
@@ -23,27 +23,31 @@ Onboarding and **Settings → Connection** offer **Meta Cloud API** (recommended
 
 Deploy the Convex functions before releasing the matching frontend. Test each option with a separate pilot workspace and number. To switch an existing Evolution Go workspace, revoke it and reset it after the remote instance is removed. To switch an existing Meta workspace, disconnect the official link in the WhatsApp Business app and wait for Meta’s offboarding webhook to release the binding.
 
-The local development instructions below are retained from the Next.js scaffold. Connecting a provider or deploying remains a separately gated non-production operation; follow the Phase 1 runbook.
+## Local Development
 
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
-
-## Getting Started
-
-First, run the development server:
+Use Node.js 24. The public pages can run without a real provider. For signed-in work, configure a separate development or preview deployment using `.env.example` and the [security runbook](planning/security-production-runbook.md); don't copy live credentials into local test runs.
 
 ```bash
+npm ci
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-You can start editing the page by modifying `src/app/page.tsx`. The page auto-updates as you edit the file.
+### Verify a release candidate
+
+Run in a checkout with no production `.env.local`. Set `NEXT_PUBLIC_CONVEX_URL` to `https://local-audit.invalid` in the build environment for the isolated, signed-out browser smoke.
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npm exec -- playwright install chromium
+npm run test:browser
+```
+
+Run type generation and build sequentially; both write `.next`. The smoke starts a loopback server, blocks external browser requests, and does not sign into a real account. To use an installed Chrome instead of downloading Chromium, set `PIPELIXR_BROWSER_CHANNEL=chrome`.
 
 ### Search and link previews
 

@@ -18,6 +18,7 @@ export default function SellerWorkspacePanels({ workspace }: { workspace: Worksp
     <>
       {tab !== "operations" && <PageHeader title="A clear next step." description="Review a follow-up, keep track of an order, and see what comes next." />}
       <div className={styles.toolbar}><Segmented label="Actions view" value={tab} onChange={setTab} options={[{ value: "operations", label: "Business operations" }, { value: "queue", label: "Follow-ups" }, { value: "orders", label: "Orders" }, { value: "revenue", label: "Revenue" }]} />{tab !== "operations" && <Pill>Manual actions only</Pill>}</div>
+      {workspace.readOnly && tab !== "revenue" && <p className={styles.helper}>Sales updates are paused. You can still review existing records and reply directly in WhatsApp.</p>}
       {tab === "operations" && <CommerceOperations workspace={workspace} />}
       {tab === "queue" && <ActionQueue workspace={workspace} />}
       {tab === "orders" && <OrdersPanel workspace={workspace} />}
@@ -43,13 +44,13 @@ function ActionQueue({ workspace }: { workspace: Workspace }) {
       </div>
       <Notice feedback={feedback} />
       {actions === undefined ? <LoadingRows label="Loading action queue" /> : filtered?.length === 0 ? <div className={styles.card}><EmptyState icon={CheckCheck} title={filter === "all" ? "All caught up" : "No actions in this filter"} description={filter === "all" ? "Your next steps appear when a payment or customer conversation needs attention." : "Try All to see your other pending actions."} /></div> :
-        <ol className={styles.report} aria-label="Ranked action queue">{filtered?.map((entry) => <ActionRow key={entry.taskId} businessId={workspace.businessId} entry={entry} />)}</ol>}
-      {followUps === undefined ? <div className={styles.loading} role="status">Loading other suggestions…</div> : Boolean(deferred?.length) && <section className={styles.stack} aria-labelledby="other-suggestions"><div className={styles.sectionHeading}><div><h2 id="other-suggestions">Other follow-up suggestions</h2><p>Some are deferred by your quiet hours, cooldown, or daily cap.</p></div><Clock3 size={17} /></div><ol className={styles.report}>{deferred?.map((entry) => <FollowUpRow key={entry.taskId} businessId={workspace.businessId} entry={entry} timezone={workspace.timezone} />)}</ol></section>}
+        <ol className={styles.report} aria-label="Ranked action queue">{filtered?.map((entry) => <ActionRow key={entry.taskId} businessId={workspace.businessId} entry={entry} readOnly={workspace.readOnly} />)}</ol>}
+      {followUps === undefined ? <div className={styles.loading} role="status">Loading other suggestions…</div> : Boolean(deferred?.length) && <section className={styles.stack} aria-labelledby="other-suggestions"><div className={styles.sectionHeading}><div><h2 id="other-suggestions">Other follow-up suggestions</h2><p>Some are deferred by your quiet hours, cooldown, or daily cap.</p></div><Clock3 size={17} /></div><ol className={styles.report}>{deferred?.map((entry) => <FollowUpRow key={entry.taskId} businessId={workspace.businessId} entry={entry} timezone={workspace.timezone} readOnly={workspace.readOnly} />)}</ol></section>}
     </div>
   );
 }
 
-function ActionRow({ businessId, entry }: { businessId: Id<"businesses">; entry: SellerAction }) {
+function ActionRow({ businessId, entry, readOnly }: { businessId: Id<"businesses">; entry: SellerAction; readOnly: boolean }) {
   const recordManualSend = useMutation(api.sellerActions.recordManualSend);
   const skipTask = useMutation(api.sellerActions.skipTask);
   const markLost = useMutation(api.sellerActions.markLost);
@@ -62,7 +63,7 @@ function ActionRow({ businessId, entry }: { businessId: Id<"businesses">; entry:
   const validValue = amount.trim() !== "" && Number.isSafeInteger(value) && value > 0 && value <= 1000000000;
 
   async function save(operation: () => Promise<unknown>, success: string) {
-    if (busy) return;
+    if (busy || readOnly) return;
     setBusy(true); setFeedback(null);
     try { await operation(); setFeedback({ text: success }); setConfirmation(null); }
     catch { setFeedback({ text: "This action couldn't be saved. Refresh and try again.", error: true }); setConfirmation(null); }
@@ -80,19 +81,19 @@ function ActionRow({ businessId, entry }: { businessId: Id<"businesses">; entry:
       <div className={styles.itemHead}><span className={styles.avatar}>{initials(entry.customerName)}</span><div><strong>{entry.customerName}</strong><p>{titleCase(entry.journeyStage)}{entry.estimatedValue > 0 ? ` · ${formatMoney(entry.estimatedValue)}` : ""}</p></div><Pill>{entry.reason === "awaiting_payment" ? "Payment reminder" : entry.reason === "buying_signal" ? "Buying signal" : "Quiet inquiry"}</Pill></div>
       <p className={styles.itemMeta}>{entry.reasonText}</p>
       <blockquote className={styles.quote}>{entry.draftText}</blockquote>
-      <div className={styles.actions}>
+      {!readOnly && <div className={styles.actions}>
         <button className={buttonClass.secondary} disabled={busy} onClick={() => void save(() => navigator.clipboard.writeText(entry.draftText), "Draft copied. Check the conversation before sending.")}><Copy size={14} />Copy draft</button>
         {entry.routablePhone ? <a className={buttonClass.primary} href={`https://wa.me/${entry.routablePhone}?text=${encodeURIComponent(entry.draftText)}`} target="_blank" rel="noopener noreferrer">Open WhatsApp<ArrowUpRight size={14} /></a> : <Pill>Private identity · open WhatsApp manually</Pill>}
         <button className={buttonClass.ghost} disabled={busy} onClick={() => setConfirmation("sent")}>Record sent manually</button>
         <button className={buttonClass.ghost} disabled={busy} onClick={() => void save(() => skipTask({ businessId, taskId: entry.taskId, idempotencyKey: actionKey("skip") }), "Action skipped.")}>Skip</button>
-      </div>
+      </div>}
       <details className={styles.details}><summary>Conversation context & outcome</summary><div className={styles.detailsBody}><h3>Original message</h3><blockquote className={styles.quote}>{entry.triggerMessage}</blockquote><p className={styles.helper}>Priority score {entry.priorityScore}. This action is based on customer-initiated context, not an instruction to send.</p>
-        <form className={styles.inlineForm} onSubmit={(event) => { event.preventDefault(); if (validValue) void save(() => createOrder({ businessId, customerId: entry.customerId, sourceTaskId: entry.taskId, totalAmount: value, status: "awaiting_payment", idempotencyKey: actionKey("order") }), "Order recorded as awaiting payment."); }}>
+        {!readOnly && <><form className={styles.inlineForm} onSubmit={(event) => { event.preventDefault(); if (validValue) void save(() => createOrder({ businessId, customerId: entry.customerId, sourceTaskId: entry.taskId, totalAmount: value, status: "awaiting_payment", idempotencyKey: actionKey("order") }), "Order recorded as awaiting payment."); }}>
           <label>Order value (NGN)<input type="number" className={styles.input} min={1} max={1000000000} step={1} value={amount} placeholder="Enter amount" onChange={(event) => setAmount(event.target.value)} disabled={busy} required /></label><button className={buttonClass.secondary} disabled={busy || !validValue}>Create order</button><button type="button" className={buttonClass.secondary} disabled={busy || !validValue} onClick={() => setConfirmation("won")}>Record won / paid</button><button type="button" className={buttonClass.ghost} disabled={busy} onClick={() => setConfirmation("lost")}>Mark lost</button>
-        </form><p className={styles.helper}>Orders and payments are seller-recorded, not independent payment confirmations.</p>
+        </form><p className={styles.helper}>Orders and payments are seller-recorded, not independent payment confirmations.</p></>}
       </div></details>
       {feedback && <div className={styles.noticeOffset}><Notice feedback={feedback} /></div>}
-      <ConfirmDialog open={confirmation !== null} onClose={() => setConfirmation(null)} onConfirm={confirmAction} busy={busy} danger={confirmation === "lost"}
+      <ConfirmDialog open={!readOnly && confirmation !== null} onClose={() => setConfirmation(null)} onConfirm={confirmAction} busy={busy} danger={confirmation === "lost"}
         title={confirmation === "sent" ? "Already sent this in WhatsApp?" : confirmation === "won" ? "Record a paid outcome?" : "Mark this opportunity as lost?"}
         description={confirmation === "sent" ? "Only continue if you personally sent the message. Pipelixr records your statement, not provider-confirmed delivery." : confirmation === "won" ? `You're recording ${formatMoney(value)} as paid. This is your claim and isn't independently confirmed by a payment provider.` : "This records a lost outcome and closes this action. No customer message will be sent."}
         confirmLabel={confirmation === "sent" ? "Yes, record manual send" : confirmation === "won" ? "Record paid outcome" : "Mark lost"} />
@@ -100,7 +101,7 @@ function ActionRow({ businessId, entry }: { businessId: Id<"businesses">; entry:
   );
 }
 
-function FollowUpRow({ businessId, entry, timezone }: { businessId: Id<"businesses">; entry: FollowUp; timezone: string }) {
+function FollowUpRow({ businessId, entry, timezone, readOnly }: { businessId: Id<"businesses">; entry: FollowUp; timezone: string; readOnly: boolean }) {
   const markHandled = useMutation(api.followUps.markHandled);
   const skip = useMutation(api.followUps.skip);
   const [busy, setBusy] = useState(false);
@@ -108,13 +109,13 @@ function FollowUpRow({ businessId, entry, timezone }: { businessId: Id<"business
   const [renderedAt] = useState(() => Date.now());
   const available = entry.availableAt <= renderedAt;
   async function complete(operation: () => Promise<unknown>, text: string) {
-    if (busy) return; setBusy(true); setFeedback(null);
+    if (busy || readOnly) return; setBusy(true); setFeedback(null);
     try { await operation(); setFeedback({ text }); } catch { setFeedback({ text: "This suggestion couldn't be updated. Please retry.", error: true }); } finally { setBusy(false); }
   }
   return <li className={styles.actionCard}>
     <div className={styles.itemHead}><span className={styles.avatar}>{initials(entry.customerName)}</span><div><strong>{entry.customerName}</strong><p>{titleCase(entry.journeyStage)}</p></div><Pill>{available ? "Ready to review" : "Scheduled"}</Pill></div>
     <blockquote className={styles.quote}>{entry.draftText}</blockquote><p className={styles.itemMeta}>{available ? "Available now" : `Available ${formatDate(entry.availableAt, timezone)}`} · {entry.draftSource === "ai" ? "Guarded draft" : "Safe template"}</p>
-    <div className={styles.actions}><button className={buttonClass.secondary} disabled={busy || !available} onClick={() => void complete(() => navigator.clipboard.writeText(entry.draftText), "Draft copied. Review before sending.")}><Copy size={14} />Copy draft</button>{entry.routablePhone && available ? <a href={`https://wa.me/${entry.routablePhone}?text=${encodeURIComponent(entry.draftText)}`} className={buttonClass.primary} target="_blank" rel="noopener noreferrer">Open WhatsApp<ExternalLink size={13} /></a> : <span className={styles.helper}>{!entry.routablePhone ? "Open WhatsApp manually" : "Available after your policy window"}</span>}<button className={buttonClass.ghost} disabled={busy || !available} onClick={() => void complete(() => markHandled({ businessId, taskId: entry.taskId }), "Marked as handled outside Pipelixr.")}>Mark handled</button><button className={buttonClass.ghost} disabled={busy} onClick={() => void complete(() => skip({ businessId, taskId: entry.taskId }), "Suggestion skipped.")}>Skip</button></div>
+    {!readOnly && <div className={styles.actions}><button className={buttonClass.secondary} disabled={busy || !available} onClick={() => void complete(() => navigator.clipboard.writeText(entry.draftText), "Draft copied. Review before sending.")}><Copy size={14} />Copy draft</button>{entry.routablePhone && available ? <a href={`https://wa.me/${entry.routablePhone}?text=${encodeURIComponent(entry.draftText)}`} className={buttonClass.primary} target="_blank" rel="noopener noreferrer">Open WhatsApp<ExternalLink size={13} /></a> : <span className={styles.helper}>{!entry.routablePhone ? "Open WhatsApp manually" : "Available after your policy window"}</span>}<button className={buttonClass.ghost} disabled={busy || !available} onClick={() => void complete(() => markHandled({ businessId, taskId: entry.taskId }), "Marked as handled outside Pipelixr.")}>Mark handled</button><button className={buttonClass.ghost} disabled={busy} onClick={() => void complete(() => skip({ businessId, taskId: entry.taskId }), "Suggestion skipped.")}>Skip</button></div>}
     <details className={styles.details}><summary>Trigger & safety details</summary><blockquote className={styles.quote}>{entry.triggerMessage}</blockquote>{entry.guardrailCode && <p className={styles.helper}>Guardrail fallback: {entry.guardrailCode}</p>}</details>
     {feedback && <div className={styles.noticeOffset}><Notice feedback={feedback} /></div>}
   </li>;
@@ -129,7 +130,7 @@ function OrdersPanel({ workspace }: { workspace: Workspace }) {
     <div><Segmented label="Order filter" value={filter} onChange={setFilter} options={[{ value: "all", label: "All orders" }, { value: "awaiting", label: "Awaiting payment" }, { value: "paid", label: "Paid" }]} /></div>
     <Panel title="Your recorded orders" description="Create an order from a customer action in your queue." flush>
       {orders === undefined ? <div className={styles.panelPadding}><LoadingRows label="Loading orders" /></div> : filtered?.length === 0 ? <EmptyState icon={Receipt} title="No orders here yet" description="Record an order from the action queue to keep its payment and outcome together." /> :
-        <div className={styles.tableWrap}><table className={styles.table}><caption className="sr-only">Seller-recorded orders</caption><thead><tr><th scope="col">Customer</th><th scope="col">Amount</th><th scope="col">Status</th><th scope="col">Update</th></tr></thead><tbody>{filtered?.map((order) => <OrderRow key={`${order.orderId}:${order.status}`} order={order} workspace={workspace} />)}</tbody></table></div>}
+        <div className={styles.tableWrap}><table className={styles.table}><caption className="sr-only">Seller-recorded orders</caption><thead><tr><th scope="col">Customer</th><th scope="col">Amount</th><th scope="col">Status</th>{!workspace.readOnly && <th scope="col">Update</th>}</tr></thead><tbody>{filtered?.map((order) => <OrderRow key={`${order.orderId}:${order.status}:${workspace.readOnly}`} order={order} workspace={workspace} />)}</tbody></table></div>}
     </Panel>
   </div>;
 }
@@ -140,16 +141,16 @@ function OrderRow({ order, workspace }: { order: SellerOrder; workspace: Workspa
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [confirmation, setConfirmation] = useState<"paid" | "cancelled" | null>(null);
   async function update(status: "awaiting_payment" | "paid" | "cancelled") {
-    if (busy) return; setBusy(true); setFeedback(null);
+    if (busy || workspace.readOnly) return; setBusy(true); setFeedback(null);
     try { await updateOrderStatus({ businessId: workspace.businessId, orderId: order.orderId, status, idempotencyKey: actionKey(`order-${status}`) }); setFeedback({ text: `Order recorded as ${titleCase(status).toLowerCase()}.` }); setConfirmation(null); }
     catch { setFeedback({ text: "This order can't be updated from its current state. Refresh and try again.", error: true }); setConfirmation(null); }
     finally { setBusy(false); }
   }
-  return <tr><td><strong>{order.customerName}</strong><small>{formatDate(order.createdAt, workspace.timezone)}</small></td><td>{formatMoney(order.totalAmount)}</td><td><Pill tone={order.status === "paid" ? "positive" : "neutral"}>{titleCase(order.status)}</Pill></td><td><div className={styles.actions}>
+  return <tr><td><strong>{order.customerName}</strong><small>{formatDate(order.createdAt, workspace.timezone)}</small></td><td>{formatMoney(order.totalAmount)}</td><td><Pill tone={order.status === "paid" ? "positive" : "neutral"}>{titleCase(order.status)}</Pill></td>{!workspace.readOnly && <td><div className={styles.actions}>
     {["pending", "payment_failed", "expired"].includes(order.status) && <button className={buttonClass.ghost} disabled={busy} onClick={() => void update("awaiting_payment")}>Awaiting payment</button>}
     {["pending", "awaiting_payment"].includes(order.status) && <button className={buttonClass.secondary} disabled={busy} onClick={() => setConfirmation("paid")}>Mark paid</button>}
     {["delivered", "cancelled"].includes(order.status) ? null : <button className={buttonClass.ghost} disabled={busy} onClick={() => setConfirmation("cancelled")}>Cancel</button>}
-  </div>{feedback && <div className={styles.noticeOffsetCompact}><Notice feedback={feedback} /></div>}<ConfirmDialog open={confirmation !== null} onClose={() => setConfirmation(null)} onConfirm={() => { if (confirmation) void update(confirmation); }} busy={busy} danger={confirmation === "cancelled"} title={confirmation === "paid" ? "Record this order as paid?" : "Cancel this recorded order?"} description={confirmation === "paid" ? `You're recording ${formatMoney(order.totalAmount)} as paid. This is seller-entered evidence, not independent payment confirmation.` : "This updates the order to cancelled. Any claimed revenue attribution may be reversed. No message will be sent."} confirmLabel={confirmation === "paid" ? "Record paid" : "Cancel order"} /></td></tr>;
+  </div>{feedback && <div className={styles.noticeOffsetCompact}><Notice feedback={feedback} /></div>}<ConfirmDialog open={confirmation !== null} onClose={() => setConfirmation(null)} onConfirm={() => { if (confirmation) void update(confirmation); }} busy={busy} danger={confirmation === "cancelled"} title={confirmation === "paid" ? "Record this order as paid?" : "Cancel this recorded order?"} description={confirmation === "paid" ? `You're recording ${formatMoney(order.totalAmount)} as paid. This is seller-entered evidence, not independent payment confirmation.` : "This updates the order to cancelled. Any claimed revenue attribution may be reversed. No message will be sent."} confirmLabel={confirmation === "paid" ? "Record paid" : "Cancel order"} /></td>}</tr>;
 }
 
 function RevenuePanel({ workspace }: { workspace: Workspace }) {

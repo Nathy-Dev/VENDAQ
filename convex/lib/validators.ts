@@ -73,3 +73,7 @@ export const eventFields = {
   scheduledId: v.optional(v.id("_scheduled_functions")),
 };
 export const eventDocument = v.object({ _id: v.id("inboundEvents"), _creationTime: v.number(), ...eventFields });
+
+export const supportCategory = v.union(v.literal("connection"), v.literal("duplicate_send"), v.literal("reply_quality"), v.literal("data_processing"), v.literal("billing"), v.literal("other"));
+export const supportSeverity = v.union(v.literal("normal"), v.literal("urgent"));
+export const supportStatus = v.union(v.literal("open"), v.literal("investigating"), v.literal("resolved"));

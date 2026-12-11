@@ -27,6 +27,27 @@ describe("compliance controls", () => {
     expect(await source.owner.query(api.compliance.customerCommunication, { businessId: source.businessId, customerId: contact.customerId })).toMatchObject({ state: "marketing_opted_in" });
   });
 
+  it("allows withdrawing consent, but not granting it, after expiry", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "read-only-consent");
+    const other = await tenant(harness, "read-only-consent-other");
+    await webhook(harness, message(source, { id: "read-only-opt-out" }));
+    await drain(harness);
+    const [contact] = await source.owner.query(api.foundation.customers, { businessId: source.businessId });
+    const target = { businessId: source.businessId, customerId: contact.customerId };
+    const grant = { ...target, decision: "marketing_granted", evidence: "Buyer explicitly asked to receive marketing offers." } as const;
+    const withdraw = { ...target, decision: "marketing_withdrawn" } as const;
+    await source.owner.mutation(api.compliance.recordCustomerCommunication, grant);
+    await harness.run(async (ctx) => {
+      const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (index) => index.eq("businessId", source.businessId)).unique();
+      await ctx.db.patch(subscription!._id, { status: "expired" });
+    });
+    await expect(source.owner.mutation(api.compliance.recordCustomerCommunication, grant)).rejects.toThrow("BILLING_READ_ONLY");
+    await expect(other.owner.mutation(api.compliance.recordCustomerCommunication, withdraw)).rejects.toThrow("NOT_FOUND");
+    await source.owner.mutation(api.compliance.recordCustomerCommunication, withdraw);
+    expect(await source.owner.query(api.compliance.customerCommunication, target)).toMatchObject({ state: "opted_out", marketingConsentAt: null });
+  });
+
   it("treats STOP as an immediate withdrawal and never schedules an assistant reply", async () => {
     const harness = createHarness();
     const source = await tenant(harness, "stop-owner");

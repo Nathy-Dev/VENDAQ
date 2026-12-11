@@ -1,16 +1,16 @@
-import { v } from "convex/values";
-import { ConvexError } from "convex/values";
+import { paginationOptsValidator, paginationResultValidator } from "convex/server";
+import { ConvexError, v } from "convex/values";
 import { action, mutation, query, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { adminFactorFingerprint, adminStatus, canDeleteAsAdmin, requireAdmin } from "./lib/adminAuthorization";
-import { decryptSecret } from "./lib/crypto";
-import { paystackRequest } from "./lib/paystack";
 import { isAiAssistantEnabled } from "./lib/inboxAi";
+import { supportCategory, supportSeverity, supportStatus } from "./lib/validators";
 
 const BUSINESS_LIMIT = 500;
 const LIST_LIMIT = 100;
 const EVENT_LIMIT = 100;
+const DAY_MS = 86_400_000;
 
 const businessStatus = v.union(
   v.literal("disconnected"),
@@ -70,8 +70,10 @@ function startOfDay(timestamp: number) {
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }
 
-function planMrr(subscription: Doc<"businessSubscriptions">) {
-  if (!["active", "trialing", "past_due", "cancel_at_period_end"].includes(subscription.status)) return 0;
+function planMrr(subscription: Doc<"businessSubscriptions">, now: number) {
+  const renewing = subscription.status === "active" && (subscription.currentPeriodEnd ?? 0) > now
+    || subscription.status === "past_due" && (subscription.graceEndsAt ?? 0) > now;
+  if (!renewing || subscription.cancelAtPeriodEnd) return 0;
   return subscription.billingInterval === "annual" ? Math.round(subscription.amountKobo / 12) : subscription.amountKobo;
 }
 
@@ -97,7 +99,7 @@ export const overview = query({
     await requireAdmin(ctx);
     const rangeDays = Math.min(90, Math.max(7, Math.floor(args.rangeDays)));
     const now = Date.now();
-    const since = now - rangeDays * 86_400_000;
+    const since = startOfDay(now) - (rangeDays - 1) * DAY_MS;
     const [businessGroups, subscriptionGroups, successful, refunded, deadLetters, failedWebhooks, outcomes] = await Promise.all([
       Promise.all(statuses.map((status) => businessesByStatus(ctx, status))),
       Promise.all(subscriptionStatuses.map((status) => subscriptionsByStatus(ctx, status))),
@@ -112,16 +114,17 @@ export const overview = query({
     const grossKobo = successful.reduce((sum, payment) => sum + payment.amountKobo, 0);
     const refundedKobo = refunded.reduce((sum, payment) => sum + payment.amountKobo, 0);
     const trend = new Map<number, { grossKobo: number; payments: number }>();
-    for (let index = rangeDays - 1; index >= 0; index -= 1) trend.set(startOfDay(now - index * 86_400_000), { grossKobo: 0, payments: 0 });
+    for (let index = 0; index < rangeDays; index += 1) trend.set(since + index * DAY_MS, { grossKobo: 0, payments: 0 });
     for (const payment of successful) {
-      const day = startOfDay(payment.paidAt ?? payment.createdAt);
+      const day = startOfDay(payment.createdAt);
       const entry = trend.get(day);
       if (entry) trend.set(day, { grossKobo: entry.grossKobo + payment.amountKobo, payments: entry.payments + 1 });
     }
     return {
       generatedAt: now,
       rangeDays,
-      dataComplete: !businessGroups.some((group) => group.length === BUSINESS_LIMIT) && !subscriptionGroups.some((group) => group.length === BUSINESS_LIMIT) && successful.length < BUSINESS_LIMIT,
+      dataComplete: [...businessGroups, ...subscriptionGroups, successful, refunded, outcomes].every((records) => records.length < BUSINESS_LIMIT)
+        && deadLetters.length < EVENT_LIMIT && failedWebhooks.length < EVENT_LIMIT,
       businesses: {
         total: businesses.length,
         connected: businessGroups[0].length,
@@ -135,7 +138,7 @@ export const overview = query({
         active: subscriptionGroups[1].length,
         pastDue: subscriptionGroups[2].length,
         cancelling: subscriptionGroups[3].length,
-        mrrKobo: subscriptions.reduce((sum, subscription) => sum + planMrr(subscription), 0),
+        mrrKobo: subscriptions.reduce((sum, subscription) => sum + planMrr(subscription, now), 0),
       },
       revenue: { grossKobo, refundedKobo, netKobo: grossKobo - refundedKobo, successfulPayments: successful.length },
       operations: {
@@ -269,6 +272,41 @@ export const operations = query({
   },
 });
 
+export const supportRequests = query({
+  args: { status: supportStatus, paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(v.object({
+    id: v.id("supportRequests"), businessName: v.string(), category: supportCategory, severity: supportSeverity,
+    status: supportStatus, summary: v.string(), details: v.string(), sellerUpdate: v.union(v.string(), v.null()), createdAt: v.number(), updatedAt: v.number(),
+  })),
+  handler: async (ctx, { status, paginationOpts }) => {
+    await requireAdmin(ctx);
+    if (!Number.isSafeInteger(paginationOpts.numItems) || paginationOpts.numItems < 1 || paginationOpts.numItems > 25) throw new ConvexError({ code: "INVALID_SUPPORT_PAGE_SIZE" });
+    const result = await ctx.db.query("supportRequests").withIndex("by_status_created", (index) => index.eq("status", status))
+      .order(status === "resolved" ? "desc" : "asc").paginate({ ...paginationOpts, maximumRowsRead: 100 });
+    const businessIds = [...new Set(result.page.map((request) => request.businessId))];
+    const names = new Map(await Promise.all(businessIds.map(async (id) => [id, (await ctx.db.get(id))?.name ?? "Deleted business"] as const)));
+    return { ...result, page: result.page.map((request) => ({
+      id: request._id, businessName: names.get(request.businessId) ?? "Unknown business", category: request.category, severity: request.severity,
+      status: request.status, summary: request.summary, details: request.details, sellerUpdate: request.sellerUpdate ?? null, createdAt: request.createdAt, updatedAt: request.updatedAt,
+    })) };
+  },
+});
+
+export const updateSupportRequest = mutation({
+  args: { requestId: v.id("supportRequests"), expectedUpdatedAt: v.number(), status: v.union(v.literal("investigating"), v.literal("resolved")), sellerUpdate: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const operator = await requireAdmin(ctx);
+    const request = await ctx.db.get(args.requestId);
+    if (!request || request.status === "resolved" || request.updatedAt !== args.expectedUpdatedAt) throw new ConvexError({ code: "SUPPORT_REQUEST_CHANGED" });
+    const sellerUpdate = args.sellerUpdate.replaceAll("\u0000", "").trim();
+    if (sellerUpdate.length < 10 || sellerUpdate.length > 1_000) throw new ConvexError({ code: "INVALID_SUPPORT_UPDATE" });
+    const now = Date.now();
+    await ctx.db.patch(request._id, { status: args.status, sellerUpdate, updatedBy: operator.subject, updatedAt: Math.max(now, request.updatedAt + 1), resolvedAt: args.status === "resolved" ? now : undefined });
+    return null;
+  },
+});
+
 export const learning = query({
   args: { rangeDays: v.number() },
   returns: v.object({
@@ -363,6 +401,7 @@ export const learning = query({
 export const billing = query({
   args: { rangeDays: v.number() },
   returns: v.object({
+    dataComplete: v.boolean(),
     summary: v.object({ mrrKobo: v.number(), active: v.number(), trialing: v.number(), pastDue: v.number(), cancelling: v.number(), grossKobo: v.number(), netKobo: v.number() }),
     planMix: v.array(v.object({ plan: v.string(), subscriptions: v.number(), mrrKobo: v.number() })),
     recentPayments: v.array(v.object({ id: v.id("billingPayments"), businessId: v.id("businesses"), businessName: v.string(), amountKobo: v.number(), status: v.string(), channel: v.union(v.string(), v.null()), paidAt: v.number() })),
@@ -371,7 +410,8 @@ export const billing = query({
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
     const rangeDays = Math.min(90, Math.max(7, Math.floor(args.rangeDays)));
-    const since = Date.now() - rangeDays * 86_400_000;
+    const now = Date.now();
+    const since = startOfDay(now) - (rangeDays - 1) * DAY_MS;
     const [subscriptionGroups, successful, failed, refunded] = await Promise.all([
       Promise.all(subscriptionStatuses.map((status) => subscriptionsByStatus(ctx, status))),
       ctx.db.query("billingPayments").withIndex("by_status_created", (builder) => builder.eq("status", "success").gte("createdAt", since)).order("desc").take(BUSINESS_LIMIT),
@@ -379,27 +419,29 @@ export const billing = query({
       ctx.db.query("billingPayments").withIndex("by_status_created", (builder) => builder.eq("status", "refunded").gte("createdAt", since)).order("desc").take(100),
     ]);
     const subscriptions = subscriptionGroups.flat();
+    const allPayments = [...successful, ...failed, ...refunded].sort((first, second) => second.createdAt - first.createdAt).slice(0, 50);
+    const attention = [...subscriptionGroups[2], ...subscriptionGroups[3]].sort((first, second) => (first.currentPeriodEnd ?? Infinity) - (second.currentPeriodEnd ?? Infinity)).slice(0, 40);
     const businessIds = new Set<Id<"businesses">>();
-    for (const payment of [...successful.slice(0, 40), ...failed.slice(0, 20), ...refunded.slice(0, 20)]) businessIds.add(payment.businessId);
-    for (const subscription of [...subscriptionGroups[2], ...subscriptionGroups[3]]) businessIds.add(subscription.businessId);
+    for (const payment of allPayments) businessIds.add(payment.businessId);
+    for (const subscription of attention) businessIds.add(subscription.businessId);
     const names = new Map<Id<"businesses">, string>();
     await Promise.all([...businessIds].map(async (id) => {
       const business = await ctx.db.get(id);
       names.set(id, business?.name ?? "Deleted business");
     }));
-    const allPayments = [...successful, ...failed, ...refunded].sort((a, b) => (b.paidAt ?? b.createdAt) - (a.paidAt ?? a.createdAt)).slice(0, 50);
     const planMix = new Map<string, { subscriptions: number; mrrKobo: number }>();
     for (const subscription of subscriptions) {
       const current = planMix.get(subscription.plan) ?? { subscriptions: 0, mrrKobo: 0 };
-      planMix.set(subscription.plan, { subscriptions: current.subscriptions + 1, mrrKobo: current.mrrKobo + planMrr(subscription) });
+      planMix.set(subscription.plan, { subscriptions: current.subscriptions + 1, mrrKobo: current.mrrKobo + planMrr(subscription, now) });
     }
     const grossKobo = successful.reduce((sum, payment) => sum + payment.amountKobo, 0);
     const refundedKobo = refunded.reduce((sum, payment) => sum + payment.amountKobo, 0);
     return {
-      summary: { mrrKobo: subscriptions.reduce((sum, subscription) => sum + planMrr(subscription), 0), active: subscriptionGroups[1].length, trialing: subscriptionGroups[0].length, pastDue: subscriptionGroups[2].length, cancelling: subscriptionGroups[3].length, grossKobo, netKobo: grossKobo - refundedKobo },
+      dataComplete: [...subscriptionGroups, successful].every((records) => records.length < BUSINESS_LIMIT) && failed.length < 100 && refunded.length < 100,
+      summary: { mrrKobo: subscriptions.reduce((sum, subscription) => sum + planMrr(subscription, now), 0), active: subscriptionGroups[1].length, trialing: subscriptionGroups[0].length, pastDue: subscriptionGroups[2].length, cancelling: subscriptionGroups[3].length, grossKobo, netKobo: grossKobo - refundedKobo },
       planMix: [...planMix.entries()].map(([plan, value]) => ({ plan, ...value })).sort((a, b) => b.mrrKobo - a.mrrKobo),
       recentPayments: allPayments.map((payment) => ({ id: payment._id, businessId: payment.businessId, businessName: names.get(payment.businessId) ?? "Unknown business", amountKobo: payment.amountKobo, status: payment.status, channel: payment.channel ?? null, paidAt: payment.paidAt ?? payment.createdAt })),
-      attention: [...subscriptionGroups[2], ...subscriptionGroups[3]].sort((a, b) => (a.currentPeriodEnd ?? Infinity) - (b.currentPeriodEnd ?? Infinity)).slice(0, 40).map((subscription) => ({ id: subscription._id, businessId: subscription.businessId, businessName: names.get(subscription.businessId) ?? "Unknown business", plan: subscription.plan, status: subscription.status, amountKobo: subscription.amountKobo, periodEnd: subscription.currentPeriodEnd ?? null })),
+      attention: attention.map((subscription) => ({ id: subscription._id, businessId: subscription.businessId, businessName: names.get(subscription.businessId) ?? "Unknown business", plan: subscription.plan, status: subscription.status, amountKobo: subscription.amountKobo, periodEnd: subscription.currentPeriodEnd ?? null })),
     };
   },
 });
@@ -461,11 +503,9 @@ export const approveAccountDeletion = action({
     try {
       const preparation = await ctx.runQuery(internal.adminDeletion.accountDeletionPreparation, { businessId: args.businessId });
       if (!preparation) throw new ConvexError({ code: "BUSINESS_NOT_FOUND" });
-      if (preparation.subscriptionStatus && ["active", "past_due", "cancel_at_period_end"].includes(preparation.subscriptionStatus)) {
-        if (!preparation.subscriptionCode || !preparation.emailTokenCiphertext) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
-        const emailToken = await decryptSecret(preparation.emailTokenCiphertext, `billing:${preparation.businessId}:paystack-email-token`);
-        await paystackRequest("/subscription/disable", { method: "POST", body: { code: preparation.subscriptionCode, token: emailToken } });
-      }
+      if (preparation.openCheckout) throw new ConvexError({ code: "BILLING_CHECKOUT_REVIEW_REQUIRED" });
+      if (preparation.renewalPending && !preparation.cancellation) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
+      if (preparation.cancellation) await ctx.runAction(internal.billing.cancelPaystackRenewal, preparation.cancellation);
       return await ctx.runMutation(internal.adminDeletion.beginAccountDeletion, { businessId: args.businessId, requestedBy: approval.requestedBy, approvalId: approval.id, approvalLease: approval.claimUntil });
     } catch (error) {
       await ctx.runMutation(internal.adminDeletion.releaseApproval, { id: approval.id, claimUntil: approval.claimUntil });

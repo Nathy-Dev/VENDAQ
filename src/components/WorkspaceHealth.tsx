@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useMutation, useQuery } from "convex/react";
 import { CircleCheck, LifeBuoy, ShieldCheck, RefreshCw } from "lucide-react";
 import { api } from "../../convex/_generated/api";
@@ -16,24 +17,20 @@ export default function WorkspaceHealth({ workspace }: { workspace: Workspace })
   const jobs = useQuery(api.foundation.privacyJobs, { businessId: workspace.businessId });
   const failures = useQuery(api.foundation.failures, { businessId: workspace.businessId });
   const incidents = useQuery(api.productAnalytics.incidents, { businessId: workspace.businessId });
-  const support = useQuery(api.productAnalytics.supportQueue, { businessId: workspace.businessId });
-  const createSupportRequest = useMutation(api.productAnalytics.createSupportRequest);
   const retryDeletion = useMutation(api.foundation.retryDeletion);
   const retryEvent = useMutation(api.foundation.retryEvent);
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
-  const [supportSummary, setSupportSummary] = useState("");
-  const [supportDetails, setSupportDetails] = useState("");
 
   async function retry(kind: "deletion", id: Id<"deletionJobs">): Promise<void>;
   async function retry(kind: "event", id: Id<"inboundEvents">): Promise<void>;
   async function retry(kind: "deletion" | "event", id: Id<"deletionJobs"> | Id<"inboundEvents">) {
-    if (busy) return;
+    if (busy || kind === "event" && workspace.readOnly) return;
     setBusy(id); setFeedback(null);
     try {
       if (kind === "deletion") await retryDeletion({ businessId: workspace.businessId, jobId: id as Id<"deletionJobs"> });
       else await retryEvent({ businessId: workspace.businessId, eventId: id as Id<"inboundEvents"> });
-      setFeedback({ text: kind === "deletion" ? "Deletion retry queued. Check its progress here." : "Processing retry queued. No messages are sent." });
+      setFeedback({ text: kind === "deletion" ? "Deletion retry queued. Check its progress here." : "Processing retry queued. Your current reply permissions still apply." });
     } catch { setFeedback({ text: "We couldn't queue the retry. The record may have expired or changed. Please try again.", error: true }); }
     finally { setBusy(null); }
   }
@@ -55,16 +52,16 @@ export default function WorkspaceHealth({ workspace }: { workspace: Workspace })
       {incidents === undefined ? <LoadingRows label="Loading connection incidents" /> : incidents.length === 0 ? <EmptyState icon={CircleCheck} title="No connection incidents recorded" description="If the provider connection drops or reports an error, the incident appears here." /> : <ul className={styles.auditList}>{incidents.map((incident) => <li key={incident.id}><div className={styles.settingRow}><div><strong>{titleCase(incident.kind)}</strong><p>{incident.code ?? "Connection state changed"} · {formatDate(incident.startedAt, workspace.timezone)}</p></div><Pill tone={incident.status === "active" ? "danger" : "positive"}>{titleCase(incident.status)}</Pill></div></li>)}</ul>}
       <div className={styles.infoBanner}><ShieldCheck size={17} /><p>If sending is uncertain or the connection is unavailable, check the customer chat in WhatsApp before sending manually. Pipelixr never retries an uncertain send automatically.</p></div>
     </Panel>
-    <Panel title="Contact support" description="Create a structured incident report with your workspace already attached.">
-      <form className={styles.form} onSubmit={async (event) => { event.preventDefault(); if (busy) return; setBusy("support"); setFeedback(null); try { await createSupportRequest({ businessId: workspace.businessId, category: workspace.state === "connected" ? "other" : "connection", severity: "normal", summary: supportSummary, details: supportDetails }); setSupportSummary(""); setSupportDetails(""); setFeedback({ text: "Support request recorded. An operator can now review it in the admin console." }); } catch { setFeedback({ text: "We couldn't record that support request. Add a short summary and more detail, then retry.", error: true }); } finally { setBusy(null); } }}><label className={styles.field}>Short summary<input className={styles.input} minLength={5} maxLength={120} required value={supportSummary} onChange={(event) => setSupportSummary(event.target.value)} placeholder="e.g. WhatsApp disconnected twice today" /></label><label className={styles.field}>What happened?<textarea className={`${styles.input} ${styles.textarea}`} minLength={10} maxLength={2000} required value={supportDetails} onChange={(event) => setSupportDetails(event.target.value)} placeholder="Include when it happened and what you saw. Do not paste passwords, tokens, card data, or private customer content." /></label><div className={styles.formFooter}><button className={buttonClass.primary} disabled={busy !== null}><LifeBuoy size={14} />{busy === "support" ? "Sending…" : "Send support request"}</button></div></form>
-      {support && support.length > 0 && <ul className={styles.auditList}>{support.slice(0, 5).map((request) => <li key={request.id}><strong>{request.summary}</strong><p>{titleCase(request.status)} · {formatDate(request.createdAt, workspace.timezone)}</p></li>)}</ul>}
-    </Panel>
     <Notice feedback={feedback} />
     <Panel title="Deletion requests" description="The 20 most recent requests and their actual processing state.">
       {jobs === undefined ? <LoadingRows label="Loading deletion requests" /> : jobs.length === 0 ? <EmptyState icon={ShieldCheck} title="No deletion requests" description="Requests appear here after you delete a contact from your workspace." /> : <ul className={styles.auditList}>{jobs.map((job) => <li key={job.jobId}><div className={styles.settingRow}><div><strong>{job.state === "dead_letter" ? "Deletion needs a retry" : job.state === "done" ? "Deletion complete" : "Deletion in progress"}</strong><p>Requested {formatDate(job.requestedAt, workspace.timezone)}</p></div><Pill tone={job.state === "done" ? "positive" : job.state === "dead_letter" ? "danger" : "neutral"}>{job.state === "dead_letter" ? "Needs attention" : titleCase(job.state)}</Pill></div>{job.state === "dead_letter" && <div className={styles.actions}><button type="button" className={buttonClass.secondary} disabled={busy !== null} onClick={() => void retry("deletion", job.jobId)}><RefreshCw size={13} aria-hidden="true" />{busy === job.jobId ? "Retrying…" : "Retry deletion"}</button></div>}</li>)}</ul>}
     </Panel>
     <Panel title="Processing issues" description="Recent messages that couldn't be processed. Retriable records keep their safeguards.">
-      {failures === undefined ? <LoadingRows label="Loading processing issues" /> : failures.length === 0 ? <EmptyState icon={CircleCheck} title="No processing issues reported" description="Exhausted processing retries appear here if they need your attention." /> : <ul className={styles.auditList}>{failures.map((failure) => <li key={failure.eventId}><strong>Message processing failed</strong><p>{formatDate(failure.receivedAt, workspace.timezone)} · {failure.attempts} attempts</p><div className={styles.actions}><button type="button" className={buttonClass.secondary} disabled={busy !== null || !failure.retryable} onClick={() => void retry("event", failure.eventId)}><RefreshCw size={13} aria-hidden="true" />{busy === failure.eventId ? "Retrying…" : failure.retryable ? "Retry processing" : "Content unavailable"}</button></div><details className={styles.details}><summary>Support reference</summary><p className={styles.helper}>Reference: {failure.correlationId}<br />Code: {failure.code}</p></details></li>)}</ul>}
+      {workspace.readOnly && <p className={styles.helper}>Message processing retries are paused. You can still retry deletion requests.</p>}
+      {failures === undefined ? <LoadingRows label="Loading processing issues" /> : failures.length === 0 ? <EmptyState icon={CircleCheck} title="No processing issues reported" description="Exhausted processing retries appear here if they need your attention." /> : <ul className={styles.auditList}>{failures.map((failure) => <li key={failure.eventId}><strong>Message processing failed</strong><p>{formatDate(failure.receivedAt, workspace.timezone)} · {failure.attempts} attempts</p>{!workspace.readOnly && <div className={styles.actions}><button type="button" className={buttonClass.secondary} disabled={busy !== null || !failure.retryable} onClick={() => void retry("event", failure.eventId)}><RefreshCw size={13} aria-hidden="true" />{busy === failure.eventId ? "Retrying…" : failure.retryable ? "Retry processing" : "Content unavailable"}</button></div>}<details className={styles.details}><summary>Support reference</summary><p className={styles.helper}>Reference: {failure.correlationId}<br />Code: {failure.code}</p></details></li>)}</ul>}
+    </Panel>
+    <Panel title="Need help?" description="Describe the issue and track replies from the support team.">
+      <Link href="/settings?section=support" className={buttonClass.secondary}><LifeBuoy size={15} aria-hidden="true" />Contact support</Link>
     </Panel>
   </div>;
 }

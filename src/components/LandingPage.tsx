@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { amountFor, BILLING_PLANS, PURCHASABLE_PLANS, TRIAL_ASSISTED_CONVERSATIONS, TRIAL_DAYS, type BillingInterval } from "../../convex/lib/billingCatalog";
+import { nairaFromKobo, planDescriptions, planFeatures } from "@/lib/plan-presentation";
 import {
   ArrowRight, Boxes, CakeSlice, Check, ChevronDown, Clock3, House, ListFilter, Menu, MessageCircleMore,
   ShieldCheck, Shirt, Sparkles, Target,
@@ -19,35 +21,6 @@ const navigation = [
   { href: "#questions", label: "FAQ" },
 ];
 
-const pricingPlans = [
-  {
-    name: "Starter",
-    description: "For solo sellers building a calmer, more consistent sales process.",
-    monthly: 9_900,
-    annual: 99_000,
-    conversations: "300 AI-assisted customer chats",
-    features: ["1 connected WhatsApp number", "AI-assisted reply drafts", "Lead capture, pipeline and revenue reporting", "One-to-one conversations"],
-  },
-  {
-    name: "Growth",
-    description: "For busy sellers ready to qualify, reply, and follow up at scale.",
-    monthly: 24_900,
-    annual: 249_000,
-    conversations: "1,500 AI-assisted customer chats",
-    features: ["1 connected WhatsApp number", "Automated replies and qualification", "Follow-ups and payment recovery", "Up to 5 enabled groups"],
-    featured: true,
-  },
-  {
-    name: "Scale",
-    description: "For multi-number businesses that need higher limits and support.",
-    monthly: 59_900,
-    annual: 599_000,
-    conversations: "5,000 AI-assisted customer chats",
-    features: ["Up to 3 WhatsApp numbers", "Advanced attribution", "Up to 25 enabled groups", "Assisted onboarding and priority support"],
-    custom: true,
-  },
-];
-
 const businessTypes = [
   { icon: Shirt, title: "Fashion, beauty & personal care", text: "Handle questions about sizes, shades, stock, prices, and delivery without losing ready buyers." },
   { icon: CakeSlice, title: "Food, cakes & event vendors", text: "Qualify dates, quantities, locations, and custom requests, then keep each quote moving." },
@@ -56,9 +29,9 @@ const businessTypes = [
 ];
 
 const steps = [
-  { number: "01", title: "Teach Pipelixr your business", text: "Add your products, prices, delivery details, policies, and preferred tone so replies start with the right context." },
-  { number: "02", title: "Connect your WhatsApp", text: "Pair an authorized number after reviewing the connection terms. You can explore your workspace before connecting." },
-  { number: "03", title: "Choose how it helps", text: "Start with suggested replies or enable automation for approved chats. Pipelixr surfaces buying signals and keeps the next step visible." },
+  { number: "01", title: "Create your workspace", text: "Name your business and preview the sales workflow. You can explore before connecting WhatsApp." },
+  { number: "02", title: "Connect your WhatsApp", text: "Connect an authorized number after reviewing the available provider and its terms." },
+  { number: "03", title: "Teach Pipelixr and review replies", text: "Add your products, prices, delivery details and policies. Review suggested replies first, then choose whether to authorize automation where supported." },
 ];
 
 const questions = [
@@ -66,7 +39,7 @@ const questions = [
   { question: "Does Pipelixr send messages for me?", answer: "Only when you choose it. Complete Teach Pipelixr, then separately authorize one-to-one replies or enable individual groups. You can use AI-assisted drafts first, and groups stay silent until enabled individually." },
   { question: "Can it understand Pidgin, voice notes, and images?", answer: "Pipelixr can work with English and Pidgin conversations, transcribe supported voice notes, and analyse supported product images and payment receipts. Unclear, unsupported, or sensitive cases can be held for review instead of forcing a confident reply." },
   { question: "How does the WhatsApp connection work?", answer: "Depending on what’s available in your workspace, you can connect an eligible WhatsApp Business app number through the official Meta Cloud API, or pair a number with Evolution Go using a QR or pairing code. Evolution Go is an unofficial provider: WhatsApp may restrict or ban the number, and you must accept that risk before pairing." },
-  { question: "What counts as an AI-assisted customer chat?", answer: "A customer conversation counts when Pipelixr assists it during your billing period. More messages in that same conversation are not counted again during the same period." },
+  { question: "What counts as an AI-assisted customer chat?", answer: "A customer conversation counts once each usage period when Pipelixr assists it. Paid allowances reset monthly, including on annual plans. The free trial has a single allowance." },
   { question: "Can I control replies and customer data?", answer: "Yes. You choose where replies are allowed, can pause automation, and can review connection health. Your workspace shows its retention settings and privacy controls, including requests to delete a contact’s related workspace records." },
 ];
 
@@ -109,20 +82,9 @@ const salesScenarios = [
   },
 ] as const;
 
-type DemoStage = "buyerTyping" | "analyzing" | "signal" | "replyTyping" | "followUp" | "transition";
-
-const demoStageOrder: Record<DemoStage, number> = {
-  buyerTyping: 0,
-  analyzing: 1,
-  signal: 2,
-  replyTyping: 3,
-  followUp: 4,
-  transition: 5,
-};
-
 export default function LandingPage() {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [billingInterval, setBillingInterval] = useState<"monthly" | "annual">("monthly");
+  const [billingInterval, setBillingInterval] = useState<BillingInterval>("monthly");
   const menuButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -166,13 +128,13 @@ export default function LandingPage() {
           <div className={styles.heroCopy}>
             <span className={styles.kicker}><span className={styles.kickerIcon}><WhatsAppIcon /></span>Your WhatsApp sales AI agent</span>
             <h1 id="hero-title">Turn busy WhatsApp chats <span>into sales.</span></h1>
-            <p className={styles.heroLead}>Pipelixr finds serious buyers in your WhatsApp conversations, qualifies leads, replies using your business details, follows up on opportunities, and tracks which conversations turn into sales.</p>
+            <p className={styles.heroLead}>Spot buying signals in WhatsApp, draft replies using your business details, and keep track of follow-ups and seller-recorded orders.</p>
             <div className={styles.heroActions}>
               <Link href="/signup" className={`${styles.primaryButton} ${styles.heroPrimary}`}>Start my free trial<ArrowRight size={17} aria-hidden="true" /></Link>
               <a href="#product" className={styles.secondaryButton}>See Pipelixr in action</a>
             </div>
             <ul className={styles.heroTrust} aria-label="Pipelixr product assurances">
-              <li><Check size={14} aria-hidden="true" /> 14-day Growth trial</li>
+              <li><Check size={14} aria-hidden="true" /> {TRIAL_DAYS}-day Growth trial</li>
               <li><Check size={14} aria-hidden="true" /> No card required</li>
               <li><ShieldCheck size={14} aria-hidden="true" /> You control automation</li>
             </ul>
@@ -237,7 +199,7 @@ export default function LandingPage() {
               </div>
               <div className={styles.salesNextMove}>
                 <span><Clock3 size={16} aria-hidden="true" /></span>
-                <div><small>Next move protected</small><strong>Follow up tomorrow if there is no reply</strong></div>
+                <div><small>Suggested next step</small><strong>Follow up tomorrow if there is no reply</strong></div>
                 <Check size={15} aria-hidden="true" />
               </div>
             </div>
@@ -304,7 +266,7 @@ export default function LandingPage() {
             <div>
               <span className={styles.overline}>Simple, naira-first pricing</span>
               <h2 id="pricing-title">Start with the inbox you have. Scale when the conversations grow.</h2>
-              <p>Every new workspace starts with a free 14-day Growth trial, including up to 100 AI-assisted customer conversations. No card is required.</p>
+              <p>Every new workspace starts with a free {TRIAL_DAYS}-day Growth trial, including up to {TRIAL_ASSISTED_CONVERSATIONS} AI-assisted customer conversations. No card is required and the trial does not automatically renew.</p>
             </div>
             <div className={styles.billingToggle} role="group" aria-label="Billing interval">
               <button type="button" aria-pressed={billingInterval === "monthly"} onClick={() => setBillingInterval("monthly")}>Monthly</button>
@@ -312,34 +274,31 @@ export default function LandingPage() {
             </div>
           </div>
           <div className={styles.pricingGrid}>
-            {pricingPlans.map((plan) => {
-              const amount = billingInterval === "monthly" ? plan.monthly : plan.annual;
+            {PURCHASABLE_PLANS.map((planKey) => {
+              const plan = BILLING_PLANS[planKey];
+              const featured = planKey === "growth";
+              const amount = amountFor(planKey, billingInterval);
               return (
-                <article className={`${styles.pricingCard} ${plan.featured ? styles.featuredPlan : ""}`} key={plan.name}>
-                  {plan.featured && <span className={styles.popularLabel}>Most popular</span>}
-                  <div className={styles.planTop}><h3>{plan.name}</h3>{plan.custom && <span className={styles.customLabel}>For teams</span>}</div>
-                  <p className={styles.planDescription}>{plan.description}</p>
+                <article className={`${styles.pricingCard} ${featured ? styles.featuredPlan : ""}`} key={plan.name}>
+                  {featured && <span className={styles.popularLabel}>Included in your trial</span>}
+                  <div className={styles.planTop}><h3>{plan.name}</h3></div>
+                  <p className={styles.planDescription}>{planDescriptions[planKey]}</p>
                   <div className={styles.price}>
-                    {plan.custom && <small>From</small>}
-                    <strong>{formatNaira(amount)}</strong>
+                    <strong>{nairaFromKobo(amount)}</strong>
                     <span>/{billingInterval === "monthly" ? "month" : "year"}</span>
                   </div>
-                  {billingInterval === "annual" && <p className={styles.annualNote}>{formatNaira(Math.round(plan.annual / 12))} effective monthly · billed yearly</p>}
+                  {billingInterval === "annual" && <p className={styles.annualNote}>About {nairaFromKobo(amount / 12)} per month · billed yearly</p>}
                   <div className={styles.planDivider} />
-                  <strong className={styles.planAllowance}>{plan.conversations}</strong>
+                  <strong className={styles.planAllowance}>{plan.assistedConversationLimit.toLocaleString("en-NG")} AI-assisted customer chats per month</strong>
                   <ul className={styles.planFeatures}>
-                    {plan.features.map((feature) => <li key={feature}><Check size={15} aria-hidden="true" />{feature}</li>)}
+                    {planFeatures(planKey).map((feature) => <li key={feature}><Check size={15} aria-hidden="true" />{feature}</li>)}
                   </ul>
-                  {plan.custom ? (
-                    <a className={styles.planButton} href="mailto:sales@pipelixr.com?subject=Pipelixr%20Scale">Contact sales <ArrowRight size={15} aria-hidden="true" /></a>
-                  ) : (
-                    <Link className={`${styles.planButton} ${plan.featured ? styles.planButtonFeatured : ""}`} href="/signup">Start 14-day free trial <ArrowRight size={15} aria-hidden="true" /></Link>
-                  )}
+                  <Link className={`${styles.planButton} ${featured ? styles.planButtonFeatured : ""}`} href="/signup">Start {TRIAL_DAYS}-day free trial <ArrowRight size={15} aria-hidden="true" /></Link>
                 </article>
               );
             })}
           </div>
-          <p className={styles.pricingFootnote}>Allowances reset monthly, including on annual plans. Each customer conversation counts once per billing month when Pipelixr assists it. Prices are in Nigerian naira and payments are processed by Paystack. Paid plans renew until cancelled; see the Billing Terms. Results are not guaranteed.</p>
+          <p className={styles.pricingFootnote}>Paid plans renew until cancelled. Group and reply features depend on your WhatsApp provider and permissions. Paystack processes payments in Nigerian naira. <Link href="/legal/billing">Read the Billing and Refund Terms</Link>.</p>
         </section>
 
         <section id="safety" className={styles.controlSection} aria-labelledby="control-title">
@@ -372,7 +331,7 @@ export default function LandingPage() {
 
         <section className={styles.finalCta} aria-labelledby="start-title">
           <div className={styles.finalCtaGlow} aria-hidden="true" />
-          <div><span className={styles.finalEyebrow}>Your buyers are already chatting</span><h2 id="start-title">Give every serious buyer a clear next step.</h2><p>Start free for 14 days. Teach Pipelixr your business, explore the workspace, and connect WhatsApp when you are ready.</p></div>
+          <div><span className={styles.finalEyebrow}>Your buyers are already chatting</span><h2 id="start-title">Give every serious buyer a clear next step.</h2><p>Start free for {TRIAL_DAYS} days. Explore the workspace, connect WhatsApp when you are ready, and teach Pipelixr about your business.</p></div>
           <Link href="/signup" className={styles.finalButton}>Start my free trial <ArrowRight size={17} aria-hidden="true" /></Link>
         </section>
       </main>
@@ -386,143 +345,30 @@ export default function LandingPage() {
   );
 }
 
-function formatNaira(amount: number) {
-  return new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", maximumFractionDigits: 0 }).format(amount);
-}
-
 function ControlRow({ icon: Icon, title, note, enabled = false }: { icon: typeof UsersRound; title: string; note: string; enabled?: boolean }) {
-  return <div className={styles.controlRow}><span><Icon size={18} aria-hidden="true" /></span><div><strong>{title}</strong><small>{note}</small></div><span className={`${styles.toggle} ${enabled ? "" : styles.toggleOff}`} aria-label={enabled ? "Enabled" : "Disabled"}><i /></span></div>;
+  return <div className={styles.controlRow}><span><Icon size={18} aria-hidden="true" /></span><div><strong>{title}</strong><small>{note}</small><span className="sr-only">{enabled ? "Enabled in this example" : "Disabled in this example"}</span></div><span className={`${styles.toggle} ${enabled ? "" : styles.toggleOff}`} aria-hidden="true"><i /></span></div>;
 }
 
 function LiveAgentDemo() {
   const [scenarioIndex, setScenarioIndex] = useState(0);
-  const [stage, setStage] = useState<DemoStage>("buyerTyping");
-  const [buyerLength, setBuyerLength] = useState(0);
-  const [replyLength, setReplyLength] = useState(0);
-  const [started, setStarted] = useState(false);
-  const [reducedMotion, setReducedMotion] = useState(false);
   const scenario = salesScenarios[scenarioIndex];
 
-  useEffect(() => {
-    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const updateMotionPreference = () => setReducedMotion(media.matches);
-    updateMotionPreference();
-    media.addEventListener?.("change", updateMotionPreference);
-    const startTimer = window.setTimeout(() => setStarted(true), 900);
-    return () => {
-      window.clearTimeout(startTimer);
-      media.removeEventListener?.("change", updateMotionPreference);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!started || reducedMotion) return;
-    let timer: number;
-
-    if (stage === "buyerTyping") {
-      if (buyerLength < scenario.buyer.length) {
-        timer = window.setTimeout(() => setBuyerLength((length) => length + 1), typingDelay(scenario.buyer, buyerLength));
-      } else {
-        timer = window.setTimeout(() => setStage("analyzing"), 650);
-      }
-    } else if (stage === "analyzing") {
-      timer = window.setTimeout(() => setStage("signal"), 1350);
-    } else if (stage === "signal") {
-      timer = window.setTimeout(() => setStage("replyTyping"), 950);
-    } else if (stage === "replyTyping") {
-      if (replyLength < scenario.reply.length) {
-        timer = window.setTimeout(() => setReplyLength((length) => length + 1), typingDelay(scenario.reply, replyLength));
-      } else {
-        timer = window.setTimeout(() => setStage("followUp"), 700);
-      }
-    } else if (stage === "followUp") {
-      timer = window.setTimeout(() => setStage("transition"), 2600);
-    } else {
-      timer = window.setTimeout(() => {
-        setScenarioIndex((index) => (index + 1) % salesScenarios.length);
-        setBuyerLength(0);
-        setReplyLength(0);
-        setStage("buyerTyping");
-      }, 650);
-    }
-
-    return () => window.clearTimeout(timer);
-  }, [buyerLength, reducedMotion, replyLength, scenario, stage, started]);
-
-  const complete = !started || reducedMotion;
-  const currentStage = complete ? demoStageOrder.followUp : demoStageOrder[stage];
-  const buyerText = complete ? scenario.buyer : scenario.buyer.slice(0, buyerLength);
-  const replyText = complete ? scenario.reply : scenario.reply.slice(0, replyLength);
-  const isLeaving = !complete && stage === "transition";
-  const announcement = complete
-    ? `${scenario.signal}. Reply ready. Follow-up scheduled.`
-    : stage === "analyzing"
-      ? "Pipelixr is analysing the conversation."
-      : stage === "signal"
-        ? `${scenario.signal}. ${scenario.insight}`
-        : stage === "replyTyping"
-          ? "Pipelixr is preparing a reply using the business details."
-          : stage === "followUp"
-            ? `Reply ready. Follow-up scheduled for ${scenario.followUp}.`
-            : `${scenario.name} is typing a WhatsApp message.`;
-
   return (
-    <div className={`${styles.agentDemo} ${isLeaving ? styles.agentDemoLeaving : ""}`} data-live-agent-demo="true" role="img" aria-label="Pipelixr handling changing WhatsApp sales conversations in real time">
+    <div className={styles.agentDemo} data-live-agent-demo="true" role="group" aria-label="Sample WhatsApp conversations">
       <div className={styles.agentDemoBackdrop} aria-hidden="true" />
-      <picture className={styles.agentArtwork}>
-        {started && (
-          <source srcSet="/pipelixr-agent-typing.webp" media="(prefers-reduced-motion: no-preference)" />
-        )}
-        <Image
-          src="/pipelixr-agent-typing-still.webp"
-          width={1280}
-          height={720}
-          unoptimized
-          alt=""
-        />
-      </picture>
-
-      <div className={styles.liveConversation} aria-hidden="true">
+      <Image className={styles.agentArtwork} src="/pipelixr-agent-typing-still.webp" width={1280} height={720} unoptimized alt="" />
+      <div className={styles.liveConversation} aria-live="polite" aria-atomic="true">
         <div className={`${styles.liveBubble} ${styles.buyerBubble}`}>
-          <div className={styles.liveBubbleHeader}><span>{scenario.initials}</span><div><strong>{scenario.name}</strong><small>WhatsApp · now</small></div></div>
-          <p>{buyerText}{!complete && stage === "buyerTyping" && <TypingCursor />}</p>
+          <div className={styles.liveBubbleHeader}><span aria-hidden="true">{scenario.initials}</span><div><strong>{scenario.name}</strong><small>Example WhatsApp message</small></div></div>
+          <p>{scenario.buyer}</p>
         </div>
-
-        {currentStage >= demoStageOrder.analyzing && (
-          <div className={`${styles.liveBubble} ${styles.signalBubble} ${stage === "analyzing" && !complete ? styles.isAnalyzing : ""}`}>
-            <span className={styles.signalIcon}><Sparkles size={14} aria-hidden="true" /></span>
-            <div>
-              <strong>{stage === "analyzing" && !complete ? "Understanding buying intent" : scenario.signal}</strong>
-              <small>{stage === "analyzing" && !complete ? <TypingDots /> : scenario.insight}</small>
-            </div>
-          </div>
-        )}
-
-        {currentStage >= demoStageOrder.replyTyping && (
-          <div className={`${styles.liveBubble} ${styles.replyBubble}`}>
-            <div className={styles.replyLabel}><span><Brand compact /></span><strong>Pipelixr</strong><small>{stage === "replyTyping" && replyLength < scenario.reply.length && !complete ? "typing" : "reply ready"}</small></div>
-            <p>{replyText}{!complete && stage === "replyTyping" && replyLength < scenario.reply.length && <TypingCursor />}</p>
-            <span className={styles.replyContext}><Check size={11} aria-hidden="true" /> Uses your business details</span>
-          </div>
-        )}
-
-        {currentStage >= demoStageOrder.followUp && (
-          <div className={`${styles.liveBubble} ${styles.followUpBubble}`}>
-            <span><Clock3 size={16} aria-hidden="true" /></span><div><strong>Follow-up scheduled</strong><small>{scenario.followUp}</small></div><Check size={14} aria-hidden="true" />
-          </div>
-        )}
+        <div className={`${styles.liveBubble} ${styles.signalBubble}`}><span className={styles.signalIcon}><Sparkles size={14} aria-hidden="true" /></span><div><strong>{scenario.signal}</strong><small>{scenario.insight}</small></div></div>
+        <div className={`${styles.liveBubble} ${styles.replyBubble}`}><div className={styles.replyLabel}><span><Brand compact /></span><strong>Pipelixr</strong><small>Draft ready</small></div><p>{scenario.reply}</p><span className={styles.replyContext}><Check size={11} aria-hidden="true" /> Uses your business details</span></div>
+        <div className={`${styles.liveBubble} ${styles.followUpBubble}`}><span><Clock3 size={16} aria-hidden="true" /></span><div><strong>Follow-up to review</strong><small>{scenario.followUp}</small></div></div>
       </div>
-      <p className="sr-only" aria-live="polite">{announcement}</p>
+      <button type="button" className={styles.demoNext} onClick={() => setScenarioIndex((index) => (index + 1) % salesScenarios.length)}>Next example <span>{scenarioIndex + 1}/{salesScenarios.length}</span></button>
     </div>
   );
-}
-
-function TypingCursor() {
-  return <span className={styles.typingCursor} aria-hidden="true" />;
-}
-
-function TypingDots() {
-  return <span className={styles.typingDots} aria-label="Typing"><i /><i /><i /></span>;
 }
 
 function WhatsAppIcon() {
@@ -531,14 +377,6 @@ function WhatsAppIcon() {
       <path fill="currentColor" d="M12 2a9.6 9.6 0 0 0-8.3 14.4L2.4 21.6l5.3-1.3A9.6 9.6 0 1 0 12 2Zm0 2a7.6 7.6 0 1 1-3.9 14.1l-.4-.2-2.4.6.6-2.3-.3-.4A7.6 7.6 0 0 1 12 4Zm-3.1 3.7c-.2 0-.5.1-.7.3-.2.2-.8.8-.8 2s.8 2.3.9 2.5c.1.2 1.6 2.5 4 3.4 2 .8 2.4.6 2.8.6.5 0 1.4-.6 1.6-1.1.2-.5.2-1 .1-1.1-.1-.1-.3-.2-.6-.4l-1.7-.8c-.2-.1-.4-.1-.6.2l-.8 1c-.1.2-.3.2-.5.1a6.2 6.2 0 0 1-1.9-1.2 7 7 0 0 1-1.3-1.7c-.1-.2 0-.4.1-.5l.4-.5.2-.4c.1-.2 0-.4 0-.5l-.8-1.8c-.2-.4-.4-.4-.6-.4h-.4Z" />
     </svg>
   );
-}
-
-function typingDelay(text: string, index: number) {
-  const character = text[index] ?? "";
-  if (/[.!?]/.test(character)) return 130;
-  if (character === ",") return 85;
-  if (character === " ") return 22;
-  return 28 + (index % 4) * 7;
 }
 
 function ConversationCard() {

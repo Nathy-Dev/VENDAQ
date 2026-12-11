@@ -1,6 +1,38 @@
+import { sha256 } from "./crypto";
+
 const PAYSTACK_BASE_URL = "https://api.paystack.co";
+export const paystackRequestTimeoutMs = 15_000;
 
 export type ProviderObject = Record<string, unknown>;
+
+export function providerObject(value: unknown): ProviderObject {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as ProviderObject : {};
+}
+
+export async function paystackFacts(data: ProviderObject) {
+  const customer = providerObject(data.customer);
+  const subscription = providerObject(data.subscription);
+  const authorization = providerObject(data.authorization);
+  const authorizationCode = safeProviderString(authorization.authorization_code, 120);
+  return {
+    reference: safeProviderString(data.reference, 120),
+    status: safeProviderString(data.status, 40),
+    amountKobo: typeof data.amount === "number" ? data.amount : undefined,
+    currency: safeProviderString(data.currency, 8),
+    transactionId: typeof data.id === "number" || typeof data.id === "string" ? String(data.id).slice(0, 120) : undefined,
+    channel: safeProviderString(data.channel, 40),
+    paidAt: paystackTimestamp(data.paid_at ?? data.paidAt),
+    providerPlanCode: safeProviderString(providerObject(data.plan_object).plan_code ?? providerObject(data.plan).plan_code ?? providerObject(subscription.plan).plan_code ?? data.plan, 120),
+    providerCustomerCode: safeProviderString(customer.customer_code ?? customer.code ?? providerObject(subscription.customer).customer_code, 120),
+    providerSubscriptionCode: safeProviderString(subscription.subscription_code ?? data.subscription_code, 120),
+    providerEmailToken: safeProviderString(subscription.email_token ?? data.email_token, 500),
+    providerAuthorizationHash: authorizationCode ? await sha256(authorizationCode) : undefined,
+  };
+}
+
+export function paystackConfigured(): boolean {
+  return /^sk_(test|live)_[A-Za-z0-9]+$/.test(process.env.PAYSTACK_SECRET_KEY ?? "");
+}
 
 function secretKey(): string {
   const value = process.env.PAYSTACK_SECRET_KEY;
@@ -8,10 +40,19 @@ function secretKey(): string {
   return value;
 }
 
+export function paystackCheckoutUrl(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 2_000) return null;
+  try {
+    const target = new URL(value);
+    if (target.origin === "https://checkout.paystack.com" && !target.username && !target.password && target.pathname.length > 1) return target.href;
+  } catch { return null; }
+  return null;
+}
+
 export async function paystackRequest(path: string, init?: { method?: "GET" | "POST"; body?: Record<string, unknown> }): Promise<ProviderObject> {
   const response = await fetch(`${PAYSTACK_BASE_URL}${path}`, {
     method: init?.method ?? "GET",
-    redirect: "error", signal: AbortSignal.timeout(15_000),
+    redirect: "error", signal: AbortSignal.timeout(paystackRequestTimeoutMs),
     headers: {
       Authorization: `Bearer ${secretKey()}`,
       "Content-Type": "application/json",
@@ -20,7 +61,7 @@ export async function paystackRequest(path: string, init?: { method?: "GET" | "P
     ...(init?.body ? { body: JSON.stringify(init.body) } : {}),
   });
   const payload = await response.json().catch(() => null) as ProviderObject | null;
-  if (!response.ok || !payload?.status) throw new Error(`PAYSTACK_REQUEST_FAILED:${response.status}`);
+  if (!response.ok || payload?.status !== true) throw new Error(`PAYSTACK_REQUEST_FAILED:${response.status}`);
   return payload;
 }
 

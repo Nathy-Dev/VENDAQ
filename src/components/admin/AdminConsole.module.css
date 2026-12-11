@@ -38,3 +38,20 @@
 @media(max-width:520px){.metricsGrid,.metricsGridThree,.listStats,.evidenceGrid,.verticalList{grid-template-columns:1fr}.metricCard{padding:16px}.topbar .eyebrow{display:none}.pageHeading h1{font-size:23px}.chartCard{padding-bottom:28px}.legend{grid-template-columns:1fr}.details,.drawerMetrics{grid-template-columns:1fr}.planBars>div{grid-template-columns:85px 1fr}.planBars b{display:none}.headingControls{width:100%}.rangeControl{width:100%}.rangeControl button{flex:1}.secondaryButton{width:100%}.accessState>div:last-child{width:100%;flex-direction:column}.incident{grid-template-columns:auto 1fr}.incident>span:last-child{grid-column:2;text-align:left}.operator{padding-bottom:env(safe-area-inset-bottom)}}
 @media(prefers-reduced-motion:reduce){.loading span{animation:none}}
 .adminCode{display:grid;gap:8px;margin-top:14px;width:min(100%,280px);text-align:left}.adminCode label{display:grid;gap:5px;font-size:12px;font-weight:650}.adminCode input{margin:0;padding:8px 10px;border:1px solid #aab5c5;border-radius:8px;background:#fff;color:#222;letter-spacing:.18em}.adminCode p{color:#9f2338;font-size:12px}
+
+.supportQueue { display: grid; gap: 8px; margin: 14px 0; padding: 0; list-style: none; }
+.supportRequest { border: 1px solid var(--dash-border); border-radius: 8px; overflow-wrap: anywhere; font-size: 13px; }
+.supportRequest summary { padding: 12px; cursor: pointer; }
+.supportRequest summary small { display: block; color: var(--dash-text-muted); margin-top: 4px; }
+.supportBadges, .supportActions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.supportBody, .supportForm { display: grid; gap: 12px; }
+.supportBody { border-top: 1px solid var(--dash-border); padding: 12px; justify-items: start; }
+.supportBody > div > p { margin-top: 4px; white-space: pre-wrap; }
+.supportForm { width: min(100%, 36rem); }
+.supportForm label { display: grid; gap: 5px; font-weight: 600; }
+.supportForm select, .supportForm textarea { width: 100%; padding: 9px; border: 1px solid var(--dash-border-strong); border-radius: 7px; background: #fff; font-size: 16px; }
+.supportForm textarea { min-height: 90px; resize: vertical; }
+.supportForm > p { color: var(--dash-text-muted); }
+.supportStatus { margin-top: 10px; }
+.chartTable { margin-top: 12px; font-size: 12px; }
+.chartTable summary { padding: 8px 0; cursor: pointer; }

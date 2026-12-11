@@ -1,4 +1,3 @@
-import HomeSessionGate from "@/components/HomeSessionGate";
 import { headers } from "next/headers";
 import LandingPage from "@/components/LandingPage";
 import { publicPageMetadata, publicPages, siteName, siteOrigin } from "@/lib/seo";
@@ -29,7 +28,7 @@ export default async function Home() {
   return (
     <>
       <script nonce={nonce} type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData).replace(/</g, "\\u003c") }} />
-      <HomeSessionGate><LandingPage /></HomeSessionGate>
+      <LandingPage />
     </>
   );
 }

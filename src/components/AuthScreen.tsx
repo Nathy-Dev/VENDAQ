@@ -1,29 +1,25 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { signIn, useSession } from "next-auth/react";
+import { signIn } from "next-auth/react";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Eye, EyeOff, MessageCircle, Check, CircleAlert } from "lucide-react";
 import { accountEmail } from "@/lib/account-email-client";
 import Brand from "./Brand";
 import styles from "../app/Auth.module.css";
 
-export default function AuthScreen({ mode }: { mode: "login" | "signup" }) {
+export default function AuthScreen({ mode, destination = "/dashboard", googleEnabled = false, signInFailed = false }: { mode: "login" | "signup"; destination?: string; googleEnabled?: boolean; signInFailed?: boolean }) {
   const signup = mode === "signup";
-  const { status } = useSession();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState<"credentials" | "google" | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(signInFailed ? "We couldn’t finish signing you in. Try again or use your email." : "");
   const [emailRequested, setEmailRequested] = useState(false);
   const errorRef = useRef<HTMLDivElement>(null);
   const id = useId();
   const errorId = `${id}-error`;
 
-  useEffect(() => {
-    if (status === "authenticated") window.location.replace("/dashboard");
-  }, [status]);
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -39,9 +35,9 @@ export default function AuthScreen({ mode }: { mode: "login" | "signup" }) {
         setEmailRequested(true);
         return;
       }
-      const result = await signIn("credentials", { email: address, password, redirect: false });
-      if (!result || result.error) setError("We couldn't sign you in. Check your details, reset your password, or try again shortly.");
-      else window.location.replace("/dashboard");
+      const result = await signIn("credentials", { email: address, password, redirect: false, redirectTo: destination });
+      if (!result?.ok || result.error) setError("We couldn't sign you in. Check your details, reset your password, or try again shortly.");
+      else window.location.replace(destination);
     } catch { setError(signup ? "We couldn't process the request. Please try again shortly." : "Sign-in is temporarily unavailable. Please try again shortly."); }
     finally { setBusy(null); }
   }
@@ -49,13 +45,13 @@ export default function AuthScreen({ mode }: { mode: "login" | "signup" }) {
   async function google() {
     if (busy) return;
     setBusy("google"); setError("");
-    try { await signIn("google", { callbackUrl: "/dashboard" }); }
+    try { await signIn("google", { redirectTo: destination }); }
     catch { setError("Google sign-in is unavailable. Please use your email instead."); setBusy(null); }
   }
 
   return (
     <div className={styles.authPage}>
-      <a href="#auth-form" className="skip-link">Skip to sign-in form</a>
+      <a href="#auth-form" className="skip-link">{signup ? "Skip to signup form" : "Skip to sign-in form"}</a>
       <header className={styles.topbar}><Link href="/" aria-label="Pipelixr home"><Brand /></Link><Link href="/" className={styles.backLink}><ArrowLeft size={14} aria-hidden="true" />Back to home</Link></header>
       <main className={styles.authLayout}>
         <aside className={styles.story} aria-label="About your workspace">
@@ -66,10 +62,10 @@ export default function AuthScreen({ mode }: { mode: "login" | "signup" }) {
           <p className={styles.storyNote}>Built for the way you already sell. Not another noisy dashboard.</p>
         </aside>
         <div className={styles.formColumn}>
-          <section id="auth-form" className={styles.card} aria-labelledby={`${id}-title`}>
+          <section id="auth-form" tabIndex={-1} className={styles.card} aria-labelledby={`${id}-title`}>
             <div className={styles.header}><span className={styles.eyebrow}>{signup ? "Your next chapter" : "Right where you left off"}</span><h1 id={`${id}-title`}>{signup ? "Make room for better work." : "Welcome back."}</h1><p>{signup ? "Create an account to organize your WhatsApp business." : "Sign in to your Pipelixr workspace."}</p></div>
-            <button type="button" disabled={busy !== null} onClick={() => void google()} className={styles.googleBtn}><span className={styles.googleMark} aria-hidden="true">G</span>{busy === "google" ? "Opening Google…" : "Continue with Google"}</button>
-            <div className={styles.divider}><span>or use your email</span></div>
+            {googleEnabled && <><button type="button" disabled={busy !== null} onClick={() => void google()} className={styles.googleBtn}><span className={styles.googleMark} aria-hidden="true">G</span>{busy === "google" ? "Opening Google…" : "Continue with Google"}</button>
+            <div className={styles.divider}><span>or use your email</span></div></>}
             <form onSubmit={(event) => void submit(event)} className={styles.form} aria-busy={busy === "credentials"}>
               <div className={styles.inputGroup}><label htmlFor={`${id}-email`}>Email</label><input id={`${id}-email`} name="email" type="email" inputMode="email" autoComplete="email" autoCapitalize="none" spellCheck={false} placeholder="you@example.com" required maxLength={254} disabled={busy !== null} value={email} onChange={(event) => setEmail(event.target.value)} className={styles.input} /></div>
               {!signup && <div className={styles.inputGroup}><label htmlFor={`${id}-password`}>Password</label><div className={styles.passwordWrapper}><input id={`${id}-password`} name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" placeholder="Your password" required disabled={busy !== null} value={password} onChange={(event) => setPassword(event.target.value)} className={styles.input} /><button type="button" className={styles.passwordToggle} disabled={busy !== null} onClick={() => setShowPassword((current) => !current)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword}>{showPassword ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}</button></div><Link href="/reset-password">Forgot your password or need to verify your email?</Link></div>}

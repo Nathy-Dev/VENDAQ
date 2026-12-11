@@ -16,13 +16,15 @@ declare module "next-auth" {
   }
 }
 
+export const googleSignInEnabled = Boolean(process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET);
+
 export const { handlers, auth, signIn, signOut } = NextAuth({
   session: { strategy: "jwt", maxAge: 7 * 24 * 60 * 60 },
   providers: [
-    Google({
+    ...(googleSignInEnabled ? [Google({
       clientId: process.env.AUTH_GOOGLE_ID,
       clientSecret: process.env.AUTH_GOOGLE_SECRET,
-    }),
+    })] : []),
     Credentials({
       name: "Credentials",
       credentials: {

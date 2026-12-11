@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { components, internal } from "./_generated/api";
 import { adminFactorFingerprint, canDeleteAsAdmin, requireAdmin } from "./lib/adminAuthorization";
+import { openCheckout, subscriptionMayRenew } from "./lib/billingAccess";
 
 export const claimApproval = internalMutation({
   args: { businessId: v.id("businesses"), confirmation: v.string() },
@@ -30,20 +31,24 @@ export const releaseApproval = internalMutation({
 });
 
 export const accountDeletionPreparation = internalQuery({
-  args: { businessId: v.id("businesses") },
+  args: { businessId: v.id("businesses"), ownerId: v.optional(v.string()) },
   returns: v.union(v.null(), v.object({
     businessId: v.id("businesses"), businessName: v.string(), ownerId: v.string(),
-    subscriptionStatus: v.union(v.string(), v.null()), subscriptionCode: v.union(v.string(), v.null()),
-    emailTokenCiphertext: v.union(v.string(), v.null()),
+    openCheckout: v.boolean(), renewalPending: v.boolean(),
+    cancellation: v.union(v.null(), v.object({ businessId: v.id("businesses"), subscriptionId: v.id("businessSubscriptions"), subscriptionCode: v.string(), emailTokenCiphertext: v.string() })),
   })),
   handler: async (ctx, args) => {
     const business = await ctx.db.get(args.businessId);
-    if (!business) return null;
-    const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (builder) => builder.eq("businessId", business._id)).unique();
+    if (!business || args.ownerId !== undefined && business.ownerId !== args.ownerId) return null;
+    const [subscription, checkout] = await Promise.all([
+      ctx.db.query("businessSubscriptions").withIndex("by_business", (builder) => builder.eq("businessId", business._id)).unique(),
+      openCheckout(ctx, business._id, Date.now()),
+    ]);
+    const renewalPending = subscriptionMayRenew(subscription);
     return {
       businessId: business._id, businessName: business.name, ownerId: business.ownerId,
-      subscriptionStatus: subscription?.status ?? null, subscriptionCode: subscription?.providerSubscriptionCode ?? null,
-      emailTokenCiphertext: subscription?.providerEmailTokenCiphertext ?? null,
+      openCheckout: Boolean(checkout), renewalPending,
+      cancellation: renewalPending && subscription?.providerSubscriptionCode && subscription.providerEmailTokenCiphertext ? { businessId: business._id, subscriptionId: subscription._id, subscriptionCode: subscription.providerSubscriptionCode, emailTokenCiphertext: subscription.providerEmailTokenCiphertext } : null,
     };
   },
 });
@@ -63,6 +68,9 @@ export const beginAccountDeletion = internalMutation({
     const existing = await ctx.db.query("adminAccountDeletionJobs").withIndex("by_business", (builder) => builder.eq("businessId", business._id)).unique();
     if (existing && existing.state !== "dead_letter") return existing._id;
     const now = Date.now();
+    const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (builder) => builder.eq("businessId", business._id)).unique();
+    if (await openCheckout(ctx, business._id, now)) throw new ConvexError({ code: "BILLING_CHECKOUT_REVIEW_REQUIRED" });
+    if (subscriptionMayRenew(subscription)) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
     await ctx.db.patch(business._id, { foundationVersion: 0, killSwitch: true, aiEnabled: false, customerAutoReplyEnabled: false, groupAutoReplyEnabled: false, whatsappStatus: "disconnected" });
     const session = await ctx.db.query("whatsappSessions").withIndex("by_business", (builder) => builder.eq("businessId", business._id)).unique();
     if (session?.provider === "meta") {
@@ -78,7 +86,6 @@ export const beginAccountDeletion = internalMutation({
       requestedAt: now, state: "pending", phase: 0, deletedRecords: 0, updatedAt: now,
     });
     if (existing) await ctx.db.patch(existing._id, { state: "pending", phase: 0, deletedRecords: 0, updatedAt: now, completedAt: undefined, errorCode: undefined, requestedBy: args.requestedBy, approvedBy: approval?.approvedBy, requestedAt: now });
-    const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (builder) => builder.eq("businessId", business._id)).unique();
     if (subscription) await ctx.db.patch(subscription._id, { status: "cancelled", cancelAtPeriodEnd: true, cancelledAt: now, updatedAt: now });
     const scheduledId = await ctx.scheduler.runAfter(1_500, internal.adminDeletion.deleteAccountBatch, { jobId });
     await ctx.db.patch(jobId, { scheduledId });

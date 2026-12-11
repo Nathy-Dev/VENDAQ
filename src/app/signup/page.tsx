@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import AuthScreen from "@/components/AuthScreen";
+import { googleSignInEnabled } from "../../../auth";
 
 export const metadata: Metadata = {
   title: "Create an Account",
@@ -7,5 +8,5 @@ export const metadata: Metadata = {
 };
 
 export default function SignupPage() {
-  return <AuthScreen mode="signup" />;
+  return <AuthScreen mode="signup" googleEnabled={googleSignInEnabled} />;
 }

@@ -2,23 +2,24 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ pathname: "/dashboard", authenticated: false }));
-vi.mock("next/navigation", () => ({ usePathname: () => state.pathname }));
+const state = vi.hoisted(() => ({ pathname: "/dashboard", query: "", authenticated: false }));
+vi.mock("next/navigation", () => ({ usePathname: () => state.pathname, useSearchParams: () => new URLSearchParams(state.query) }));
 vi.mock("next-auth/react", () => ({ useSession: () => ({ status: "unauthenticated" }), signOut: vi.fn() }));
 vi.mock("convex/react", () => ({ useConvexAuth: () => ({ isAuthenticated: state.authenticated }) }));
-vi.mock("../src/components/FoundationWorkspace", () => ({ default: () => <div>Foundation workspace</div> }));
-import FoundationGate, { isFoundationRoute } from "../src/components/FoundationGate";
+import FoundationGate from "../src/components/FoundationGate";
 
-describe("preserved legacy UI gate", () => {
-  it.each(["/dashboard", "/onboarding/connect", "/pipeline", "/status", "/revenue", "/settings", "/profile"])("does not mount legacy children at %s", (pathname) => {
+describe("workspace access gate", () => {
+  it.each(["/dashboard", "/onboarding/connect", "/pipeline", "/status", "/revenue", "/settings", "/profile", "/billing", "/admin"])("does not mount private children at %s while signed out", (pathname) => {
     state.pathname = pathname;
-    function DangerousLegacyChild(): React.ReactNode { throw new Error("Legacy feature must not mount"); }
-    const html = renderToStaticMarkup(<FoundationGate><DangerousLegacyChild /></FoundationGate>);
+    function PrivateChild(): React.ReactNode { throw new Error("Private content must not mount"); }
+    const html = renderToStaticMarkup(<FoundationGate><PrivateChild /></FoundationGate>);
     expect(html).toContain("Sign in to your workspace");
   });
-  it("preserves public pages without overmatching route prefixes", () => {
-    state.pathname = "/login";
-    expect(renderToStaticMarkup(<FoundationGate><div>Original login</div></FoundationGate>)).toContain("Original login");
-    expect(isFoundationRoute("/status-public")).toBe(false);
+  it("preserves a pending billing return path through sign-in", () => {
+    state.pathname = "/billing";
+    state.query = "reference=px-test-reference";
+    const html = renderToStaticMarkup(<FoundationGate><div>Private billing</div></FoundationGate>);
+    expect(html).toContain('href="/login?next=%2Fbilling%3Freference%3Dpx-test-reference"');
+    expect(html).not.toContain("Private billing");
   });
 });
