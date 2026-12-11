@@ -36,6 +36,7 @@ import type * as lib_authEmail from "../lib/authEmail.js";
 import type * as lib_authentication from "../lib/authentication.js";
 import type * as lib_authorization from "../lib/authorization.js";
 import type * as lib_billingAccess from "../lib/billingAccess.js";
+import type * as lib_billingCatalog from "../lib/billingCatalog.js";
 import type * as lib_billingPlans from "../lib/billingPlans.js";
 import type * as lib_businessPrompt from "../lib/businessPrompt.js";
 import type * as lib_classifier from "../lib/classifier.js";
@@ -103,6 +104,7 @@ declare const fullApi: ApiFromModules<{
   "lib/authentication": typeof lib_authentication;
   "lib/authorization": typeof lib_authorization;
   "lib/billingAccess": typeof lib_billingAccess;
+  "lib/billingCatalog": typeof lib_billingCatalog;
   "lib/billingPlans": typeof lib_billingPlans;
   "lib/businessPrompt": typeof lib_businessPrompt;
   "lib/classifier": typeof lib_classifier;
