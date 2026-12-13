@@ -188,7 +188,7 @@
 .billingToggle button[aria-pressed="true"] { color:#fff; background:#123c30; box-shadow:0 5px 12px rgb(18 60 48 / 16%); }
 .billingToggle button span { margin-left:4px; color:#087a57; font-size:7px; }
 .billingToggle button[aria-pressed="true"] span { color:#d5fa8c; }
-.pricingGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; margin-top:52px; align-items:stretch; }
+.pricingGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 245px),1fr)); gap:15px; margin-top:52px; align-items:stretch; }
 .pricingCard { position:relative; padding:29px 27px 27px; display:flex; flex-direction:column; background:#fff; border:1px solid #dbe6e1; border-radius:15px; box-shadow:0 5px 18px rgb(16 35 29 / 3%); }
 .featuredPlan { border:2px solid #087a57; padding:28px 26px 26px; box-shadow:0 22px 50px rgb(8 122 87 / 12%); }
 .popularLabel { position:absolute; top:0; left:50%; padding:6px 12px; color:#14382e; background:#c9f66f; border-radius:0 0 8px 8px; transform:translateX(-50%); font-size:8px; font-weight:760; letter-spacing:.04em; text-transform:uppercase; white-space:nowrap; }

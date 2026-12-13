@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { signOut, useSession } from "next-auth/react";
+import { signOut } from "next-auth/react";
 import { useQuery } from "convex/react";
 import { useEffect, useSyncExternalStore } from "react";
 import { Home, MessageCircle, ListTodo, Radio, Settings, UserRound, LogOut, PanelLeftClose, PanelLeftOpen, CreditCard, type LucideIcon } from "lucide-react";
@@ -48,9 +48,7 @@ function subscribeToSidebar(callback: () => void) {
 
 export default function DashboardNavbar() {
   const pathname = usePathname();
-  const { data: session } = useSession();
   const workspace = useQuery(api.foundation.workspace, {});
-  const userName = session?.user?.name || "Your account";
   const collapsed = useSyncExternalStore(subscribeToSidebar, getSidebarCollapsed, () => false);
 
   useEffect(() => {
@@ -134,8 +132,8 @@ export default function DashboardNavbar() {
       </header>
       <nav className={styles.bottomNav} aria-label="Mobile main">
         {mainNavigation.map((item) => navigationLink(item, true))}
-        <Link href="/profile" className={`${styles.bottomLink} ${pathname === "/profile" ? styles.active : ""}`} aria-label="Profile" aria-current={pathname === "/profile" ? "page" : undefined}>
-          <span className={styles.userAvatar}>{initials(userName)}</span><span className={styles.navLabel}>Profile</span>
+        <Link href="/profile" className={`${styles.bottomLink} ${pathname === "/profile" ? styles.active : ""}`} aria-current={pathname === "/profile" ? "page" : undefined}>
+          <span className={styles.userAvatar} aria-hidden="true"><UserRound size={16} /></span><span className={styles.navLabel}>Profile</span>
         </Link>
       </nav>
     </>

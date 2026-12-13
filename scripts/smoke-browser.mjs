@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import axe from "axe-core";
 import { chromium } from "playwright";
+import { checkAuthenticatedBilling } from "./smoke-billing.mjs";
 
 const address = "127.0.0.1";
 const port = Number(process.env.PIPELIXR_AUDIT_PORT || 3201);
@@ -37,12 +38,16 @@ async function checkRoute(page, pathname, requests) {
   if (privateRoutes.includes(pathname)) await page.getByRole("heading", { name: "Sign in to your workspace" }).waitFor();
   else assert.ok(!requests.has("/api/auth/session"), `${pathname}: public pages must not fetch a session`);
   assert.ok(![...requests].some((path) => /\.(mp4|webm)$/i.test(path)), `${pathname}: unexpectedly downloaded a video`);
+  await checkAccessibility(page, pathname);
+}
 
+async function checkAccessibility(page, pathname) {
   const layout = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth, autoplay: document.querySelectorAll("video[autoplay], audio[autoplay]").length }));
   assert.ok(layout.scroll <= layout.width + 1, `${pathname}: horizontal overflow (${layout.scroll}px at ${layout.width}px)`);
   assert.equal(layout.autoplay, 0, `${pathname}: unexpected autoplay`);
 
   await page.evaluate((source) => {
+    if (window.axe) return;
     const nonce = document.querySelector("script[nonce]")?.nonce;
     if (!nonce) throw new Error("No CSP nonce available for local axe instrumentation");
     const script = document.createElement("script");
@@ -129,7 +134,10 @@ try {
   await waitForServer(server);
   const channel = process.env.PIPELIXR_BROWSER_CHANNEL;
   browser = await chromium.launch(channel ? { channel } : {});
-  for (const width of [360, 1440]) await checkBrowser(browser, width);
+  for (const width of [360, 1440]) {
+    await checkBrowser(browser, width);
+    await checkAuthenticatedBilling(browser, width, origin, checkAccessibility);
+  }
 } finally {
   try { await browser?.close(); } finally { server.kill(); }
 }

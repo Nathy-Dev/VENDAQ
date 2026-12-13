@@ -74,6 +74,7 @@ export function Panel({
   flush = false,
   className,
   tourTarget,
+  titleRef,
 }: {
   title?: string;
   description?: string;
@@ -82,13 +83,14 @@ export function Panel({
   flush?: boolean;
   className?: string;
   tourTarget?: string;
+  titleRef?: React.Ref<HTMLHeadingElement>;
 }) {
   return (
     <section className={className ? `${styles.panel} ${className}` : styles.panel}>
       {(title || action) && (
         <header className={styles.panelHead} data-dashboard-tour={tourTarget}>
           <div className={styles.panelTitleWrap}>
-            {title && <h2 className={styles.panelTitle}>{title}</h2>}
+            {title && <h2 className={styles.panelTitle} ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{title}</h2>}
             {description && <p className={styles.panelDesc}>{description}</p>}
           </div>
           {action && <div className={styles.panelAction}>{action}</div>}

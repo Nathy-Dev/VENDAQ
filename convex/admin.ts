@@ -6,6 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { adminFactorFingerprint, adminStatus, canDeleteAsAdmin, requireAdmin } from "./lib/adminAuthorization";
 import { isAiAssistantEnabled } from "./lib/inboxAi";
 import { supportCategory, supportSeverity, supportStatus } from "./lib/validators";
+import { subscriptionMayRenew } from "./lib/billingAccess";
 
 const BUSINESS_LIMIT = 500;
 const LIST_LIMIT = 100;
@@ -73,7 +74,7 @@ function startOfDay(timestamp: number) {
 function planMrr(subscription: Doc<"businessSubscriptions">, now: number) {
   const renewing = subscription.status === "active" && (subscription.currentPeriodEnd ?? 0) > now
     || subscription.status === "past_due" && (subscription.graceEndsAt ?? 0) > now;
-  if (!renewing || subscription.cancelAtPeriodEnd) return 0;
+  if (!renewing || !subscriptionMayRenew(subscription)) return 0;
   return subscription.billingInterval === "annual" ? Math.round(subscription.amountKobo / 12) : subscription.amountKobo;
 }
 
@@ -100,22 +101,23 @@ export const overview = query({
     const rangeDays = Math.min(90, Math.max(7, Math.floor(args.rangeDays)));
     const now = Date.now();
     const since = startOfDay(now) - (rangeDays - 1) * DAY_MS;
-    const [businessGroups, subscriptionGroups, successful, refunded, deadLetters, failedWebhooks, outcomes] = await Promise.all([
+    const [businessGroups, subscriptionGroups, successful, refunded, refunds, deadLetters, failedWebhooks, outcomes] = await Promise.all([
       Promise.all(statuses.map((status) => businessesByStatus(ctx, status))),
       Promise.all(subscriptionStatuses.map((status) => subscriptionsByStatus(ctx, status))),
       ctx.db.query("billingPayments").withIndex("by_status_created", (builder) => builder.eq("status", "success").gte("createdAt", since)).order("desc").take(BUSINESS_LIMIT),
       ctx.db.query("billingPayments").withIndex("by_status_created", (builder) => builder.eq("status", "refunded").gte("createdAt", since)).order("desc").take(BUSINESS_LIMIT),
+      ctx.db.query("billingRefunds").withIndex("by_status_processed", (builder) => builder.eq("status", "processed").gte("processedAt", since)).order("desc").take(BUSINESS_LIMIT),
       ctx.db.query("inboundEvents").withIndex("by_due", (builder) => builder.eq("state", "dead_letter")).order("desc").take(EVENT_LIMIT),
       ctx.db.query("billingWebhookEvents").withIndex("by_state_received", (builder) => builder.eq("state", "failed").gte("receivedAt", since)).order("desc").take(EVENT_LIMIT),
       ctx.db.query("conversationOutcomes").withIndex("by_occurred", (builder) => builder.gte("occurredAt", since)).order("desc").take(BUSINESS_LIMIT),
     ]);
     const businesses = businessGroups.flat();
     const subscriptions = subscriptionGroups.flat();
-    const grossKobo = successful.reduce((sum, payment) => sum + payment.amountKobo, 0);
-    const refundedKobo = refunded.reduce((sum, payment) => sum + payment.amountKobo, 0);
+    const grossKobo = [...successful, ...refunded].reduce((sum, payment) => sum + payment.amountKobo, 0);
+    const refundedKobo = [...refunded, ...refunds].reduce((sum, payment) => sum + payment.amountKobo, 0);
     const trend = new Map<number, { grossKobo: number; payments: number }>();
     for (let index = 0; index < rangeDays; index += 1) trend.set(since + index * DAY_MS, { grossKobo: 0, payments: 0 });
-    for (const payment of successful) {
+    for (const payment of [...successful, ...refunded]) {
       const day = startOfDay(payment.createdAt);
       const entry = trend.get(day);
       if (entry) trend.set(day, { grossKobo: entry.grossKobo + payment.amountKobo, payments: entry.payments + 1 });
@@ -123,7 +125,7 @@ export const overview = query({
     return {
       generatedAt: now,
       rangeDays,
-      dataComplete: [...businessGroups, ...subscriptionGroups, successful, refunded, outcomes].every((records) => records.length < BUSINESS_LIMIT)
+      dataComplete: [...businessGroups, ...subscriptionGroups, successful, refunded, refunds, outcomes].every((records) => records.length < BUSINESS_LIMIT)
         && deadLetters.length < EVENT_LIMIT && failedWebhooks.length < EVENT_LIMIT,
       businesses: {
         total: businesses.length,
@@ -140,7 +142,7 @@ export const overview = query({
         cancelling: subscriptionGroups[3].length,
         mrrKobo: subscriptions.reduce((sum, subscription) => sum + planMrr(subscription, now), 0),
       },
-      revenue: { grossKobo, refundedKobo, netKobo: grossKobo - refundedKobo, successfulPayments: successful.length },
+      revenue: { grossKobo, refundedKobo, netKobo: grossKobo - refundedKobo, successfulPayments: successful.length + refunded.length },
       operations: {
         deadLetters: deadLetters.length,
         failedWebhooks: failedWebhooks.length,
@@ -412,11 +414,12 @@ export const billing = query({
     const rangeDays = Math.min(90, Math.max(7, Math.floor(args.rangeDays)));
     const now = Date.now();
     const since = startOfDay(now) - (rangeDays - 1) * DAY_MS;
-    const [subscriptionGroups, successful, failed, refunded] = await Promise.all([
+    const [subscriptionGroups, successful, failed, refunded, refunds] = await Promise.all([
       Promise.all(subscriptionStatuses.map((status) => subscriptionsByStatus(ctx, status))),
       ctx.db.query("billingPayments").withIndex("by_status_created", (builder) => builder.eq("status", "success").gte("createdAt", since)).order("desc").take(BUSINESS_LIMIT),
       ctx.db.query("billingPayments").withIndex("by_status_created", (builder) => builder.eq("status", "failed").gte("createdAt", since)).order("desc").take(100),
       ctx.db.query("billingPayments").withIndex("by_status_created", (builder) => builder.eq("status", "refunded").gte("createdAt", since)).order("desc").take(100),
+      ctx.db.query("billingRefunds").withIndex("by_status_processed", (builder) => builder.eq("status", "processed").gte("processedAt", since)).order("desc").take(BUSINESS_LIMIT),
     ]);
     const subscriptions = subscriptionGroups.flat();
     const allPayments = [...successful, ...failed, ...refunded].sort((first, second) => second.createdAt - first.createdAt).slice(0, 50);
@@ -434,10 +437,10 @@ export const billing = query({
       const current = planMix.get(subscription.plan) ?? { subscriptions: 0, mrrKobo: 0 };
       planMix.set(subscription.plan, { subscriptions: current.subscriptions + 1, mrrKobo: current.mrrKobo + planMrr(subscription, now) });
     }
-    const grossKobo = successful.reduce((sum, payment) => sum + payment.amountKobo, 0);
-    const refundedKobo = refunded.reduce((sum, payment) => sum + payment.amountKobo, 0);
+    const grossKobo = [...successful, ...refunded].reduce((sum, payment) => sum + payment.amountKobo, 0);
+    const refundedKobo = [...refunded, ...refunds].reduce((sum, payment) => sum + payment.amountKobo, 0);
     return {
-      dataComplete: [...subscriptionGroups, successful].every((records) => records.length < BUSINESS_LIMIT) && failed.length < 100 && refunded.length < 100,
+      dataComplete: [...subscriptionGroups, successful, refunds].every((records) => records.length < BUSINESS_LIMIT) && failed.length < 100 && refunded.length < 100,
       summary: { mrrKobo: subscriptions.reduce((sum, subscription) => sum + planMrr(subscription, now), 0), active: subscriptionGroups[1].length, trialing: subscriptionGroups[0].length, pastDue: subscriptionGroups[2].length, cancelling: subscriptionGroups[3].length, grossKobo, netKobo: grossKobo - refundedKobo },
       planMix: [...planMix.entries()].map(([plan, value]) => ({ plan, ...value })).sort((a, b) => b.mrrKobo - a.mrrKobo),
       recentPayments: allPayments.map((payment) => ({ id: payment._id, businessId: payment.businessId, businessName: names.get(payment.businessId) ?? "Unknown business", amountKobo: payment.amountKobo, status: payment.status, channel: payment.channel ?? null, paidAt: payment.paidAt ?? payment.createdAt })),

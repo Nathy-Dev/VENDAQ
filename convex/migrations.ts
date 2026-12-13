@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { foundationPolicy } from "./lib/policy";
-import { TRIAL_DAYS } from "./lib/billingPlans";
+import { newTrial } from "./lib/billingSettings";
 import { directoryContactSuppressed, eraseContactAliases } from "./lib/contactPrivacy";
 import { components } from "./_generated/api";
 
@@ -77,7 +77,7 @@ export const billingV1 = internalMutation({
         const existing = await ctx.db.query("businessSubscriptions").withIndex("by_business", (q) => q.eq("businessId", business._id)).unique();
         if (existing) continue;
         const now = Date.now();
-        await ctx.db.insert("businessSubscriptions", { businessId: business._id, provider: "paystack", plan: "growth", billingInterval: "monthly", status: "trialing", currency: "NGN", amountKobo: 0, currentPeriodStart: now, currentPeriodEnd: now + TRIAL_DAYS * 86_400_000, trialStartedAt: now, trialEndsAt: now + TRIAL_DAYS * 86_400_000, cancelAtPeriodEnd: false, createdAt: now, updatedAt: now });
+        await ctx.db.insert("businessSubscriptions", { businessId: business._id, ...await newTrial(ctx, now) });
         created += 1;
       }
     }

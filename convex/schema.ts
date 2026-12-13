@@ -2,6 +2,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { eventFields, sessionFields, supportCategory, supportSeverity, supportStatus } from "./lib/validators";
+import { billingBenefits, billingCouponMode, billingDiscountKind, billingInterval, billingPlan, billingPolicy, refundState } from "./lib/billingValidators";
 
 export default defineSchema({
   businesses: defineTable({
@@ -98,7 +99,9 @@ export default defineSchema({
     aiNeverSendPaymentLink: v.optional(v.boolean()),
     aiNeverOfferDiscount: v.optional(v.boolean()),
   }).index("by_owner", ["ownerId"])
-    .index("by_whatsapp_status", ["whatsappStatus"]),
+    .index("by_whatsapp_status", ["whatsappStatus"])
+    .index("by_foundation_version", ["foundationVersion"])
+    .searchIndex("search_billing_name", { searchField: "name", filterFields: ["foundationVersion"] }),
 
 
   customers: defineTable({
@@ -831,6 +834,30 @@ export default defineSchema({
     count: v.number(),
   }).index("by_business_kind", ["businessId", "kind"])
     .index("by_business", ["businessId"]),
+  billingPolicies: defineTable({
+    key: v.literal("default"), policy: billingPolicy, revision: v.number(),
+  }).index("by_key", ["key"]),
+  billingPlanBenefits: defineTable({
+    plan: billingPlan, benefits: billingBenefits, revision: v.number(),
+  }).index("by_plan", ["plan"]),
+  billingPrices: defineTable({
+    plan: billingPlan, billingInterval, amountKobo: v.number(), enabled: v.boolean(), providerPlanCode: v.optional(v.string()), revision: v.number(),
+  }).index("by_plan_interval", ["plan", "billingInterval"]),
+  billingProviderRates: defineTable({
+    key: v.string(), providerPlanCode: v.optional(v.string()), attempt: v.string(), retryAfter: v.number(),
+  }).index("by_key", ["key"]),
+  billingCoupons: defineTable({
+    code: v.string(), plan: billingPlan, billingInterval, kind: billingDiscountKind, discount: v.number(), mode: billingCouponMode,
+    enabled: v.boolean(), expiresAt: v.optional(v.number()), maxRedemptions: v.optional(v.number()),
+    listAmountKobo: v.number(), amountKobo: v.number(), providerPlanCode: v.optional(v.string()),
+    reserved: v.number(), redeemed: v.number(), createdBy: v.string(),
+  }).index("by_code", ["code"]),
+  billingCouponClaims: defineTable({
+    couponId: v.id("billingCoupons"), businessId: v.id("businesses"), reference: v.string(), state: v.union(v.literal("reserved"), v.literal("redeemed")),
+  }).index("by_coupon_business", ["couponId", "businessId"]).index("by_business", ["businessId"]),
+  billingAdminHistory: defineTable({
+    actor: v.string(), label: v.string(), detail: v.string(), businessId: v.optional(v.id("businesses")),
+  }).index("by_business", ["businessId"]),
   businessSubscriptions: defineTable({
     businessId: v.id("businesses"),
     provider: v.literal("paystack"),
@@ -852,6 +879,9 @@ export default defineSchema({
     providerBindingKey: v.optional(v.string()),
     currency: v.literal("NGN"),
     amountKobo: v.number(),
+    benefits: v.optional(billingBenefits),
+    billingMode: v.optional(billingCouponMode),
+    complimentary: v.optional(v.object({ plan: billingPlan, benefits: billingBenefits, startsAt: v.number(), endsAt: v.number() })),
     currentPeriodStart: v.optional(v.number()),
     currentPeriodEnd: v.optional(v.number()),
     trialStartedAt: v.optional(v.number()),
@@ -866,6 +896,7 @@ export default defineSchema({
     .index("by_provider_subscription", ["provider", "providerSubscriptionCode"])
     .index("by_provider_customer", ["provider", "providerCustomerCode"])
     .index("by_provider_binding", ["providerBindingKey"])
+    .index("by_complimentary_end", ["complimentary.endsAt"])
     .index("by_status_period_end", ["status", "currentPeriodEnd"])
     .index("by_status_grace_end", ["status", "graceEndsAt"]),
   billingCheckoutIntents: defineTable({
@@ -873,23 +904,29 @@ export default defineSchema({
     ownerId: v.string(),
     payerKey: v.optional(v.string()),
     reference: v.string(),
-    plan: v.union(v.literal("starter"), v.literal("growth")),
-    billingInterval: v.union(v.literal("monthly"), v.literal("annual")),
-    providerPlanCode: v.string(),
+    plan: billingPlan,
+    billingInterval,
+    providerPlanCode: v.optional(v.string()),
     amountKobo: v.number(),
+    benefits: v.optional(billingBenefits),
+    couponCode: v.optional(v.string()),
+    couponClaimId: v.optional(v.id("billingCouponClaims")),
+    billingMode: v.optional(billingCouponMode),
     currency: v.literal("NGN"),
     state: v.union(v.literal("initializing"), v.literal("pending"), v.literal("completed"), v.literal("failed"), v.literal("expired")),
     accessCode: v.optional(v.string()),
     authorizationUrl: v.optional(v.string()),
     createdAt: v.number(),
     expiresAt: v.number(),
+    nextReviewAt: v.optional(v.number()),
     completedAt: v.optional(v.number()),
   }).index("by_reference", ["reference"])
     .index("by_business", ["businessId"])
     .index("by_business_created", ["businessId", "createdAt"])
     .index("by_business_state_expiry", ["businessId", "state", "expiresAt"])
     .index("by_payer_state_expiry", ["payerKey", "state", "expiresAt"])
-    .index("by_state_expiry", ["state", "expiresAt"]),
+    .index("by_state_expiry", ["state", "expiresAt"])
+    .index("by_state_review", ["state", "nextReviewAt"]),
   billingWebhookEvents: defineTable({
     provider: v.literal("paystack"),
     eventDigest: v.string(),
@@ -900,6 +937,7 @@ export default defineSchema({
     businessId: v.optional(v.id("businesses")),
     reference: v.optional(v.string()),
     code: v.optional(v.string()),
+    reviewedAt: v.optional(v.number()),
     bindingKey: v.optional(v.string()),
     bindingCreatedAt: v.optional(v.number()),
     bindingExpiresAt: v.optional(v.number()),
@@ -907,6 +945,7 @@ export default defineSchema({
   }).index("by_provider_digest", ["provider", "eventDigest"])
     .index("by_business", ["businessId"])
     .index("by_state_received", ["state", "receivedAt"])
+    .index("by_state_reviewed_received", ["state", "reviewedAt", "receivedAt"])
     .index("by_binding_key_created", ["bindingKey", "bindingCreatedAt"])
     .index("by_binding_subscription", ["binding.subscriptionCode"])
     .index("by_state_binding_expiry", ["state", "bindingExpiresAt"]),
@@ -919,6 +958,7 @@ export default defineSchema({
     currency: v.literal("NGN"),
     status: v.union(v.literal("success"), v.literal("failed"), v.literal("refunded")),
     channel: v.optional(v.string()),
+    couponCode: v.optional(v.string()),
     paidAt: v.optional(v.number()),
     createdAt: v.number(),
   }).index("by_provider_reference", ["provider", "reference"])
@@ -926,6 +966,23 @@ export default defineSchema({
     .index("by_business", ["businessId"])
     .index("by_business_created", ["businessId", "createdAt"])
     .index("by_status_created", ["status", "createdAt"]),
+  billingRefunds: defineTable({
+    businessId: v.id("businesses"), paymentId: v.id("billingPayments"), amountKobo: v.number(),
+    status: refundState, providerRefundId: v.optional(v.string()), reason: v.optional(v.string()),
+    requestKey: v.optional(v.string()), processedAt: v.optional(v.number()), updatedAt: v.number(),
+  }).index("by_payment", ["paymentId"])
+    .index("by_provider_id", ["providerRefundId"])
+    .index("by_request", ["requestKey"])
+    .index("by_status_processed", ["status", "processedAt"])
+    .index("by_business_status", ["businessId", "status"])
+    .index("by_business", ["businessId"]),
+  billingDisputes: defineTable({
+    businessId: v.id("businesses"), paymentId: v.id("billingPayments"), providerDisputeId: v.string(),
+    status: v.string(), amountKobo: v.optional(v.number()), updatedAt: v.number(),
+  }).index("by_provider_id", ["providerDisputeId"])
+    .index("by_payment", ["paymentId"])
+    .index("by_business", ["businessId"])
+    .index("by_updated", ["updatedAt"]),
   billingUsagePeriods: defineTable({
     businessId: v.id("businesses"),
     periodStart: v.number(),

@@ -43,7 +43,7 @@ export default function PrivacyCenter({ workspace }: { workspace: Workspace }) {
       await signOut({ callbackUrl: "/" });
     } catch (error) {
       const code = convexErrorCode(error);
-      setDeletionFeedback({ text: code === "BILLING_CHECKOUT_REVIEW_REQUIRED" ? "Check the open checkout in Billing before deleting. If it can’t be resolved, contact billing support." : code === "BILLING_PROVIDER_SYNC_PENDING" ? "We couldn’t confirm that renewal is turned off. Contact billing support. Your workspace has not been deleted." : "Deletion could not be started. Check the confirmation or contact support.", error: true });
+      setDeletionFeedback({ text: code === "BILLING_CHECKOUT_REVIEW_REQUIRED" ? "Check the open checkout in Billing before deleting. If it can’t be resolved, contact billing support." : code === "BILLING_REFUND_REVIEW_REQUIRED" ? "A refund is still being checked. Contact billing support before deleting your workspace." : code === "BILLING_PROVIDER_SYNC_PENDING" ? "We couldn’t confirm that renewal is turned off. Contact billing support. Your workspace has not been deleted." : "Deletion could not be started. Check the confirmation or contact support.", error: true });
     } finally { setBusy(null); }
   }
 

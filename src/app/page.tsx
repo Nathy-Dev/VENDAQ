@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
 import LandingPage from "@/components/LandingPage";
+import { publicBillingCatalog } from "@/lib/public-billing";
 import { publicPageMetadata, publicPages, siteName, siteOrigin } from "@/lib/seo";
 
 export const metadata = publicPageMetadata("/");
@@ -24,11 +25,12 @@ const structuredData = {
 };
 
 export default async function Home() {
-  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const [requestHeaders, billing] = await Promise.all([headers(), publicBillingCatalog()]);
+  const nonce = requestHeaders.get("x-nonce") ?? undefined;
   return (
     <>
       <script nonce={nonce} type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData).replace(/</g, "\\u003c") }} />
-      <LandingPage />
+      <LandingPage billing={billing} />
     </>
   );
 }

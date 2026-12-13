@@ -66,3 +66,9 @@ export async function requireAdmin(ctx: IdentityCtx, deletion = false) {
   if (!identity) throw new ConvexError({ code: "ADMIN_FORBIDDEN" });
   return identity;
 }
+
+export async function requireRecentBillingAdmin(ctx: IdentityCtx) {
+  const identity = await requireAdmin(ctx);
+  if (!(await adminStatus(ctx)).deletionFresh) throw new ConvexError({ code: "ADMIN_REVERIFY_REQUIRED" });
+  return identity;
+}

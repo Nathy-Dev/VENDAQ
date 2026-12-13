@@ -6,7 +6,7 @@ import { normalizeEvent, readBoundedBytes, readBoundedJson, semanticEventKey, te
 import { logEvent } from "./lib/policy";
 import type { NormalizedEvent } from "./lib/validators";
 import { businessAiOptions, streamBusinessSystemPrompt, transcribeBusinessDescription } from "./businessProfileHttp";
-import { verifyPaystackSignature, paystackFacts, paystackTimestamp, providerObject, safeProviderString, type ProviderObject } from "./lib/paystack";
+import { verifyPaystackSignature, paystackCasePaymentFacts, paystackFacts, paystackNumericId, paystackRefundFacts, paystackTimestamp, providerObject, safeProviderString, type ProviderObject } from "./lib/paystack";
 import { receive as receiveMetaWebhook, verify as verifyMetaWebhook } from "./metaHttp";
 
 // This is the only active HTTP router during the foundation phase.
@@ -79,8 +79,15 @@ http.route({
     const eventType = safeProviderString(payload?.event, 120);
     if (!eventType) return Response.json({ error: "INVALID_EVENT" }, { status: 400 });
     const data = providerObject(payload.data);
-    const result = await ctx.runMutation(internal.billing.processWebhook, {
-      eventDigest: await sha256(rawBody),
+      const eventDigest = await sha256(rawBody);
+      const result = /^refund\.(pending|processing|processed|failed|needs-attention)$/.test(eventType) ? await ctx.runMutation(internal.billingMoney.processMoneyWebhook, {
+        eventDigest, eventType, refund: paystackRefundFacts(data, eventType),
+      }) : /^charge\.dispute\.(create|remind|resolve)$/.test(eventType) ? await ctx.runMutation(internal.billingMoney.processMoneyWebhook, {
+        eventDigest, eventType,
+        dispute: { ...paystackCasePaymentFacts(data), disputeId: paystackNumericId(data.id), status: safeProviderString(data.status, 40) ?? (eventType === "charge.dispute.resolve" ? "resolved" : "open"),
+          amountKobo: typeof data.refund_amount === "number" && Number.isSafeInteger(data.refund_amount) && data.refund_amount > 0 ? data.refund_amount : undefined, updatedAt: paystackTimestamp(data.updatedAt ?? data.updated_at) },
+      }) : await ctx.runMutation(internal.billing.processWebhook, {
+        eventDigest,
       eventType,
       ...await paystackFacts(data),
       ...(eventType === "subscription.create" ? { subscriptionCreatedAt: paystackTimestamp(data.createdAt ?? data.created_at) } : {}),

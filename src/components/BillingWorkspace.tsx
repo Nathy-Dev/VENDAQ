@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CreditCard } from "lucide-react";
 import { api } from "../../convex/_generated/api";
-import { amountFor, BILLING_PLANS, PURCHASABLE_PLANS, type BillingInterval, type PurchasablePlan } from "../../convex/lib/billingCatalog";
+import { BILLING_PLAN_KEYS, BILLING_PLANS, type BillingInterval, type BillingPlan, type CheckoutPricing } from "../../convex/lib/billingCatalog";
 import { nairaFromKobo, planDescriptions, planFeatures } from "@/lib/plan-presentation";
 import { convexErrorCode } from "@/lib/convex-errors";
 import { billingSupportHref } from "@/lib/workspace-ui";
@@ -15,7 +15,15 @@ import { ConfirmDialog, Notice, type Feedback } from "./WorkspaceFeedback";
 import styles from "./BillingWorkspace.module.css";
 
 const statuses: Record<string, string> = {
-  trialing: "Free trial", active: "Active", past_due: "Payment overdue", cancel_at_period_end: "Renewal cancelled", cancelled: "Cancelled", expired: "Expired", inactive: "Not subscribed",
+  trialing: "Free trial", active: "Active", past_due: "Payment overdue", cancel_at_period_end: "Renewal cancelled", cancelled: "Cancelled", expired: "Expired", inactive: "Not subscribed", complimentary: "Complimentary access",
+};
+
+const couponMessages: Record<string, string> = {
+  COUPON_NOT_AVAILABLE: "This coupon doesn’t apply to this plan and billing period, or it’s no longer available.",
+  COUPON_LIMIT_REACHED: "All uses of this coupon are taken or held by open checkouts.",
+  COUPON_ALREADY_USED: "Your business has already used this coupon.",
+  CHECKOUT_IN_PROGRESS: "An earlier checkout is still open. Check its payment status first.",
+  BILLING_UNAVAILABLE: "This billing option isn’t available online right now.",
 };
 
 export default function BillingWorkspace({ timezone }: { timezone: string }) {
@@ -29,16 +37,27 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
   const reference = searchParams.get("reference") ?? searchParams.get("trxref");
   const checkedReference = useRef<string | null>(null);
   const operation = useRef(false);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const reviewTrigger = useRef<HTMLButtonElement>(null);
   const [interval, setInterval] = useState<BillingInterval>("monthly");
-  const [busy, setBusy] = useState<PurchasablePlan | "cancel" | "verify" | null>(null);
+  const [selectedPlan, setSelectedPlan] = useState<BillingPlan | null>(null);
+  const [couponInput, setCouponInput] = useState("");
+  const [couponCode, setCouponCode] = useState("");
+  const [busy, setBusy] = useState<"checkout" | "cancel" | "verify" | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
-  const [billingAccepted, setBillingAccepted] = useState(false);
+  const [checkoutFeedback, setCheckoutFeedback] = useState<Feedback>(null);
+  const [acceptedPricing, setAcceptedPricing] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const couponPreview = useQuery(api.billing.previewCheckout, selectedPlan && couponCode ? { plan: selectedPlan, billingInterval: interval, couponCode } : "skip");
 
   useEffect(() => {
     const timer = window.setInterval(() => setBillingNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (selectedPlan) reviewHeading.current?.focus();
+  }, [selectedPlan]);
 
   const checkPayment = useCallback(async (paymentReference: string) => {
     if (operation.current) return;
@@ -71,17 +90,23 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
     void checkPayment(reference);
   }, [reference, ready, busy, checkPayment]);
 
-  async function checkout(plan: PurchasablePlan) {
-    if (!billingAccepted || operation.current) return;
+  function review(plan: BillingPlan | null, returnFocus = false) {
+    setSelectedPlan(plan); setCouponInput(""); setCouponCode(""); setAcceptedPricing(null); setCheckoutFeedback(null);
+    if (returnFocus) reviewTrigger.current?.focus();
+  }
+
+  async function checkout(plan: BillingPlan, pricing: CheckoutPricing, approval: string) {
+    if (acceptedPricing !== approval || operation.current) return;
     operation.current = true;
-    setBusy(plan); setFeedback(null);
+    setBusy("checkout"); setFeedback(null); setCheckoutFeedback(null);
     try {
       await acceptLegal({ documents: ["billing"], method: "checkout_gate" });
-      const result = await createCheckout({ plan, billingInterval: interval });
+      const result = await createCheckout({ plan, billingInterval: interval, couponCode: couponCode || undefined, expectedPricing: pricing });
       window.location.assign(result.authorizationUrl);
     } catch (error) {
       const code = convexErrorCode(error);
-      setFeedback({ error: true, text: code === "CHECKOUT_IN_PROGRESS" ? "An earlier checkout is still open. Check it below or contact billing support if you don’t see it." : code === "PLAN_CHANGE_REQUIRES_SUPPORT" ? "Contact support to change your current plan without starting a second subscription." : code === "BILLING_EMAIL_REQUIRED" ? "Sign in with a valid billing email or contact support." : code === "BILLING_PLAN_MISMATCH" || code === "BILLING_TIMEOUT_NOT_CONFIGURED" ? "This billing option is unavailable. Please contact support or try later." : "We couldn’t open Paystack checkout. If a payment appears below, check its status before paying again." });
+      setAcceptedPricing(null);
+      setCheckoutFeedback({ error: true, text: code === "BILLING_REVIEW_PRICE" ? "The price changed. Review the updated amount and renewal terms before paying." : (code && couponMessages[code]) || (code === "PLAN_CHANGE_REQUIRES_SUPPORT" ? "Finish your current paid period before buying another plan, or ask billing support." : code === "BILLING_EMAIL_REQUIRED" ? "Sign in with a valid billing email or contact support." : code === "BILLING_PLAN_MISMATCH" || code === "BILLING_TIMEOUT_NOT_CONFIGURED" ? "This billing option is unavailable. Please contact support or try later." : "We couldn’t open Paystack checkout. If a payment appears below, check its status before paying again.") });
       operation.current = false;
       setBusy(null);
     }
@@ -102,23 +127,32 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
   const date = (value: number | null) => value ? new Intl.DateTimeFormat("en-NG", { dateStyle: "medium", timeZone: timezone }).format(value) : "—";
   const currentLabel = overview.plan === "trial" ? "Growth trial" : overview.status === "trialing" && overview.readOnly || overview.plan === "none" ? "No active plan" : overview.plan[0].toUpperCase() + overview.plan.slice(1);
   const periodEnd = overview.status === "past_due" ? overview.graceEndsAt : overview.status === "trialing" ? overview.trialEndsAt : overview.currentPeriodEnd;
-  const priceHint = overview.amountKobo > 0 && overview.billingInterval ? `${nairaFromKobo(overview.amountKobo)} / ${overview.billingInterval === "monthly" ? "month" : "year"}` : undefined;
+  const priceHint = overview.amountKobo > 0 && overview.billingInterval && overview.status !== "complimentary" ? `${nairaFromKobo(overview.amountKobo)}${overview.prepaid ? " paid · no automatic renewal" : ` / ${overview.billingInterval === "monthly" ? "month" : "year"}`}` : undefined;
   const pending = overview.checkout;
   const paymentReference = pending?.reference ?? reference;
-  const canStartCheckout = !overview.requiresPlanChangeSupport && !paymentReference && overview.checkoutOptions.length > 0;
+  const canStartCheckout = !overview.requiresPlanChangeSupport && !paymentReference;
+  const selectedPrice = selectedPlan ? overview.catalog.plans[selectedPlan].prices[interval] : null;
+  const hasCoupon = Boolean(couponCode);
+  const pricing = hasCoupon ? couponPreview && "pricing" in couponPreview ? couponPreview.pricing : null : selectedPrice ? { listAmountKobo: selectedPrice.amountKobo, amountKobo: selectedPrice.amountKobo, renewalAmountKobo: selectedPrice.amountKobo } : null;
+  const changedCouponInput = couponInput.trim().toUpperCase() !== couponCode;
+  const approval = pricing && !changedCouponInput && (selectedPrice?.available || hasCoupon) ? `${selectedPlan}:${interval}:${couponCode}:${pricing.listAmountKobo}:${pricing.amountKobo}:${pricing.renewalAmountKobo}` : null;
+  const billingAccepted = approval !== null && acceptedPricing === approval;
+  const showReview = canStartCheckout && selectedPrice?.enabled && overview.catalog.policy.checkoutEnabled;
+  const periodLabel = interval === "annual" ? "year" : "month";
 
   return <div className={styles.page}>
     <PageHeader eyebrow="Workspace" title="Billing" description="Manage your subscription, usage, and renewal. Paystack processes all charges in Nigerian naira." actions={<Link href={billingSupportHref} className={buttonClass.secondary}>Billing help</Link>} />
     <Notice feedback={feedback} />
+    {!showReview && <Notice feedback={checkoutFeedback} />}
     {overview.readOnly && <div className={styles.warning}><div><strong>Your workspace is read-only.</strong><p>Your existing records remain available. A paid plan restores access to sales actions. If automation was paused, review your settings before turning it on.</p></div></div>}
     <StatGrid>
       <Stat label="Current plan" value={currentLabel} hint={priceHint ? `${statuses[overview.status] ?? overview.status} · ${priceHint}` : overview.readOnly ? "Read-only" : statuses[overview.status]} icon={CreditCard} tone={overview.readOnly ? "warning" : "positive"} />
       <Stat label="AI-assisted customer chats" value={`${overview.assistedConversationsUsed} / ${overview.assistedConversationLimit}`} hint={overview.plan === "trial" ? "Across the whole trial" : `Usage resets ${date(overview.usagePeriodEnd)}`} />
-      <Stat label={overview.status === "past_due" ? "Grace period ends" : overview.status === "trialing" ? "Trial ends" : overview.cancelAtPeriodEnd ? "Paid access ends" : "Billing period ends"} value={date(periodEnd)} />
+      <Stat label={overview.status === "past_due" ? "Time to pay ends" : overview.status === "trialing" ? "Trial ends" : overview.status === "complimentary" ? "Complimentary access ends" : overview.cancelAtPeriodEnd || overview.prepaid ? "Paid access ends" : "Billing period ends"} value={date(periodEnd)} />
       <Stat label="AI assistance" value={overview.readOnly ? "Paused" : overview.canUsePaidFeatures ? "Available" : "Allowance used"} hint={overview.automation && !overview.readOnly ? "Automation requires an authorized connection" : undefined} />
     </StatGrid>
 
-    {paymentReference && <Panel title={pending?.state === "initializing" ? "Preparing your checkout" : "Review your payment"} description={pending ? `${BILLING_PLANS[pending.plan].name} · ${pending.billingInterval === "monthly" ? "Monthly" : "Annual"}. Check the existing payment before starting another.` : "Checking an existing reference will not charge you."}>
+    {paymentReference && <Panel title={pending?.state === "initializing" ? "Preparing your checkout" : "Review your payment"} description={pending ? `${BILLING_PLANS[pending.plan].name} · ${nairaFromKobo(pending.amountKobo)} · ${pending.prepaid ? "One-time payment" : pending.billingInterval === "monthly" ? "Monthly subscription" : "Annual subscription"}. Check this payment before starting another.` : "Checking an existing reference will not charge you."}>
       <div className={styles.paymentActions}>
         {pending?.authorizationUrl && pending.expiresAt > billingNow && !busy && <a className={buttonClass.primary} href={pending.authorizationUrl}>Resume Paystack checkout</a>}
         <button type="button" className={buttonClass.secondary} disabled={busy !== null || pending?.state === "initializing"} onClick={() => void checkPayment(paymentReference)}>{busy === "verify" ? "Checking payment…" : "Check payment status"}</button>
@@ -126,31 +160,62 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
       </div>
     </Panel>}
 
-    {overview.requiresPlanChangeSupport ? <Panel title="Need a different plan?" description="Support can help you change plans without overlapping subscriptions." action={<Link href={billingSupportHref} className={buttonClass.secondary}>Get help changing plans</Link>}><p>Keep your current plan until your change is confirmed.</p></Panel> : !overview.checkoutOptions.length && <Notice feedback={{ text: "Online checkout is temporarily unavailable. You can still view your billing details or contact support." }} />}
+    {overview.requiresPlanChangeSupport ? <Panel title="Need a different plan?" description="You can choose another plan after your current paid access ends. Billing support can help you avoid overlapping payments." action={<Link href={billingSupportHref} className={buttonClass.secondary}>Get help changing plans</Link>}><p>{overview.prepaid ? "Your prepaid period won’t renew automatically." : "If you don’t want your current subscription to renew, cancel renewal below."}</p></Panel> : !overview.catalog.policy.checkoutEnabled ? <Notice feedback={{ text: "New online payments are paused. You can still manage your current subscription or contact billing support." }} /> : !overview.checkoutOptions.length && <Notice feedback={{ text: "Standard online checkout isn’t available right now. If you were given a coupon, select its plan and check the code." }} />}
 
-    <div className={styles.controls}><Segmented value={interval} onChange={setInterval} label="Billing interval" options={[{ value: "monthly", label: "Monthly" }, { value: "annual", label: "Annual (save two months)" }]} /></div>
-    {canStartCheckout && <section className={styles.checkoutDisclosure} aria-label="Before checkout">
-      <strong>Before checkout</strong>
-      <p>Paystack charges your card monthly or yearly upfront and renews automatically until cancelled. Usage resets monthly. There are no automatic overage charges.</p>
-      <label><input type="checkbox" checked={billingAccepted} disabled={busy !== null} onChange={(event) => setBillingAccepted(event.target.checked)} /><span>I accept the <Link href="/legal/billing" target="_blank" rel="noopener">Billing and Refund Terms (opens in a new tab)</Link>, including renewal and cancellation.</span></label>
-    </section>}
+    <div className={styles.controls}><Segmented value={interval} onChange={(value) => { if (!busy) { setInterval(value); review(null); } }} label="Billing interval" options={[{ value: "monthly", label: "Monthly" }, { value: "annual", label: "Annual" }]} /></div>
     <div className={styles.planGrid}>
-      {PURCHASABLE_PLANS.map((planKey) => {
+      {BILLING_PLAN_KEYS.map((planKey) => {
         const plan = BILLING_PLANS[planKey];
-        const available = overview.checkoutOptions.some((option) => option.plan === planKey && option.billingInterval === interval);
+        const { benefits, prices } = overview.catalog.plans[planKey];
+        const price = prices[interval];
         return <Panel key={planKey} className={planKey === "growth" ? styles.featured : undefined} title={plan.name} description={planDescriptions[planKey]} action={overview.plan === planKey && !overview.readOnly ? <Pill tone="positive">Current plan</Pill> : undefined}>
-          <div className={styles.price}>{nairaFromKobo(amountFor(planKey, interval))}<span>/{interval === "annual" ? "year" : "month"}</span></div>
-          <ul className={styles.features}><li><Check size={15} aria-hidden="true" />{plan.assistedConversationLimit.toLocaleString("en-NG")} AI-assisted customer chats per month</li>{planFeatures(planKey).map((feature) => <li key={feature}><Check size={15} aria-hidden="true" />{feature}</li>)}</ul>
-          {canStartCheckout && (available ? <button type="button" className={buttonClass.primary} onClick={() => void checkout(planKey)} disabled={busy !== null || !billingAccepted}>{busy === planKey ? "Opening secure checkout…" : `Choose ${plan.name}`}</button> : <p className={styles.finePrint}>This billing option is unavailable online.</p>)}
+          <div className={styles.price}>{price.enabled ? <>{nairaFromKobo(price.amountKobo)}<span>/{periodLabel}</span></> : planKey === "scale" ? "Talk to us" : "Not offered"}</div>
+          <ul className={styles.features}><li><Check size={15} aria-hidden="true" />{benefits.assistedConversationLimit.toLocaleString("en-NG")} AI-assisted customer chats per month</li>{planFeatures(benefits).map((feature) => <li key={feature}><Check size={15} aria-hidden="true" />{feature}</li>)}</ul>
+          {canStartCheckout && price.enabled && overview.catalog.policy.checkoutEnabled ? <button type="button" className={selectedPlan === planKey ? buttonClass.secondary : buttonClass.primary} aria-expanded={selectedPlan === planKey} onClick={(event) => { reviewTrigger.current = event.currentTarget; review(selectedPlan === planKey ? null : planKey); }} disabled={busy !== null}>{`Review ${plan.name}`}</button> : !price.enabled && planKey === "scale" ? <a href={`mailto:${overview.catalog.policy.contactEmail}`} className={buttonClass.secondary}>Ask about Scale</a> : null}
         </Panel>;
       })}
     </div>
+    {showReview && selectedPlan && <Panel title={`Review ${BILLING_PLANS[selectedPlan].name} · ${interval === "annual" ? "Annual" : "Monthly"}`} titleRef={reviewHeading} description="Check what you’ll pay now and whether your plan renews before you go to Paystack." action={<button type="button" className={buttonClass.secondary} disabled={busy !== null} onClick={() => review(null, true)}>Back to plans</button>}>
+      <div className={styles.checkoutDisclosure}>
+        <Notice feedback={checkoutFeedback} />
+        <form className={styles.couponForm} onSubmit={(event) => { event.preventDefault(); setCouponCode(couponInput.trim().toUpperCase()); setAcceptedPricing(null); setCheckoutFeedback(null); }}>
+          <label className={styles.couponLabel}>Coupon code (optional)<input type="text" value={couponInput} maxLength={32} autoComplete="off" spellCheck={false} onChange={(event) => { setCouponInput(event.target.value); setAcceptedPricing(null); }} disabled={busy !== null} /></label>
+          <button type="submit" className={buttonClass.secondary} disabled={!couponInput.trim() || !changedCouponInput || busy !== null}>Apply coupon</button>
+          {(hasCoupon || couponInput) && <button type="button" className={buttonClass.secondary} disabled={busy !== null} onClick={() => { setCouponCode(""); setCouponInput(""); setAcceptedPricing(null); setCheckoutFeedback(null); }}>Remove coupon</button>}
+        </form>
+        {hasCoupon && couponPreview === undefined && <p role="status">Checking coupon…</p>}
+        {couponPreview && "code" in couponPreview && <Notice feedback={{ error: true, text: couponMessages[couponPreview.code] ?? "We couldn’t apply this coupon. Remove it to continue at the regular price." }} />}
+        {pricing && !changedCouponInput && <div aria-live="polite" className={styles.checkoutTotals}>
+          <div><span>Due today</span><strong>{nairaFromKobo(pricing.amountKobo)}</strong></div>
+          {pricing.listAmountKobo > pricing.amountKobo && <div><span>Coupon savings</span><strong>{nairaFromKobo(pricing.listAmountKobo - pricing.amountKobo)}</strong></div>}
+          <div><span>Automatic renewal</span><strong>{pricing.renewalAmountKobo === null ? `No · one prepaid ${periodLabel}` : `${nairaFromKobo(pricing.renewalAmountKobo)} every ${periodLabel} until cancelled`}</strong></div>
+        </div>}
+        {!selectedPrice?.available && !hasCoupon && <p>Use an eligible coupon or contact billing support. The regular price can’t be paid online right now.</p>}
+        <label><input type="checkbox" checked={billingAccepted} disabled={busy !== null || approval === null} onChange={(event) => setAcceptedPricing(event.target.checked ? approval : null)} /><span>I accept the <Link href="/legal/billing" target="_blank" rel="noopener">Billing and Refund Terms (opens in a new tab)</Link> and the payment shown above.</span></label>
+        <div className={styles.paymentActions}><button type="button" className={buttonClass.primary} disabled={busy !== null || !billingAccepted} onClick={() => { if (pricing && approval !== null) void checkout(selectedPlan, pricing, approval); }}>{busy === "checkout" ? "Opening secure checkout…" : "Continue to Paystack"}</button></div>
+      </div>
+    </Panel>}
 
     {overview.renewalSyncPending && <Panel title="Renewal details aren’t ready" description="Your payment is recorded, but we haven’t confirmed the subscription details needed to cancel online." action={<Link href={billingSupportHref} className={buttonClass.secondary}>Get billing help</Link>}><p>If you want to stop your next renewal, contact billing support. Renewal has not been cancelled.</p></Panel>}
     {overview.canCancel && <section className={styles.manage}><div><strong>Cancel renewal</strong><p>This stops future charges. Any remaining paid access lasts through {date(overview.currentPeriodEnd)}.</p></div><button type="button" className={buttonClass.danger} onClick={() => setConfirmCancel(true)} disabled={busy !== null}>Cancel renewal</button></section>}
     <ConfirmDialog open={confirmCancel} onClose={() => setConfirmCancel(false)} onConfirm={() => void cancel()} title="Cancel your renewal?" description="This stops future subscription charges. Your current paid access is not refunded and lasts until the end of the paid period." confirmLabel="Confirm cancellation" busy={busy === "cancel"} />
-    <p className={styles.finePrint}><Link href="/legal/billing">Billing and Refund Terms</Link> · <Link href={billingSupportHref}>Contact billing support</Link></p>
+    <PaymentHistory timezone={timezone} />
+    <p className={styles.finePrint}><Link href="/legal/billing">Billing and Refund Terms</Link> · <Link href={billingSupportHref}>Contact billing support</Link> · <a href={`mailto:${overview.catalog.policy.contactEmail}`}>Email billing</a></p>
   </div>;
+}
+
+function PaymentHistory({ timezone }: { timezone: string }) {
+  const { results, status, loadMore } = usePaginatedQuery(api.billingMoney.payments, {}, { initialNumItems: 10 });
+  const date = new Intl.DateTimeFormat("en-NG", { dateStyle: "medium", timeZone: timezone });
+  return <Panel title="Payment history" description="Confirmed charges, refunds, and payment references for this business.">
+    {status === "LoadingFirstPage" ? <p role="status">Loading payments…</p> : !results.length ? <p>No payments yet.</p> : <ul className={styles.history}>
+      {results.map((payment) => <li key={payment.id}>
+        <div><strong>{nairaFromKobo(payment.amountKobo)} · {payment.status === "failed" ? "Failed" : payment.refundedKobo >= payment.amountKobo ? "Refunded" : "Paid"}</strong><small>{date.format(payment.paidAt)}{payment.couponCode ? ` · Coupon ${payment.couponCode}` : ""}{payment.refundedKobo > 0 && payment.refundedKobo < payment.amountKobo ? ` · ${nairaFromKobo(payment.refundedKobo)} refunded` : ""}{payment.inFlight ? " · Refund being checked" : ""}</small></div>
+        <small>Reference: {payment.reference}</small>
+      </li>)}
+    </ul>}
+    {(status === "CanLoadMore" || status === "LoadingMore") && <button type="button" className={buttonClass.secondary} disabled={status === "LoadingMore"} onClick={() => loadMore(10)}>{status === "LoadingMore" ? "Loading…" : "Show more payments"}</button>}
+  </Panel>;
 }
 
 function clearReference(reference: string) {

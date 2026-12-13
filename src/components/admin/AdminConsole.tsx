@@ -40,9 +40,11 @@ import {
 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { nairaFromKobo as money } from "@/lib/plan-presentation";
 import Brand from "../Brand";
 import DocumentLink from "../DocumentLink";
 import AdminSupportQueue from "./AdminSupportQueue";
+import AdminBilling from "./AdminBilling";
 import styles from "./AdminConsole.module.css";
 
 type RangeDays = 7 | 30 | 90;
@@ -76,6 +78,7 @@ export default function AdminConsole() {
 
   return (
     <div className={styles.shell}>
+      <a className="skip-link" href="#admin-content">Skip to content</a>
       <aside className={`${styles.sidebar} ${mobileOpen ? styles.sidebarOpen : ""}`}>
         <div className={styles.brandRow}>
           <Link href="/admin" className={styles.brand}><Brand compact /><span>Pipelixr</span><em>ADMIN</em></Link>
@@ -99,13 +102,12 @@ export default function AdminConsole() {
         </div>
       </aside>
       {mobileOpen && <button className={styles.backdrop} onClick={() => setMobileOpen(false)} aria-label="Close menu" />}
-      <a className="skip-link" href="#admin-content">Skip to content</a>
       <main id="admin-content" tabIndex={-1} className={styles.main}>
         <header className={styles.topbar}>
           <button className={styles.menuButton} onClick={() => setMobileOpen(true)} aria-label="Open menu"><Menu size={21} /></button>
           <div><span className={styles.eyebrow}>Pipelixr Control Center</span><strong>{navItems.find((item) => item.section === section)?.label}</strong></div>
           <div className={styles.topActions}>
-            <span className={styles.live}><i /> Live</span>
+            {section !== "billing" && <span className={styles.live}><i /> Live</span>}
             <span className={styles.topAvatar}>{initials(session?.user?.name ?? "Admin")}</span>
           </div>
         </header>
@@ -114,7 +116,10 @@ export default function AdminConsole() {
           {section === "learning" && <Learning />}
           {section === "businesses" && <Businesses />}
           {section === "operations" && <Operations />}
-          {section === "billing" && <Billing />}
+          {section === "billing" && <div className={styles.page}>
+            <PageHeading title="Billing" description="Manage what customers pay, help businesses with their subscriptions, and review payments from one place." />
+            <AdminBilling overview={(openBusiness) => <BillingOverview openBusiness={openBusiness} />} verify={(onVerified) => <AdminCodeForm onVerified={onVerified} />} />
+          </div>}
         </div>
       </main>
     </div>
@@ -345,30 +350,35 @@ function Learning() {
   </div>;
 }
 
-function Billing() {
+function BillingOverview({ openBusiness }: { openBusiness: (id: Id<"businesses">) => void }) {
   const [rangeDays, setRangeDays] = useState<RangeDays>(30);
   const data = useQuery(api.admin.billing, { rangeDays });
   if (data === undefined) return <AdminLoading label="Loading billing" embedded />;
   const maxPlanMrr = Math.max(1, ...data.planMix.map((item) => item.mrrKobo));
-  return <div className={styles.page}>
-    <PageHeading title="Billing & revenue" description="Subscription health and verified Paystack payment activity." controls={<RangeControl value={rangeDays} onChange={setRangeDays} />} />
+  return <div className={`${styles.page} ${styles.billingOverview}`}>
+    <div className={styles.headingControls}><RangeControl value={rangeDays} onChange={setRangeDays} /></div>
     {!data.dataComplete && <DataNotice />}
     <section className={styles.metricsGrid}>
       <MetricCard label="Estimated recurring revenue" value={money(data.summary.mrrKobo)} helper="Monthly equivalent of current renewing subscriptions" icon={CircleDollarSign} tone="green" />
-      <MetricCard label="Recorded successful charges" value={money(data.summary.grossKobo)} helper={`${rangeDays} calendar days (UTC); not net settlements`} icon={ArrowUpRight} tone="blue" />
-      <MetricCard label="Active subscriptions" value={number(data.summary.active)} helper="Does not include trials or subscriptions cancelling" icon={Banknote} tone="violet" />
+      <MetricCard label="Payments after confirmed refunds" value={money(data.summary.netKobo)} helper={`${money(data.summary.grossKobo)} in charges less refunds recorded over ${rangeDays} days, before Paystack fees`} icon={ArrowUpRight} tone="blue" />
+      <MetricCard label="Active paid plans" value={number(data.summary.active)} helper="Includes prepaid plans; excludes trials and plans ending" icon={Banknote} tone="violet" />
       <MetricCard label="At risk" value={number(data.summary.pastDue + data.summary.cancelling)} helper={`${data.summary.pastDue} past due · ${data.summary.cancelling} cancelling`} icon={ArrowDownRight} tone="red" />
     </section>
     <section className={styles.billingGrid}>
       <article className={styles.card}><CardHeader title="Revenue by plan" description="Monthly recurring revenue contribution" icon={TrendingUp} /><div className={styles.planBars}>{data.planMix.map((item) => <div key={item.plan}><span><strong>{title(item.plan)}</strong><small>{item.subscriptions} subscriptions</small></span><div><i style={{ width: `${(item.mrrKobo / maxPlanMrr) * 100}%` }} /></div><b>{money(item.mrrKobo)}</b></div>)}{!data.planMix.length && <EmptyState title="No subscriptions yet" description="Plan revenue will appear after the first subscription is created." />}</div></article>
-      <article className={styles.card}><CardHeader title="Subscription health" description="Accounts requiring commercial follow-up" icon={AlertCircle} /><div className={styles.attentionAccounts}>{data.attention.map((item) => <div key={item.id}><span className={styles.entityMini}>{initials(item.businessName)}</span><div><strong>{item.businessName}</strong><small>{title(item.plan)} · {item.periodEnd ? `${item.status === "cancel_at_period_end" ? "Paid period ends" : "Scheduled period end"} ${date(item.periodEnd)}` : "No period end"}</small></div><Badge value={item.status} /></div>)}{!data.attention.length && <HealthyState label="No at-risk subscriptions" />}</div></article>
-      <article className={`${styles.card} ${styles.fullWidth}`}><CardHeader title="Recent payments" description="Latest verified and recorded transactions" icon={WalletCards} /><div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Business</th><th>Amount</th><th>Status</th><th>Channel</th><th>Paid</th></tr></thead><tbody>{data.recentPayments.map((payment) => <tr key={payment.id}><td><strong>{payment.businessName}</strong></td><td className={styles.moneyCell}>{money(payment.amountKobo)}</td><td><Badge value={payment.status} /></td><td>{title(payment.channel ?? "unknown")}</td><td>{dateTime(payment.paidAt)}</td></tr>)}</tbody></table>{!data.recentPayments.length && <EmptyState title="No payments in this period" description="Try a longer date range." />}</div></article>
+      <article className={styles.card}><CardHeader title="Subscriptions to follow up" description="Open a business to review access or help with payment." icon={AlertCircle} /><div className={styles.attentionAccounts}>{data.attention.map((item) => <div key={item.id}><span className={styles.entityMini}>{initials(item.businessName)}</span><div><button type="button" className={styles.secondaryButton} onClick={() => openBusiness(item.businessId)}>{item.businessName}</button><small>{title(item.plan)} · {item.periodEnd ? `${item.status === "cancel_at_period_end" ? "Paid period ends" : "Scheduled period end"} ${date(item.periodEnd)}` : "No period end"}</small></div><Badge value={item.status} /></div>)}{!data.attention.length && <HealthyState label="No at-risk subscriptions" />}</div></article>
+      <article className={`${styles.card} ${styles.fullWidth}`}>
+        <CardHeader title="Recent payments" description="Latest verified and recorded transactions" icon={WalletCards} />
+        {data.recentPayments.length ? <div className={styles.tableWrap} role="region" aria-label="Recent payment results" tabIndex={0}>
+          <table className={styles.table}><thead><tr><th scope="col">Business</th><th scope="col">Amount</th><th scope="col">Status</th><th scope="col">Method</th><th scope="col">Recorded date</th></tr></thead><tbody>{data.recentPayments.map((payment) => <tr key={payment.id}><td><strong>{payment.businessName}</strong></td><td className={styles.moneyCell}>{money(payment.amountKobo)}</td><td><Badge value={payment.status} /></td><td>{title(payment.channel ?? "unknown")}</td><td>{dateTime(payment.paidAt)}</td></tr>)}</tbody></table>
+        </div> : <EmptyState title="No payments in this period" description="Try a longer date range." />}
+      </article>
     </section>
   </div>;
 }
 
 function PageHeading({ title: heading, description, controls }: { title: string; description: string; controls?: ReactNode }) { return <div className={styles.pageHeading}><div><h1>{heading}</h1><p>{description}</p></div>{controls && <div className={styles.headingControls}>{controls}</div>}</div>; }
-function RangeControl({ value, onChange }: { value: RangeDays; onChange: (value: RangeDays) => void }) { return <div className={styles.rangeControl} role="group" aria-label="Reporting range">{([7, 30, 90] as RangeDays[]).map((days) => <button key={days} type="button" aria-pressed={value === days} aria-label={`${days} days`} onClick={() => onChange(days)} className={value === days ? styles.rangeActive : ""}>{days}D</button>)}</div>; }
+function RangeControl({ value, onChange }: { value: RangeDays; onChange: (value: RangeDays) => void }) { return <div className={styles.rangeControl} role="group" aria-label="Reporting range">{([7, 30, 90] as RangeDays[]).map((days) => <button key={days} type="button" aria-pressed={value === days} onClick={() => onChange(days)} className={value === days ? styles.rangeActive : ""}>{days} days</button>)}</div>; }
 function MetricCard({ label, value, helper, icon: Icon, tone }: { label: string; value: string; helper: string; icon: LucideIcon; tone: string }) { return <article className={styles.metricCard} data-tone={tone}><div className={styles.metricIcon}><Icon size={20} /></div><span>{label}</span><strong>{value}</strong><small>{helper}</small></article>; }
 function MiniStat({ label, value, icon: Icon }: { label: string; value: number; icon: LucideIcon }) { return <article className={styles.miniStat}><Icon size={18} /><div><strong>{number(value)}</strong><span>{label}</span></div></article>; }
 function CardHeader({ title: heading, description, icon: Icon }: { title: string; description: string; icon: LucideIcon }) { return <div className={styles.cardHeader}><div><span className={styles.cardIcon}><Icon size={17} aria-hidden="true" /></span><div><h2>{heading}</h2><p>{description}</p></div></div></div>; }
@@ -409,7 +419,6 @@ function initials(value: string) { return value.split(/\s+/).filter(Boolean).sli
 function title(value: string) { return value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
 function compactId(value: string) { return value.length > 24 ? `${value.slice(0, 12)}…${value.slice(-6)}` : value; }
 function number(value: number) { return new Intl.NumberFormat("en-NG").format(value); }
-function money(kobo: number) { return new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", maximumFractionDigits: 0 }).format(kobo / 100); }
 function percent(value: number) { return `${Math.round(value * 100)}%`; }
 function nullablePercent(value: number | null) { return value === null ? "N/A" : percent(value); }
 function signedPercent(value: number | null) { return value === null ? "N/A" : `${value < 0 ? "−" : ""}${Math.abs(Math.round(value * 100))}%`; }

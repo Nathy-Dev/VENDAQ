@@ -9,7 +9,7 @@ import { activeMessageAiEpoch, canProcessInboxMessage, isAiAssistantEnabled } fr
 import { connectionState, metaSyncState, pairingMethod, sessionDocument } from "./lib/validators";
 import type { Doc } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
-import { TRIAL_DAYS } from "./lib/billingPlans";
+import { newTrial } from "./lib/billingSettings";
 import { workspaceIsReadOnly } from "./lib/billingAccess";
 import { recordBusinessActivity, recordConnectionTransition } from "./productAnalytics";
 
@@ -49,7 +49,7 @@ export const createBusiness = mutation({
     for (const acceptance of legalAcceptances) if (!acceptance.businessId) await ctx.db.patch(acceptance._id, { businessId });
     await ctx.db.insert("businessProductMetrics", { businessId, businessCreatedAt: now, createdAt: now, updatedAt: now });
     await recordBusinessActivity(ctx, businessId, now);
-    await ctx.db.insert("businessSubscriptions", { businessId, provider: "paystack", plan: "growth", billingInterval: "monthly", status: "trialing", currency: "NGN", amountKobo: 0, trialStartedAt: now, trialEndsAt: now + TRIAL_DAYS * 86_400_000, currentPeriodStart: now, currentPeriodEnd: now + TRIAL_DAYS * 86_400_000, cancelAtPeriodEnd: false, createdAt: now, updatedAt: now });
+    await ctx.db.insert("businessSubscriptions", { businessId, ...await newTrial(ctx, now) });
     return businessId;
   },
 });

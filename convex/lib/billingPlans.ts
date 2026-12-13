@@ -1,10 +1,8 @@
-import type { BillingInterval, PurchasablePlan } from "./billingCatalog";
+import type { BillingInterval, BillingPlan } from "./billingCatalog";
 
-export { BILLING_PLANS, TRIAL_DAYS, TRIAL_ASSISTED_CONVERSATIONS, amountFor } from "./billingCatalog";
+export { BILLING_PLANS, TRIAL_DAYS, TRIAL_ASSISTED_CONVERSATIONS, PAYMENT_GRACE_DAYS, amountFor } from "./billingCatalog";
 export type { BillingInterval, BillingPlan } from "./billingCatalog";
-export const PAYMENT_GRACE_DAYS = 7;
-
-export function planCodeFor(plan: PurchasablePlan, interval: BillingInterval): string {
+export function planCodeFor(plan: BillingPlan, interval: BillingInterval): string {
   const key = `PAYSTACK_PLAN_${plan.toUpperCase()}_${interval.toUpperCase()}`;
   const value = process.env[key];
   if (!value || !/^PLN_[A-Za-z0-9]+$/.test(value)) throw new Error("BILLING_PLAN_NOT_CONFIGURED");

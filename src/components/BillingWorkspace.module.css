@@ -5,12 +5,22 @@
 .warning p { margin-top: 4px; font-size: 12px; line-height: 1.6; }
 .controls { display: flex; justify-content: center; }
 .checkoutDisclosure { display: grid; gap: 8px; padding: 17px 19px; border: 1px solid var(--dash-border); border-radius: 10px; background: #fff; }
-.checkoutDisclosure strong { font-size: 13px; }
-.checkoutDisclosure p { color: var(--dash-text-muted); font-size: 11px; line-height: 1.65; }
-.checkoutDisclosure label { display: flex; align-items: flex-start; gap: 9px; color: #3e4a46; font-size: 12px; line-height: 1.55; }
+.checkoutDisclosure strong { font-size: 14px; }
+.checkoutDisclosure p { color: var(--dash-text-muted); font-size: 13px; line-height: 1.6; }
+.checkoutDisclosure label { display: flex; align-items: flex-start; gap: 9px; color: #3e4a46; font-size: 14px; line-height: 1.5; }
 .checkoutDisclosure input { width: 16px; height: 16px; margin-top: 2px; flex: 0 0 auto; }
 .checkoutDisclosure a, .finePrint a { color: var(--dash-accent); text-decoration: underline; text-underline-offset: 2px; }
-.planGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
+.planGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 252px), 1fr)); gap: 18px; align-items: stretch; }
+.couponForm { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.couponForm .couponLabel { display: grid; flex: 1 1 180px; gap: 4px; }
+.couponForm .couponLabel input { width: 100%; min-width: 0; height: 44px; border: 1px solid #8a9891; border-radius: 7px; padding: 8px 10px; background: #fff; }
+.couponForm button, .paymentActions button { min-height: 44px; }
+.checkoutTotals { display: grid; gap: 8px; margin-block: 8px; font-size: 14px; }
+.checkoutTotals > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--dash-border); padding-bottom: 7px; }
+.history { display: grid; gap: 10px; padding: 0; list-style: none; }
+.history li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 14px; padding-block: 10px; border-bottom: 1px solid var(--dash-border); }
+.history li > div { display: grid; gap: 4px; }
+.history small { color: var(--dash-text-muted); overflow-wrap: anywhere; }
 .paymentActions { display: flex; flex-wrap: wrap; gap: 10px; }
 .planGrid > section { display: flex; flex-direction: column; }
 .planGrid > section > div:last-child { display: flex; flex-direction: column; flex: 1; }

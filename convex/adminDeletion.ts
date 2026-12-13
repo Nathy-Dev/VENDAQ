@@ -3,6 +3,7 @@ import { internalMutation, internalQuery } from "./_generated/server";
 import { components, internal } from "./_generated/api";
 import { adminFactorFingerprint, canDeleteAsAdmin, requireAdmin } from "./lib/adminAuthorization";
 import { openCheckout, subscriptionMayRenew } from "./lib/billingAccess";
+import { settleCoupon } from "./lib/billingSettings";
 
 export const claimApproval = internalMutation({
   args: { businessId: v.id("businesses"), confirmation: v.string() },
@@ -71,6 +72,9 @@ export const beginAccountDeletion = internalMutation({
     const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (builder) => builder.eq("businessId", business._id)).unique();
     if (await openCheckout(ctx, business._id, now)) throw new ConvexError({ code: "BILLING_CHECKOUT_REVIEW_REQUIRED" });
     if (subscriptionMayRenew(subscription)) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
+    for (const status of ["submitting", "pending", "review"] as const) {
+      if (await ctx.db.query("billingRefunds").withIndex("by_business_status", (index) => index.eq("businessId", business._id).eq("status", status)).first()) throw new ConvexError({ code: "BILLING_REFUND_REVIEW_REQUIRED" });
+    }
     await ctx.db.patch(business._id, { foundationVersion: 0, killSwitch: true, aiEnabled: false, customerAutoReplyEnabled: false, groupAutoReplyEnabled: false, whatsappStatus: "disconnected" });
     const session = await ctx.db.query("whatsappSessions").withIndex("by_business", (builder) => builder.eq("businessId", business._id)).unique();
     if (session?.provider === "meta") {
@@ -94,7 +98,9 @@ export const beginAccountDeletion = internalMutation({
 });
 
 const deletionTables = [
+  "billingRefunds", "billingDisputes", "billingAdminHistory",
   "customers", "contactAliases", "orders", "inventory", "interactions", "statuses", "statusViews", "automations", "followUpTasks", "messageTemplates", "automationRuns", "actionOutcomes", "sellerActionEvents", "revenueAttributions", "aiActivityLog", "managedGroups", "assistantDispatches", "dailySnapshots", "disconnectionAlerts", "inboundEvents", "communityOpportunities", "handoffEvents", "knowledgeSuggestions", "privacySuppressions", "legalAcceptances", "communicationConsents", "privacyRequests", "complianceAudit", "deletionJobs", "deliveryReceipts", "statusObservations", "foundationAudit", "businessAiUsage", "billingCheckoutIntents", "billingWebhookEvents", "billingPayments", "billingUsagePeriods", "billingUsageConversations", "missedRevenueOpportunities", "messageLabels", "businessKnowledge", "customerMemories", "conversationCommitments", "paymentProofs", "commerceExceptions", "ownerRescueRequests", "negotiationPolicies", "leadQualifications", "conversationOutcomes", "businessProductMetrics", "businessActivityWeeks", "responseTimeSamples", "assistantReplyFeedback", "connectionIncidents", "supportRequests",
+  "billingCouponClaims",
 ] as const;
 
 export const deleteAccountBatch = internalMutation({
@@ -110,6 +116,9 @@ export const deleteAccountBatch = internalMutation({
         const table = deletionTables[phase];
         const records = await ctx.db.query(table).withIndex("by_business", (builder) => builder.eq("businessId", job.businessId)).take(25);
         for (const record of records) {
+          if (table === "billingCheckoutIntents" && "couponClaimId" in record && record.couponClaimId && "reference" in record && "billingInterval" in record) {
+            await settleCoupon(ctx, record, false);
+          }
           if (table === "followUpTasks" && "scheduledFunctionId" in record && typeof record.scheduledFunctionId === "string") {
             const scheduledId = ctx.db.system.normalizeId("_scheduled_functions", record.scheduledFunctionId);
             const scheduled = scheduledId ? await ctx.db.system.get(scheduledId) : null;

@@ -1,12 +1,12 @@
-import { BILLING_PLANS, type PurchasablePlan } from "../../convex/lib/billingCatalog";
+import type { BillingPlan, PlanBenefits } from "../../convex/lib/billingCatalog";
 
-export const planDescriptions: Record<PurchasablePlan, string> = {
-  starter: "For sellers who want an organized inbox and AI-assisted drafts they can review.",
-  growth: "For sellers who want lead qualification and more control over assisted replies.",
+export const planDescriptions: Record<BillingPlan, string> = {
+  starter: "For sellers getting their inbox and follow-ups organized.",
+  growth: "For sellers handling more conversations as their business grows.",
+  scale: "For busy businesses that need room for more customer conversations.",
 };
 
-export function planFeatures(planKey: PurchasablePlan) {
-  const plan = BILLING_PLANS[planKey];
+export function planFeatures(plan: PlanBenefits) {
   return [
     "1 connected WhatsApp number",
     "Lead capture, sales actions, and recorded orders",
@@ -16,5 +16,5 @@ export function planFeatures(planKey: PurchasablePlan) {
 }
 
 export function nairaFromKobo(amount: number) {
-  return new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", maximumFractionDigits: 0 }).format(amount / 100);
+  return new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", minimumFractionDigits: amount % 100 ? 2 : 0, maximumFractionDigits: 2 }).format(amount / 100);
 }

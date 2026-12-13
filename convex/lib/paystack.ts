@@ -1,4 +1,5 @@
 import { sha256 } from "./crypto";
+import type { BillingInterval } from "./billingCatalog";
 
 const PAYSTACK_BASE_URL = "https://api.paystack.co";
 export const paystackRequestTimeoutMs = 15_000;
@@ -7,6 +8,16 @@ export type ProviderObject = Record<string, unknown>;
 
 export function providerObject(value: unknown): ProviderObject {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as ProviderObject : {};
+}
+
+export function paystackInterval(interval: BillingInterval) {
+  return interval === "annual" ? "annually" : "monthly";
+}
+
+export function paystackPlanMatches(plan: ProviderObject, code: string, amountKobo: number, interval: BillingInterval) {
+  return /^PLN_[A-Za-z0-9]+$/.test(code) && plan.plan_code === code && plan.is_deleted !== true && plan.is_archived !== true
+    && plan.amount === amountKobo && plan.currency === "NGN" && plan.interval === paystackInterval(interval)
+    && (plan.invoice_limit === undefined || plan.invoice_limit === null || plan.invoice_limit === 0);
 }
 
 export async function paystackFacts(data: ProviderObject) {
@@ -49,7 +60,7 @@ export function paystackCheckoutUrl(value: unknown): string | null {
   return null;
 }
 
-export async function paystackRequest(path: string, init?: { method?: "GET" | "POST"; body?: Record<string, unknown> }): Promise<ProviderObject> {
+export async function paystackRequest(path: string, init?: { method?: "GET" | "POST" | "PUT"; body?: Record<string, unknown> }): Promise<ProviderObject> {
   const response = await fetch(`${PAYSTACK_BASE_URL}${path}`, {
     method: init?.method ?? "GET",
     redirect: "error", signal: AbortSignal.timeout(paystackRequestTimeoutMs),
@@ -63,6 +74,29 @@ export async function paystackRequest(path: string, init?: { method?: "GET" | "P
   const payload = await response.json().catch(() => null) as ProviderObject | null;
   if (!response.ok || payload?.status !== true) throw new Error(`PAYSTACK_REQUEST_FAILED:${response.status}`);
   return payload;
+}
+
+export function paystackNumericId(value: unknown) {
+  const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
+  return typeof id === "string" && /^[1-9]\d{0,23}$/.test(id) ? id : undefined;
+}
+
+export function paystackCasePaymentFacts(data: ProviderObject) {
+  const transaction = providerObject(data.transaction);
+  return { transactionId: paystackNumericId(transaction.id ?? data.transaction ?? data.transaction_id), reference: safeProviderString(transaction.reference ?? data.transaction_reference, 120) };
+}
+
+export function paystackRefundFacts(data: ProviderObject, eventType?: string) {
+  const status = data.status ?? eventType?.split(".")[1];
+  const state = status === "processed" ? "processed" as const : status === "failed" ? "failed" as const :
+    status === "needs-attention" || status === "needs_attention" ? "review" as const :
+    ["pending", "processing", "queued"].includes(String(status)) ? "pending" as const : undefined;
+  return {
+    ...paystackCasePaymentFacts(data), refundId: paystackNumericId(data.id ?? data.refund_id), state,
+    amountKobo: typeof data.amount === "number" && Number.isSafeInteger(data.amount) && data.amount > 0 ? data.amount : undefined,
+    currency: safeProviderString(data.currency, 8), merchantNote: safeProviderString(data.merchant_note, 200),
+    processedAt: paystackTimestamp(data.refunded_at ?? data.updatedAt ?? data.updated_at),
+  };
 }
 
 export function safeProviderString(value: unknown, maximum = 200): string | undefined {

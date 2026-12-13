@@ -1,21 +1,23 @@
 import { ConvexError, v } from "convex/values";
-import { action, internalAction, internalMutation, internalQuery, query } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireIdentity } from "./lib/authorization";
-import { billingAccess, openCheckout, subscriptionMayRenew } from "./lib/billingAccess";
-import { amountFor, PAYMENT_GRACE_DAYS, periodEndFrom, planCodeFor, siteUrl } from "./lib/billingPlans";
-import { PURCHASABLE_PLANS, type BillingInterval, type PurchasablePlan } from "./lib/billingCatalog";
+import { billingAccess, complimentaryAccess, openCheckout, subscriptionMayRenew } from "./lib/billingAccess";
+import { periodEndFrom, siteUrl } from "./lib/billingPlans";
+import { BILLING_INTERVALS, BILLING_PLAN_KEYS, type CheckoutPricing } from "./lib/billingCatalog";
+import { benefitsFor, billingFailure, billingPolicyFor, catalogFor, checkoutOffer, recordBillingChange, settleCoupon } from "./lib/billingSettings";
+import { billingInterval, billingPlan, checkoutPricing } from "./lib/billingValidators";
+import { requireAdmin, requireRecentBillingAdmin } from "./lib/adminAuthorization";
 import { decryptSecret, encryptSecret, identityDigest, sha256 } from "./lib/crypto";
-import { paystackCheckoutUrl, paystackConfigured, paystackFacts, paystackRequest, paystackRequestTimeoutMs, providerObject } from "./lib/paystack";
+import { paystackCheckoutUrl, paystackConfigured, paystackFacts, paystackPlanMatches, paystackRequest, paystackRequestTimeoutMs, providerObject } from "./lib/paystack";
 import { hasCurrentLegalAcceptance } from "./lib/compliance";
 import { aiAssistantPatch } from "./lib/inboxAi";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 
-const purchasablePlan = v.union(v.literal("starter"), v.literal("growth"));
-const billingInterval = v.union(v.literal("monthly"), v.literal("annual"));
 const checkoutState = v.union(v.literal("initializing"), v.literal("pending"), v.literal("completed"), v.literal("failed"), v.literal("expired"));
-const checkoutOption = v.object({ plan: purchasablePlan, billingInterval });
+const checkoutOption = { plan: billingPlan, billingInterval };
+const checkoutResult = v.object({ active: v.boolean(), state: v.union(v.literal("confirmed"), v.literal("pending"), v.literal("closed")) });
 const checkoutHoldMs = 2 * 60_000;
 const bindingWindowMs = 10 * 60_000;
 const bindingRetentionMs = 7 * 86_400_000;
@@ -42,19 +44,6 @@ function requiresPlanChangeSupport(subscription: Doc<"businessSubscriptions"> | 
   ));
 }
 
-function checkoutOptions() {
-  if (!paystackConfigured()) return [];
-  try { siteUrl(); } catch { return []; }
-  const options: { plan: PurchasablePlan; billingInterval: BillingInterval }[] = [];
-  for (const plan of PURCHASABLE_PLANS) {
-    for (const interval of ["monthly", "annual"] as const) {
-      try { planCodeFor(plan, interval); } catch { continue; }
-      options.push({ plan, billingInterval: interval });
-    }
-  }
-  return options;
-}
-
 function cleanEmail(identity: { email?: string }): string {
   const email = identity.email?.trim().toLowerCase();
   if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ConvexError({ code: "BILLING_EMAIL_REQUIRED" });
@@ -72,15 +61,27 @@ function subscriptionByCode(ctx: QueryCtx | MutationCtx, code: string) {
   return ctx.db.query("businessSubscriptions").withIndex("by_provider_subscription", (index) => index.eq("provider", "paystack").eq("providerSubscriptionCode", code)).unique();
 }
 
+export const catalog = query({ args: {}, handler: async (ctx) => await catalogFor(ctx) });
+
+export const previewCheckout = query({
+  args: { ...checkoutOption, couponCode: v.string() },
+  returns: v.union(v.object({ pricing: checkoutPricing }), v.object({ code: v.string() })),
+  handler: async (ctx, args) => {
+    const identity = await requireIdentity(ctx);
+    const business = await ctx.db.query("businesses").withIndex("by_owner", (index) => index.eq("ownerId", identity.subject)).unique();
+    if (!business || business.foundationVersion !== 1) return { code: "BUSINESS_REQUIRED" };
+    try {
+      const { pricing } = await checkoutOffer(ctx, { ...args, businessId: business._id }, Date.now());
+      return { pricing };
+    } catch (error) {
+      if (error instanceof ConvexError && typeof error.data.code === "string") return { code: error.data.code };
+      throw error;
+    }
+  },
+});
+
 export const overview = query({
   args: { now: v.number() },
-  returns: v.union(v.null(), v.object({
-    businessId: v.id("businesses"), plan: v.string(), status: v.string(), billingInterval: v.union(billingInterval, v.null()), amountKobo: v.number(),
-    readOnly: v.boolean(), canUsePaidFeatures: v.boolean(), automation: v.boolean(), assistedConversationsUsed: v.number(), assistedConversationLimit: v.number(),
-    enabledGroupLimit: v.number(), currentPeriodEnd: v.union(v.number(), v.null()), trialEndsAt: v.union(v.number(), v.null()), graceEndsAt: v.union(v.number(), v.null()), usagePeriodEnd: v.union(v.number(), v.null()),
-    cancelAtPeriodEnd: v.boolean(), canCancel: v.boolean(), renewalSyncPending: v.boolean(), requiresPlanChangeSupport: v.boolean(), checkoutOptions: v.array(checkoutOption),
-    checkout: v.union(v.null(), v.object({ reference: v.string(), plan: purchasablePlan, billingInterval, state: v.union(v.literal("pending"), v.literal("initializing")), authorizationUrl: v.union(v.null(), v.string()), expiresAt: v.number() })),
-  })),
   handler: async (ctx, args) => {
     const identity = await requireIdentity(ctx);
     const business = await ctx.db.query("businesses").withIndex("by_owner", (q) => q.eq("ownerId", identity.subject)).unique();
@@ -89,24 +90,26 @@ export const overview = query({
     // This timestamp only controls the reactive display. All mutations,
     // dispatches, quotas, and sweeps independently use trusted server time.
     const displayNow = Number.isFinite(args.now) && args.now > 0 ? args.now : 0;
-    const access = await billingAccess(ctx, business, displayNow);
-    const intent = await openCheckout(ctx, business._id, displayNow || Date.now());
+    const [access, intent, publicCatalog] = await Promise.all([billingAccess(ctx, business, displayNow), openCheckout(ctx, business._id, displayNow || Date.now()), catalogFor(ctx)]);
+    const grant = complimentaryAccess(subscription, displayNow || Date.now());
+    const prepaid = subscription?.billingMode === "prepaid";
     return {
       businessId: business._id, plan: access.plan, status: access.status, billingInterval: subscription?.billingInterval ?? null, amountKobo: subscription?.amountKobo ?? 0,
       readOnly: access.readOnly, canUsePaidFeatures: access.canUsePaidFeatures, automation: access.automation, assistedConversationsUsed: access.assistedConversationsUsed,
-      assistedConversationLimit: access.assistedConversationLimit, enabledGroupLimit: access.enabledGroupLimit, currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
+      assistedConversationLimit: access.assistedConversationLimit, enabledGroupLimit: access.enabledGroupLimit, currentPeriodEnd: grant?.endsAt ?? subscription?.currentPeriodEnd ?? null,
       trialEndsAt: access.trialEndsAt, graceEndsAt: access.graceEndsAt, usagePeriodEnd: access.readOnly ? null : access.periodEnd, cancelAtPeriodEnd: subscription?.cancelAtPeriodEnd ?? false,
       canCancel: Boolean(subscriptionMayRenew(subscription) && subscription?.providerSubscriptionCode && subscription.providerEmailTokenCiphertext),
       renewalSyncPending: subscriptionMayRenew(subscription) && (!subscription?.providerSubscriptionCode || !subscription.providerEmailTokenCiphertext),
-      requiresPlanChangeSupport: requiresPlanChangeSupport(subscription, displayNow || Date.now()), checkoutOptions: checkoutOptions(),
-      checkout: intent && (intent.state === "initializing" || intent.state === "pending") ? { reference: intent.reference, plan: intent.plan, billingInterval: intent.billingInterval, state: intent.state, authorizationUrl: paystackCheckoutUrl(intent.authorizationUrl), expiresAt: intent.expiresAt } : null,
+      requiresPlanChangeSupport: requiresPlanChangeSupport(subscription, displayNow || Date.now()), prepaid, catalog: publicCatalog,
+      checkoutOptions: BILLING_PLAN_KEYS.flatMap((plan) => BILLING_INTERVALS.filter((interval) => publicCatalog.plans[plan].prices[interval].available).map((billingInterval) => ({ plan, billingInterval }))),
+      checkout: intent && (intent.state === "initializing" || intent.state === "pending") ? { reference: intent.reference, plan: intent.plan, billingInterval: intent.billingInterval, amountKobo: intent.amountKobo, prepaid: intent.billingMode === "prepaid", state: intent.state, authorizationUrl: paystackCheckoutUrl(intent.authorizationUrl), expiresAt: intent.expiresAt } : null,
     };
   },
 });
 
 export const prepareCheckout = internalMutation({
-  args: { ownerId: v.string(), reference: v.string(), plan: purchasablePlan, billingInterval, providerPlanCode: v.string(), amountKobo: v.number(), payerKey: v.optional(v.string()) },
-  returns: v.union(v.object({ ready: v.literal(true) }), v.object({ ready: v.literal(false), code: v.union(v.literal("BUSINESS_REQUIRED"), v.literal("PLAN_CHANGE_REQUIRES_SUPPORT"), v.literal("CHECKOUT_IN_PROGRESS"), v.literal("CHECKOUT_REFERENCE_CONFLICT")) })),
+  args: { ownerId: v.string(), reference: v.string(), ...checkoutOption, couponCode: v.optional(v.string()), expectedPricing: v.optional(checkoutPricing), payerKey: v.optional(v.string()) },
+  returns: v.union(v.object({ ready: v.literal(true), pricing: checkoutPricing, providerPlanCode: v.optional(v.string()) }), v.object({ ready: v.literal(false), code: v.string() })),
   handler: async (ctx, args) => {
     const business = await ctx.db.query("businesses").withIndex("by_owner", (q) => q.eq("ownerId", args.ownerId)).unique();
     if (!business || business.foundationVersion !== 1) return { ready: false as const, code: "BUSINESS_REQUIRED" as const };
@@ -122,10 +125,27 @@ export const prepareCheckout = internalMutation({
     }
     const existingReference = await ctx.db.query("billingCheckoutIntents").withIndex("by_reference", (index) => index.eq("reference", args.reference)).unique();
     if (existingReference) return { ready: false as const, code: "CHECKOUT_REFERENCE_CONFLICT" as const };
-    await ctx.db.insert("billingCheckoutIntents", { ...args, businessId: business._id, currency: "NGN", state: "initializing", createdAt: now, expiresAt: now + checkoutHoldMs });
-    return { ready: true as const };
+    const offer = await checkoutOffer(ctx, { ...args, businessId: business._id }, now);
+    const { pricing, providerPlanCode, coupon, billingMode } = offer;
+    if (args.expectedPricing && !samePricing(args.expectedPricing, pricing)) return { ready: false as const, code: "BILLING_REVIEW_PRICE" };
+    const benefits = await benefitsFor(ctx, args.plan);
+    let couponClaimId: Id<"billingCouponClaims"> | undefined;
+    if (coupon) {
+      await ctx.db.patch(coupon._id, { reserved: coupon.reserved + 1 });
+      couponClaimId = await ctx.db.insert("billingCouponClaims", { couponId: coupon._id, businessId: business._id, reference: args.reference, state: "reserved" });
+    }
+    await ctx.db.insert("billingCheckoutIntents", {
+      ownerId: args.ownerId, reference: args.reference, plan: args.plan, billingInterval: args.billingInterval, payerKey: args.payerKey,
+      businessId: business._id, currency: "NGN", providerPlanCode, amountKobo: pricing.amountKobo, benefits, billingMode,
+      couponCode: coupon?.code, couponClaimId, state: "initializing", createdAt: now, expiresAt: now + checkoutHoldMs,
+    });
+    return { ready: true as const, pricing, providerPlanCode };
   },
 });
+
+function samePricing(left: CheckoutPricing, right: CheckoutPricing) {
+  return left.listAmountKobo === right.listAmountKobo && left.amountKobo === right.amountKobo && left.renewalAmountKobo === right.renewalAmountKobo;
+}
 
 export const updateCheckout = internalMutation({
   args: { reference: v.string(), state: v.union(v.literal("pending"), v.literal("failed")), authorizationUrl: v.optional(v.string()), timeoutSeconds: v.optional(v.number()) },
@@ -135,13 +155,16 @@ export const updateCheckout = internalMutation({
     const now = Date.now();
     if (!intent || intent.expiresAt <= now) return false;
     if (intent.state === "initializing" && args.state === "failed") {
+      await settleCoupon(ctx, intent, false);
       await ctx.db.patch(intent._id, { state: "failed" });
     } else if (intent.state === "initializing" && args.state === "pending" && validCheckoutTimeout(args.timeoutSeconds)) {
-      await ctx.db.patch(intent._id, { state: "pending", expiresAt: now + args.timeoutSeconds * 1_000 + paystackRequestTimeoutMs });
+      const expiresAt = now + args.timeoutSeconds * 1_000 + paystackRequestTimeoutMs;
+      await ctx.db.patch(intent._id, { state: "pending", expiresAt, nextReviewAt: expiresAt });
     } else if (intent.state === "pending" && args.state === "pending" && !intent.authorizationUrl && validCheckoutTimeout(args.timeoutSeconds)) {
       const authorizationUrl = paystackCheckoutUrl(args.authorizationUrl);
       if (!authorizationUrl) return false;
-      await ctx.db.patch(intent._id, { authorizationUrl, expiresAt: now + args.timeoutSeconds * 1_000 });
+      const expiresAt = now + args.timeoutSeconds * 1_000;
+      await ctx.db.patch(intent._id, { authorizationUrl, expiresAt, nextReviewAt: expiresAt });
     } else return false;
     return true;
   },
@@ -154,7 +177,8 @@ export const closeCheckout = internalMutation({
     if (!intent || intent.state === "completed") return false;
     if (intent.state === "failed" || intent.state === "expired") return true;
     if (intent.state !== "pending") return false;
-    await ctx.db.patch(intent._id, { state: "expired", authorizationUrl: undefined, accessCode: undefined });
+    await settleCoupon(ctx, intent, false);
+    await ctx.db.patch(intent._id, { state: "expired", authorizationUrl: undefined, accessCode: undefined, nextReviewAt: undefined });
     return true;
   },
 });
@@ -165,6 +189,14 @@ export const checkoutForOwner = internalQuery({
   handler: async (ctx, args) => {
     const intent = await ctx.db.query("billingCheckoutIntents").withIndex("by_reference", (q) => q.eq("reference", args.reference)).unique();
     return intent?.ownerId === args.ownerId ? { state: intent.state, createdAt: intent.createdAt, expiresAt: intent.expiresAt } : null;
+  },
+});
+
+export const checkoutForReview = internalQuery({
+  args: { reference: v.string() },
+  handler: async (ctx, args) => {
+    const intent = await ctx.db.query("billingCheckoutIntents").withIndex("by_reference", (index) => index.eq("reference", args.reference)).unique();
+    return intent ? { state: intent.state, createdAt: intent.createdAt, expiresAt: intent.expiresAt } : null;
   },
 });
 
@@ -204,7 +236,8 @@ async function deferredBindingForPayment(ctx: MutationCtx, bindingKey: string, i
 }
 
 async function applySuccessfulPayment(ctx: MutationCtx, intent: Doc<"billingCheckoutIntents">, facts: SuccessfulPayment) {
-  if (facts.reference !== intent.reference || facts.amountKobo !== intent.amountKobo || facts.currency !== intent.currency || facts.paidAt < intent.createdAt - 5 * 60_000 || facts.paidAt > Date.now() + 5 * 60_000 || (facts.providerPlanCode && facts.providerPlanCode !== intent.providerPlanCode)) throw new Error("BILLING_PAYMENT_MISMATCH");
+  const prepaid = intent.billingMode === "prepaid";
+  if (facts.reference !== intent.reference || facts.amountKobo !== intent.amountKobo || facts.currency !== intent.currency || facts.paidAt < intent.createdAt - 5 * 60_000 || facts.paidAt > Date.now() + 5 * 60_000 || (facts.providerPlanCode && facts.providerPlanCode !== intent.providerPlanCode) || (prepaid && facts.providerSubscriptionCode)) throw new Error("BILLING_PAYMENT_MISMATCH");
   const business = await ctx.db.get(intent.businessId);
   if (!business || business.foundationVersion !== 1 || business.ownerId !== intent.ownerId) throw new Error("BILLING_PAYMENT_MISMATCH");
   if (intent.state === "completed" || !await isNewPayment(ctx, business._id, facts)) return;
@@ -216,13 +249,14 @@ async function applySuccessfulPayment(ctx: MutationCtx, intent: Doc<"billingChec
   if (providerSubscriptionCode && await subscriptionByCode(ctx, providerSubscriptionCode)) throw new Error("BILLING_PAYMENT_MISMATCH");
   const emailToken = facts.providerEmailToken ?? (deferred?.binding ? await decryptSecret(deferred.binding.emailTokenCiphertext, `billing:paystack-deferred:${deferred.binding.subscriptionCode}`) : undefined);
   const emailTokenCiphertext = providerSubscriptionCode && emailToken ? await encryptSecret(emailToken, `billing:${intent.businessId}:paystack-email-token`) : undefined;
-  await ctx.db.insert("billingPayments", { businessId: intent.businessId, provider: "paystack", reference: facts.reference, providerTransactionId: facts.transactionId, amountKobo: facts.amountKobo, currency: "NGN", status: "success", channel: facts.channel, paidAt: facts.paidAt, createdAt: Date.now() });
+  await settleCoupon(ctx, intent, true);
+  await ctx.db.insert("billingPayments", { businessId: intent.businessId, provider: "paystack", reference: facts.reference, providerTransactionId: facts.transactionId, amountKobo: facts.amountKobo, currency: "NGN", status: "success", channel: facts.channel, couponCode: intent.couponCode, paidAt: facts.paidAt, createdAt: Date.now() });
   const periodStart = facts.paidAt;
-  const patch = { provider: "paystack" as const, plan: intent.plan, billingInterval: intent.billingInterval, status: "active" as const, providerPlanCode: intent.providerPlanCode, providerCustomerCode: facts.providerCustomerCode, providerSubscriptionCode, providerEmailTokenCiphertext: emailTokenCiphertext, providerBindingKey, currency: "NGN" as const, amountKobo: intent.amountKobo, currentPeriodStart: periodStart, currentPeriodEnd: periodEndFrom(periodStart, intent.billingInterval), graceEndsAt: undefined, cancelAtPeriodEnd: false, cancelledAt: undefined, lastPaymentAt: facts.paidAt, updatedAt: Date.now() };
+  const patch = { provider: "paystack" as const, plan: intent.plan, billingInterval: intent.billingInterval, status: "active" as const, providerPlanCode: intent.providerPlanCode, providerCustomerCode: facts.providerCustomerCode, providerSubscriptionCode, providerEmailTokenCiphertext: emailTokenCiphertext, providerBindingKey, currency: "NGN" as const, amountKobo: intent.amountKobo, benefits: intent.benefits, billingMode: intent.billingMode, complimentary: undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEndFrom(periodStart, intent.billingInterval), graceEndsAt: undefined, cancelAtPeriodEnd: false, cancelledAt: undefined, lastPaymentAt: facts.paidAt, updatedAt: Date.now() };
   if (existing) await ctx.db.patch(existing._id, patch);
   else await ctx.db.insert("businessSubscriptions", { businessId: intent.businessId, ...patch, createdAt: Date.now() });
   if (deferred) await finishDeferredBinding(ctx, deferred, { businessId: intent.businessId });
-  await ctx.db.patch(intent._id, { state: "completed", authorizationUrl: undefined, accessCode: undefined, completedAt: Date.now() });
+  await ctx.db.patch(intent._id, { state: "completed", authorizationUrl: undefined, accessCode: undefined, nextReviewAt: undefined, completedAt: Date.now() });
 }
 
 async function finishDeferredBinding(ctx: MutationCtx, event: Doc<"billingWebhookEvents">, outcome: { businessId: Id<"businesses"> } | { code: string }) {
@@ -242,7 +276,7 @@ export const reconcileVerifiedPayment = internalMutation({
 });
 
 export const createCheckout = action({
-  args: { plan: purchasablePlan, billingInterval },
+  args: { ...checkoutOption, couponCode: v.optional(v.string()), expectedPricing: checkoutPricing },
   returns: v.object({ reference: v.string(), authorizationUrl: v.string() }),
   handler: async (ctx, args) => {
     const identity = await requireIdentity(ctx);
@@ -251,18 +285,15 @@ export const createCheckout = action({
     }
     const email = cleanEmail(identity);
     const reference = `px-${Date.now().toString(36)}-${crypto.randomUUID().replaceAll("-", "")}`;
-    if (!checkoutOptions().some((option) => option.plan === args.plan && option.billingInterval === args.billingInterval)) throw new ConvexError({ code: "BILLING_UNAVAILABLE" });
-    const providerPlanCode = planCodeFor(args.plan, args.billingInterval);
-    const amountKobo = amountFor(args.plan, args.billingInterval);
     const payerKey = await identityDigest("paystack-payer", email);
-    const prepared = await ctx.runMutation(internal.billing.prepareCheckout, { ownerId: identity.subject, reference, plan: args.plan, billingInterval: args.billingInterval, providerPlanCode, amountKobo, payerKey });
+    const prepared = await ctx.runMutation(internal.billing.prepareCheckout, { ...args, ownerId: identity.subject, reference, payerKey });
     if (!prepared.ready) throw new ConvexError({ code: prepared.code });
+    const { providerPlanCode, pricing: { amountKobo } } = prepared;
     try {
-      const [planPayload, timeoutSeconds] = await Promise.all([paystackRequest(`/plan/${encodeURIComponent(providerPlanCode)}`), fetchCheckoutTimeout()]);
-      const plan = providerObject(planPayload.data);
-      if (plan.is_deleted === true || plan.is_archived === true || plan.plan_code !== providerPlanCode || plan.amount !== amountKobo || plan.currency !== "NGN" || plan.interval !== (args.billingInterval === "annual" ? "annually" : "monthly")) throw new ConvexError({ code: "BILLING_PLAN_MISMATCH" });
+      const [planPayload, timeoutSeconds] = await Promise.all([providerPlanCode ? paystackRequest(`/plan/${encodeURIComponent(providerPlanCode)}`) : null, fetchCheckoutTimeout()]);
+      if (providerPlanCode && !paystackPlanMatches(providerObject(planPayload?.data), providerPlanCode, amountKobo, args.billingInterval)) throw new ConvexError({ code: "BILLING_PLAN_MISMATCH" });
       if (!await ctx.runMutation(internal.billing.updateCheckout, { reference, state: "pending", timeoutSeconds })) throw new ConvexError({ code: "BILLING_UNAVAILABLE" });
-      const payload = await paystackRequest("/transaction/initialize", { method: "POST", body: { email, amount: amountKobo, currency: "NGN", plan: providerPlanCode, channels: ["card"], reference, callback_url: `${siteUrl()}/billing?reference=${encodeURIComponent(reference)}`, metadata: { product: "pipelixr", checkout_reference: reference } } });
+      const payload = await paystackRequest("/transaction/initialize", { method: "POST", body: { email, amount: amountKobo, currency: "NGN", ...(providerPlanCode ? { plan: providerPlanCode } : {}), channels: ["card"], reference, callback_url: `${siteUrl()}/billing?reference=${encodeURIComponent(reference)}`, metadata: { product: "pipelixr", checkout_reference: reference } } });
       const providerData = providerObject(payload.data);
       const authorizationUrl = paystackCheckoutUrl(providerData.authorization_url);
       if (!authorizationUrl || providerData.reference !== reference) throw new ConvexError({ code: "BILLING_UNAVAILABLE" });
@@ -277,28 +308,74 @@ export const createCheckout = action({
 
 export const verifyCheckout = action({
   args: { reference: v.string() },
-  returns: v.object({ active: v.boolean(), state: v.union(v.literal("confirmed"), v.literal("pending"), v.literal("closed")) }),
+  returns: checkoutResult,
   handler: async (ctx, args): Promise<{ active: boolean; state: "confirmed" | "pending" | "closed" }> => {
     const identity = await requireIdentity(ctx);
     if (!/^px[-_][A-Za-z0-9_-]{1,116}$/.test(args.reference)) throw new ConvexError({ code: "INVALID_REFERENCE" });
     const intent = await ctx.runQuery(internal.billing.checkoutForOwner, { ownerId: identity.subject, reference: args.reference });
     if (!intent) throw new ConvexError({ code: "CHECKOUT_NOT_FOUND" });
+    return await verifyExistingCheckout(ctx, args.reference, intent);
+  },
+});
+
+async function verifyExistingCheckout(ctx: ActionCtx, reference: string, intent: { state: string; createdAt: number; expiresAt: number }): Promise<{ active: boolean; state: "confirmed" | "pending" | "closed" }> {
     if (intent.state === "completed") return { active: true, state: "confirmed" };
     if (intent.state === "initializing") return { active: false, state: "pending" };
-    const payload = await paystackRequest(`/transaction/verify/${encodeURIComponent(args.reference)}`);
+    const payload = await paystackRequest(`/transaction/verify/${encodeURIComponent(reference)}`);
     const { status, ...facts } = await paystackFacts(providerObject(payload.data));
-    if (facts.reference !== args.reference) throw new ConvexError({ code: "PAYMENT_REVIEW_REQUIRED" });
+    if (facts.reference !== reference) throw new ConvexError({ code: "PAYMENT_REVIEW_REQUIRED" });
     if (status !== "success") {
       const now = Date.now();
       const terminal = status === "reversed" || (status === "failed" || status === "abandoned") && now >= intent.expiresAt && now >= intent.createdAt + await fetchCheckoutTimeout() * 1_000;
       if (terminal) {
-        if (await ctx.runMutation(internal.billing.closeCheckout, { reference: args.reference })) return { active: false, state: "closed" };
+        if (await ctx.runMutation(internal.billing.closeCheckout, { reference })) return { active: false, state: "closed" };
       }
       return { active: false, state: "pending" };
     }
     if (facts.amountKobo === undefined || !facts.currency || facts.paidAt === undefined) throw new ConvexError({ code: "PAYMENT_REVIEW_REQUIRED" });
-    const active: boolean = await ctx.runMutation(internal.billing.reconcileVerifiedPayment, { ...facts, reference: args.reference, amountKobo: facts.amountKobo, currency: facts.currency, paidAt: facts.paidAt });
+    const active: boolean = await ctx.runMutation(internal.billing.reconcileVerifiedPayment, { ...facts, reference, amountKobo: facts.amountKobo, currency: facts.currency, paidAt: facts.paidAt });
     return { active, state: active ? "confirmed" : "pending" };
+}
+
+export const reviewExpiredCheckout = internalAction({
+  args: { reference: v.string() }, returns: v.null(),
+  handler: async (ctx, args) => {
+    const intent = await ctx.runQuery(internal.billing.checkoutForReview, args);
+    if (intent?.state === "pending") {
+      try { await verifyExistingCheckout(ctx, args.reference, intent); }
+      catch { return null; }
+    }
+    return null;
+  },
+});
+
+export const recheckPayment = action({
+  args: { reference: v.string() }, returns: checkoutResult,
+  handler: async (ctx, args): Promise<{ active: boolean; state: "confirmed" | "pending" | "closed" }> => {
+    const actor = await requireAdmin(ctx);
+    const reference = args.reference.trim();
+    if (!/^[A-Za-z0-9._=-]{1,120}$/.test(reference)) throw billingFailure("INVALID_REFERENCE");
+    const intent = await ctx.runQuery(internal.billing.checkoutForReview, { reference });
+    const result = intent ? await verifyExistingCheckout(ctx, reference, intent) : await verifyUnmatchedPayment(ctx, reference);
+    await ctx.runMutation(internal.billing.logPaymentReview, { actor: actor.subject, reference, state: result.state });
+    return result;
+  },
+});
+
+async function verifyUnmatchedPayment(ctx: ActionCtx, reference: string) {
+  const payload = await paystackRequest(`/transaction/verify/${encodeURIComponent(reference)}`);
+  const facts = await paystackFacts(providerObject(payload.data));
+  if (facts.reference !== reference) throw billingFailure("PAYMENT_REVIEW_REQUIRED");
+  if (facts.status !== "success") return { active: false, state: "pending" as const };
+  const result = await ctx.runMutation(internal.billing.processWebhook, { ...facts, eventType: "charge.success", eventDigest: `manual:${await sha256(JSON.stringify([reference, Date.now()]))}` });
+  return { active: result.processed, state: result.processed ? "confirmed" as const : "pending" as const };
+}
+
+export const logPaymentReview = internalMutation({
+  args: { actor: v.string(), reference: v.string(), state: v.string() }, returns: v.null(),
+  handler: async (ctx, args) => {
+    await recordBillingChange(ctx, args.actor, "Checked a payment", `Reference ${args.reference} · ${args.state}`);
+    return null;
   },
 });
 
@@ -314,7 +391,7 @@ export const cancellationDetails = internalQuery({
 });
 
 export const markCancellation = internalMutation({
-  args: { subscriptionId: v.id("businessSubscriptions"), subscriptionCode: v.string() },
+  args: { subscriptionId: v.id("businessSubscriptions"), subscriptionCode: v.string(), actor: v.optional(v.string()) },
   returns: v.boolean(),
   handler: async (ctx, args) => {
     const subscription = await ctx.db.get(args.subscriptionId);
@@ -323,17 +400,25 @@ export const markCancellation = internalMutation({
       const now = Date.now();
       await ctx.db.patch(subscription._id, { status: (subscription.currentPeriodEnd ?? 0) > now ? "cancel_at_period_end" : "cancelled", cancelAtPeriodEnd: true, cancelledAt: now, updatedAt: now });
     }
+    if (args.actor) await recordBillingChange(ctx, args.actor, "Stopped automatic renewal", "The current paid period was not refunded or shortened.", subscription.businessId);
     return true;
   },
 });
 
 export const cancelPaystackRenewal = internalAction({
-  args: { subscriptionId: v.id("businessSubscriptions"), businessId: v.id("businesses"), subscriptionCode: v.string(), emailTokenCiphertext: v.string() },
+  args: { subscriptionId: v.id("businessSubscriptions"), businessId: v.id("businesses"), subscriptionCode: v.string(), emailTokenCiphertext: v.string(), actor: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, details) => {
     const emailToken = await decryptSecret(details.emailTokenCiphertext, `billing:${details.businessId}:paystack-email-token`);
-    await paystackRequest("/subscription/disable", { method: "POST", body: { code: details.subscriptionCode, token: emailToken } });
-    if (!await ctx.runMutation(internal.billing.markCancellation, { subscriptionId: details.subscriptionId, subscriptionCode: details.subscriptionCode })) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
+    try {
+      await paystackRequest("/subscription/disable", { method: "POST", body: { code: details.subscriptionCode, token: emailToken } });
+    } catch (error) {
+      try {
+        const remote = providerObject((await paystackRequest(`/subscription/${encodeURIComponent(details.subscriptionCode)}`)).data);
+        if (remote.subscription_code !== details.subscriptionCode || !["non-renewing", "cancelled", "completed"].includes(String(remote.status))) throw error;
+      } catch { throw error; }
+    }
+    if (!await ctx.runMutation(internal.billing.markCancellation, { subscriptionId: details.subscriptionId, subscriptionCode: details.subscriptionCode, actor: details.actor })) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
     return null;
   },
 });
@@ -348,6 +433,29 @@ export const cancelSubscription = action({
     const { alreadyCancelled, ...target } = details;
     if (!alreadyCancelled) await ctx.runAction(internal.billing.cancelPaystackRenewal, target);
     return { cancelAtPeriodEnd: true };
+  },
+});
+
+export const stopBusinessRenewal = action({
+  args: { businessId: v.id("businesses"), subscriptionId: v.id("businessSubscriptions"), expectedUpdatedAt: v.number() }, returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const actor = await requireRecentBillingAdmin(ctx);
+    const target = await ctx.runQuery(internal.billing.adminCancellationDetails, args);
+    if (target) await ctx.runAction(internal.billing.cancelPaystackRenewal, { ...target, actor: actor.subject });
+    return null;
+  },
+});
+
+export const adminCancellationDetails = internalQuery({
+  args: { businessId: v.id("businesses"), subscriptionId: v.id("businessSubscriptions"), expectedUpdatedAt: v.number() },
+  handler: async (ctx, args) => {
+    await requireRecentBillingAdmin(ctx);
+    const [business, subscription] = await Promise.all([ctx.db.get(args.businessId), ctx.db.get(args.subscriptionId)]);
+    if (!business || business.foundationVersion !== 1 || !subscription || subscription.businessId !== business._id) throw billingFailure("BILLING_NOT_FOUND");
+    if (!subscriptionMayRenew(subscription)) return null;
+    if (subscription.updatedAt !== args.expectedUpdatedAt) throw billingFailure("BILLING_SETTINGS_CHANGED");
+    if (!subscription.providerSubscriptionCode || !subscription.providerEmailTokenCiphertext) throw billingFailure("BILLING_PROVIDER_SYNC_PENDING");
+    return { businessId: business._id, subscriptionId: subscription._id, subscriptionCode: subscription.providerSubscriptionCode, emailTokenCiphertext: subscription.providerEmailTokenCiphertext };
   },
 });
 
@@ -380,7 +488,7 @@ export const processWebhook = internalMutation({
       if (args.eventType === "charge.success" && args.status === "success" && intent && args.reference && args.amountKobo !== undefined && args.currency && args.paidAt) {
         await applySuccessfulPayment(ctx, intent, { ...args, reference: args.reference, amountKobo: args.amountKobo, currency: args.currency, paidAt: args.paidAt });
         processed = true;
-      } else if (args.eventType === "charge.success" && args.status === "success" && !intent && subscription && args.reference && args.amountKobo === subscription.amountKobo && args.amountKobo > 0 && args.currency === subscription.currency && args.paidAt && args.paidAt <= now + 5 * 60_000 && subscription.lastPaymentAt !== undefined) {
+      } else if (args.eventType === "charge.success" && args.status === "success" && !intent && subscription && subscription.billingMode !== "prepaid" && args.reference && args.amountKobo === subscription.amountKobo && args.amountKobo > 0 && args.currency === subscription.currency && args.paidAt && args.paidAt <= now + 5 * 60_000 && subscription.lastPaymentAt !== undefined) {
         if (await isNewPayment(ctx, subscription.businessId, { reference: args.reference, transactionId: args.transactionId, amountKobo: args.amountKobo, paidAt: args.paidAt })) {
           if (args.paidAt <= subscription.lastPaymentAt || subscription.cancelAtPeriodEnd || subscription.status === "cancelled" || args.paidAt < (subscription.currentPeriodEnd ?? 0) - 3 * 86_400_000) throw new Error("BILLING_PAYMENT_MISMATCH");
           await ctx.db.insert("billingPayments", { businessId: subscription.businessId, provider: "paystack", reference: args.reference, providerTransactionId: args.transactionId, amountKobo: args.amountKobo, currency: "NGN", status: "success", channel: args.channel, paidAt: args.paidAt, createdAt: now });
@@ -398,10 +506,10 @@ export const processWebhook = internalMutation({
           const previous = await ctx.db.query("billingWebhookEvents").withIndex("by_binding_subscription", (index) => index.eq("binding.subscriptionCode", args.providerSubscriptionCode)).first();
           if (!previous) deferred = { bindingKey, bindingCreatedAt: createdAt, bindingExpiresAt: now + bindingRetentionMs, binding: { subscriptionCode: args.providerSubscriptionCode, amountKobo: args.amountKobo, emailTokenCiphertext: await encryptSecret(args.providerEmailToken, `billing:paystack-deferred:${args.providerSubscriptionCode}`) } };
         } else reviewCode = "BILLING_SUBSCRIPTION_BINDING_REVIEW_REQUIRED";
-      } else if ((args.eventType === "invoice.payment_failed" || args.eventType === "charge.failed" && !intent) && subscription && !subscription.cancelAtPeriodEnd && ["active", "past_due"].includes(subscription.status)) {
+      } else if ((args.eventType === "invoice.payment_failed" || args.eventType === "charge.failed" && !intent) && subscriptionMayRenew(subscription) && subscription && ["active", "past_due"].includes(subscription.status) && (args.paidAt === undefined || args.paidAt > (subscription.lastPaymentAt ?? 0))) {
         const graceEndsAt = subscription.status === "past_due" && subscription.graceEndsAt
           ? subscription.graceEndsAt
-          : now + PAYMENT_GRACE_DAYS * 86_400_000;
+          : now + (await billingPolicyFor(ctx)).graceDays * 86_400_000;
         await ctx.db.patch(subscription._id, { status: "past_due", graceEndsAt, updatedAt: now });
         processed = true;
       } else if ((args.eventType === "subscription.disable" || args.eventType === "subscription.not_renew") && subscription) {
@@ -437,11 +545,27 @@ export const sweep = internalMutation({
         const nextStatus = subscription.cancelAtPeriodEnd ? "cancelled" : "expired";
         await ctx.db.patch(subscription._id, { status: nextStatus, updatedAt: now });
         const business = await ctx.db.get(subscription.businessId);
-        if (business) await ctx.db.patch(business._id, { ...aiAssistantPatch(business, false, now), killSwitch: true, customerAutoReplyEnabled: false, groupAutoReplyEnabled: false });
+        if (business && !complimentaryAccess(subscription, now)) await ctx.db.patch(business._id, { ...aiAssistantPatch(business, false, now), killSwitch: true, customerAutoReplyEnabled: false, groupAutoReplyEnabled: false });
       }
     }
+    const grants = await ctx.db.query("businessSubscriptions").withIndex("by_complimentary_end", (index) => index.gt("complimentary.endsAt", 0).lte("complimentary.endsAt", now)).take(100);
+    for (const subscription of grants) {
+      await ctx.db.patch(subscription._id, { complimentary: undefined, updatedAt: now });
+      const business = await ctx.db.get(subscription.businessId);
+      if (business && (await billingAccess(ctx, business, now)).readOnly) await ctx.db.patch(business._id, { ...aiAssistantPatch(business, false, now), killSwitch: true, customerAutoReplyEnabled: false, groupAutoReplyEnabled: false });
+    }
     const checkoutIntents = await ctx.db.query("billingCheckoutIntents").withIndex("by_state_expiry", (q) => q.eq("state", "initializing").lte("expiresAt", now)).take(100);
-    for (const intent of checkoutIntents) await ctx.db.patch(intent._id, { state: "expired" });
+    for (const intent of checkoutIntents) {
+      await settleCoupon(ctx, intent, false);
+      await ctx.db.patch(intent._id, { state: "expired" });
+    }
+    if (paystackConfigured()) {
+      const pending = await ctx.db.query("billingCheckoutIntents").withIndex("by_state_review", (index) => index.eq("state", "pending").gt("nextReviewAt", 0).lte("nextReviewAt", now)).take(20);
+      for (const intent of pending) {
+        await ctx.db.patch(intent._id, { nextReviewAt: now + (now - intent.createdAt > 86_400_000 ? 24 : 1) * 3_600_000 });
+        await ctx.scheduler.runAfter(0, internal.billing.reviewExpiredCheckout, { reference: intent.reference });
+      }
+    }
     const deferred = await ctx.db.query("billingWebhookEvents").withIndex("by_state_binding_expiry", (index) => index.eq("state", "deferred").lte("bindingExpiresAt", now)).take(100);
     for (const event of deferred) await finishDeferredBinding(ctx, event, { code: "BILLING_SUBSCRIPTION_BINDING_UNMATCHED" });
     return null;

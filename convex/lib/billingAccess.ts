@@ -10,7 +10,12 @@ export async function openCheckout(ctx: DbCtx, businessId: Id<"businesses">, now
 }
 
 export function subscriptionMayRenew(subscription: Doc<"businessSubscriptions"> | null) {
-  return Boolean(subscription && subscription.provider === "paystack" && subscription.amountKobo > 0 && !subscription.cancelAtPeriodEnd);
+  return Boolean(subscription && subscription.provider === "paystack" && subscription.amountKobo > 0 && subscription.billingMode !== "prepaid" && !subscription.cancelAtPeriodEnd);
+}
+
+export function complimentaryAccess(subscription: Doc<"businessSubscriptions"> | null, now: number) {
+  const grant = subscription?.complimentary;
+  return grant && grant.startsAt <= now && grant.endsAt > now ? grant : null;
 }
 
 export type BillingAccess = {
@@ -29,6 +34,8 @@ export type BillingAccess = {
 };
 
 function usageWindow(subscription: Doc<"businessSubscriptions"> | null, now: number) {
+  const grant = complimentaryAccess(subscription, now);
+  if (grant) return annualUsageWindow(grant.startsAt, now);
   // Annual billing still includes a monthly conversation allowance, reset on
   // the purchase-day anniversary rather than granting one quota for the year.
   if (subscription?.billingInterval === "annual" && subscription.currentPeriodStart) return annualUsageWindow(subscription.currentPeriodStart, now);
@@ -42,7 +49,7 @@ function subscriptionAccess(subscription: Doc<"businessSubscriptions"> | null, n
   const trialActive = subscription?.status === "trialing" && (subscription.trialEndsAt ?? 0) > now;
   const paidActive = subscription && (subscription.status === "active" || subscription.status === "cancel_at_period_end") && (subscription.currentPeriodEnd ?? 0) > now;
   const inGrace = subscription?.status === "past_due" && (subscription.graceEndsAt ?? 0) > now;
-  return { trialActive, readOnly: !trialActive && !paidActive && !inGrace };
+  return { trialActive, readOnly: !trialActive && !paidActive && !inGrace && !complimentaryAccess(subscription, now) };
 }
 
 export async function workspaceIsReadOnly(ctx: DbCtx, businessId: Id<"businesses">) {
@@ -58,21 +65,22 @@ export async function billingAccess(ctx: DbCtx, business: Doc<"businesses">, now
   if (!subscription) return { plan: "none", status: "inactive", canUsePaidFeatures: false, readOnly: true, assistedConversationLimit: 0, assistedConversationsUsed: used, enabledGroupLimit: 0, automation: false, periodStart: window.start, periodEnd: window.end, trialEndsAt: null, graceEndsAt: null };
 
   const { trialActive, readOnly } = subscriptionAccess(subscription, now);
-  const entitlement = BILLING_PLANS[subscription.plan];
-  const limit = trialActive ? TRIAL_ASSISTED_CONVERSATIONS : entitlement.assistedConversationLimit;
+  const grant = complimentaryAccess(subscription, now);
+  const entitlement = grant?.benefits ?? subscription.benefits ?? BILLING_PLANS[subscription.plan];
+  const limit = trialActive && !grant && !subscription.benefits ? TRIAL_ASSISTED_CONVERSATIONS : entitlement.assistedConversationLimit;
   const canUsePaidFeatures = !readOnly && used < limit;
   return {
-    plan: trialActive ? "trial" : subscription.plan,
-    status: subscription.status,
+    plan: grant?.plan ?? (trialActive ? "trial" : subscription.plan),
+    status: grant ? "complimentary" : subscription.status,
     canUsePaidFeatures,
     readOnly,
     assistedConversationLimit: limit,
     assistedConversationsUsed: used,
-    enabledGroupLimit: trialActive ? BILLING_PLANS.growth.enabledGroupLimit : entitlement.enabledGroupLimit,
-    automation: trialActive ? true : entitlement.automation,
+    enabledGroupLimit: entitlement.enabledGroupLimit,
+    automation: entitlement.automation,
     periodStart: window.start,
     periodEnd: window.end,
-    trialEndsAt: subscription.trialEndsAt ?? null,
+    trialEndsAt: trialActive && !grant ? subscription.trialEndsAt ?? null : null,
     graceEndsAt: subscription.graceEndsAt ?? null,
   };
 }

@@ -1,6 +1,6 @@
 # Admin dashboard runbook
 
-The admin console is available at `/admin`. Overview, learning and billing are read-only. Operations supports seller replies, and Businesses supports guarded account deletion.
+The admin console is available at `/admin`. Overview and Learning are read-only. Billing manages commercial settings and customer payments. Operations supports seller replies, and Businesses supports guarded account deletion.
 
 ## Access
 
@@ -22,8 +22,24 @@ If `ADMIN_USER_IDS` is absent or empty, the console fails closed for everyone. R
 - Dashboard sessions are bound to the local user record. After deletion, the old session no longer grants access, even if that Google account signs up again. Roll out the Convex functions and Next.js app together; existing sessions require a fresh sign-in once.
 - After deploying the Convex functions and then the web app, existing Google users appear in `users` the next time they sign in with Google. Their workspace ownership does not change.
 - Queries are bounded to protect production database reads. The UI shows a snapshot notice when a safety limit is reached.
-- Customer message bodies, WhatsApp tokens, Paystack secrets, payment references, and provider credentials are never returned.
+- Customer message bodies, WhatsApp tokens, Paystack secrets, cancellation tokens, and card details are not returned. Payment references are visible only where needed in the verified billing console and to the seller who owns the payment. Treat references and operator notes as confidential.
 - The business CSV export is generated in the operator’s browser from the already authorized table data. Keep exports restricted to authorized staff.
+
+## Billing controls
+
+Start at `/admin/billing`:
+
+| To do this | Open |
+| --- | --- |
+| See billing health and open a business that needs attention | **Overview** |
+| Change what new customers pay or what a plan includes | **Plans & prices** |
+| Find a code, create a discount, pause or resume it, or edit its expiry and usage limit | **Coupons** |
+| Find a business, extend access, stop a renewal, or send a card-update email | **Customer billing** |
+| Check a payment, refund it, review an exception, or check a dispute | **Payments & refunds** |
+| Change trial length, trial allowance, time to pay, or billing contact; pause new checkout | **Billing rules** |
+| See who made a change and when | **Change history** |
+
+Check the review message before saving. Refunds and stopping a renewal need an authenticator check from the last five minutes. Confirm the outcome before contacting a customer. A refund does not cancel a subscription; stopping renewal does not issue a refund. Use the [billing runbook](billing-production-runbook.md) for uncertain payments and processor-only workflows.
 
 ## Seller support and reporting
 
@@ -34,7 +50,7 @@ If `ADMIN_USER_IDS` is absent or empty, the console fails closed for everyone. R
 
 ## Verification
 
-Before release, run:
+Before release, set `NEXT_PUBLIC_CONVEX_URL` to `https://local-audit.invalid` in the build environment and run:
 
 ```bash
 npm run typecheck
@@ -44,4 +60,4 @@ npm run build
 npm run test:browser
 ```
 
-Authorization and queue regressions are in `tests/admin.test.ts` and `tests/support.test.ts`. Rehearse the signed-in operator and seller handoff on preview before launch; the local browser smoke only covers signed-out admin access.
+Authorization and billing regressions are in `tests/admin.test.ts`, `tests/support.test.ts`, and `tests/billing-admin.test.ts`. The browser smoke tests signed-out access and selected admin and seller billing workflows with fixtures. Rehearse the real sign-in and operator handoff on preview before launch.

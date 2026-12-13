@@ -1,0 +1,45 @@
+.page, .stack, .card { min-width: 0; display: grid; gap: 18px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 7px; }
+.tabs button { min-height: 44px; border: 1px solid #c7d2df; border-radius: 8px; background: #fff; color: #344258; padding: 8px 14px; font-size: 13px; font-weight: 650; text-align: left; }
+.tabs button[aria-pressed="true"] { background: #eae8ff; border-color: #7467c9; color: #33218c; }
+.card { padding: 20px; background: #fff; border: 1px solid #dbe3ec; border-radius: 12px; color: #1d2a3d; }
+.card h2 { font-size: 18px; font-weight: 700; line-height: 1.35; }
+.card h3 { font-size: 15px; font-weight: 680; }
+.card p, .card small, .help { color: #455468; font-size: 13px; line-height: 1.55; }
+.card header p { margin-top: 4px; max-width: 80ch; }
+.card a:not([class]) { color: #40319f; text-decoration: underline; text-underline-offset: 3px; }
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.form, .field { display: grid; gap: 12px; min-width: 0; }
+.field { align-content: start; gap: 4px; font-size: 13px; font-weight: 650; line-height: 1.4; }
+.field input, .field select, .field textarea { width: 100%; min-height: 44px; min-width: 0; padding: 8px 10px; border: 1px solid #8391a4; border-radius: 7px; color: #142039; background: #fff; font: inherit; font-weight: 500; }
+.field textarea { resize: vertical; }
+.check { display: flex; gap: 9px; align-items: center; font-size: 13px; font-weight: 600; min-height: 36px; }
+.check input { width: 18px; height: 18px; flex: none; accent-color: #4937aa; }
+.primary, .secondary, .danger, .link { display: inline-flex; justify-content: center; align-items: center; min-height: 42px; border: 1px solid #c0cbd8; border-radius: 7px; padding: 8px 13px; background: #fff; color: #2f3e56; font-size: 13px; font-weight: 650; text-decoration: none; line-height: 1.25; }
+.primary { border-color: #4939a5; background: #4939a5; color: #fff; }
+.danger { border-color: #b86d77; color: #8e1931; }
+.link { border-color: transparent; text-decoration: underline; text-underline-offset: 3px; }
+.primary:hover:not(:disabled) { background: #39278c; }
+.secondary:hover:not(:disabled), .tabs button:hover { background: #f1efff; }
+.page button:focus-visible, .page a:focus-visible, .page input:focus-visible, .page select:focus-visible, .page textarea:focus-visible, .page summary:focus-visible { outline: 3px solid #6655bd; outline-offset: 2px; }
+.page button:disabled { opacity: .64; cursor: not-allowed; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row { display: flex; gap: 10px 18px; align-items: center; justify-content: space-between; flex-wrap: wrap; min-width: 0; }
+.row > div { min-width: 0; overflow-wrap: anywhere; }
+.rows { display: grid; list-style: none; margin: 0; padding: 0; gap: 0; }
+.rows > li { padding-block: 13px; border-top: 1px solid #e0e7ef; min-width: 0; overflow-wrap: anywhere; }
+.rows > li:first-child { border-top: 0; }
+.subcard { display: grid; gap: 10px; border: 1px solid #d7e0ea; background: #f7f9fc; border-radius: 8px; padding: 13px; min-width: 0; }
+.subcard > summary { cursor: pointer; font-size: 14px; font-weight: 650; }
+.subcard[open] > summary { margin-bottom: 9px; }
+.flag { display: inline-block; border-radius: 99px; background: #edeafd; padding: 4px 9px; color: #3d2f89; font-size: 12px; font-weight: 650; }
+.flag[data-warning="true"] { background: #fff2d6; color: #704809; }
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); gap: 12px; margin: 0; }
+.summary > div { background: #f6f8fb; border-radius: 8px; padding: 11px; }
+.summary dt { color: #485770; font-size: 12px; font-weight: 600; }
+.summary dd { margin: 3px 0 0; color: #1c2840; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.search { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.search > label { flex: 1 1 215px; }
+.note { border-left: 3px solid #7163be; padding-left: 10px; }
+.small { font-size: 12px; }
+@media (max-width: 520px) { .card { padding: 14px; } .tabs button { flex: 1 1 125px; } }

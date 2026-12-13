@@ -36,7 +36,7 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 ### Verify a release candidate
 
-Run in a checkout with no production `.env.local`. Set `NEXT_PUBLIC_CONVEX_URL` to `https://local-audit.invalid` in the build environment for the isolated, signed-out browser smoke.
+Run in a checkout with no production `.env.local`. Set `NEXT_PUBLIC_CONVEX_URL` to `https://local-audit.invalid` in the build environment for the isolated browser smoke.
 
 ```bash
 npm run lint
@@ -47,7 +47,7 @@ npm exec -- playwright install chromium
 npm run test:browser
 ```
 
-Run type generation and build sequentially; both write `.next`. The smoke starts a loopback server, blocks external browser requests, and does not sign into a real account. To use an installed Chrome instead of downloading Chromium, set `PIPELIXR_BROWSER_CHANNEL=chrome`.
+Run type generation and build sequentially; both write `.next`. The smoke starts a loopback server, blocks external browser requests, and exercises signed-out routes and signed-in billing with local fixtures. It does not use a real sign-in or payment account. To use an installed Chrome instead of downloading Chromium, set `PIPELIXR_BROWSER_CHANNEL=chrome`.
 
 ### Search and link previews
 
