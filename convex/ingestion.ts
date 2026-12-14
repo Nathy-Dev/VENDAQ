@@ -83,7 +83,12 @@ async function enqueueEvent(ctx: MutationCtx, args: Infer<typeof enqueueArgs>, m
     // Never persist a new content copy after this contact requested deletion.
     const payload = suppression ? { kind: "ignored" as const, reason: "CONTACT_DELETED" } : { ...args.payload };
     const eligibleEpoch = payload.kind === "message" && !payload.historical && args.receivedAt !== undefined ? activeMessageAiEpoch(business, Math.min(payload.eventAt, args.receivedAt)) : null;
-    const aiProcessingEpoch = meta ? session.state === "connected" ? eligibleEpoch : null : args.observedAiEpoch === eligibleEpoch ? eligibleEpoch : null;
+    // Meta can deliver a message while activation is still finishing. claimEvent
+    // holds those events until the session connects and applyEvent refuses to
+    // run them before then, so capture the epoch at delivery. Recording null
+    // here permanently disabled every AI processor for messages received during
+    // the connection window, even once the session was connected.
+    const aiProcessingEpoch = meta ? eligibleEpoch : args.observedAiEpoch === eligibleEpoch ? eligibleEpoch : null;
     if (payload.kind === "message" && aiProcessingEpoch === null) delete payload.mediaPayload;
     const eventId = await ctx.db.insert("inboundEvents", { businessId: session.businessId, sessionId: session._id, generation: session.generation, eventKey, correlationId: args.correlationId, payload, ...(identityKey ? { identityKey } : {}), state: "pending", attempts: 0, receivedAt: args.receivedAt ?? now, aiProcessingEpoch, dueAt: now, expiresAt: now + foundationPolicy().eventRetentionDays * 86400000 });
     if (args.quarantineCode) {
@@ -104,7 +109,12 @@ export const enqueueMeta = internalMutation({
   returns: v.null(),
   handler: async (ctx, { events, ...source }) => {
     const session = await ctx.db.get(source.sessionId);
-    if (session?.provider !== "meta" || session.generation !== source.generation || !["pending", "connected"].includes(session.state)) return null;
+    if (session?.provider !== "meta" || session.generation !== source.generation || !["pending", "connected"].includes(session.state)) {
+      // Signed Meta deliveries used to disappear here without a trace, which
+      // made "Meta says it delivered" indistinguishable from "Pipelixr lost it".
+      console.warn("meta_webhook_session_inactive", { correlationId: source.correlationId, sessionId: source.sessionId, state: session?.state });
+      return null;
+    }
     if ((await ctx.db.get(session.businessId))?.foundationVersion !== 1) return null;
     for (const event of events) await enqueueEvent(ctx, { ...source, ...event }, true);
     return null;

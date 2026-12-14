@@ -62,6 +62,7 @@ export const receive = httpAction(async (ctx, request) => {
     return new Response(null, { status: error instanceof Error && error.message === "PAYLOAD_TOO_LARGE" ? 413 : 400, headers: webhookHeaders });
   }
   if (body.object !== "whatsapp_business_account") return new Response(null, { status: 200, headers: webhookHeaders });
+  let retry = false;
   try {
     for (const entry of list(body.entry)) {
       for (const change of list(entry.changes)) {
@@ -76,7 +77,20 @@ export const receive = httpAction(async (ctx, request) => {
         }
         if (!["messages", "smb_message_echoes", "history", "smb_app_state_sync"].includes(String(change.field)) || !metaId(entry.id) || !metaId(phoneId)) continue;
         const source = await ctx.runQuery(internal.metaConnections.source, { wabaId: entry.id, phoneId });
-        if (!source) continue;
+        if (!source) {
+          // Never drop a signed delivery without a trace: without this line an
+          // unbound account is indistinguishable from Meta never delivering.
+          console.warn("meta_webhook_unbound", { correlationId, field: String(change.field), wabaId: entry.id, phoneId });
+          continue;
+        }
+        if (source.state !== "pending" && source.state !== "connected") {
+          console.warn("meta_webhook_session_inactive", { correlationId, sessionId: source.sessionId, state: source.state });
+          continue;
+        }
+        // Activation can still be finishing. The event is deferred until the
+        // session connects, and asking Meta to redeliver keeps a delivery safe
+        // if activation never completes.
+        if (source.state === "pending") retry = true;
         const { sessionId, generation, tokenHash, businessId } = source;
         const events: Event[] = [];
         const identities = new Map<string, string>();
@@ -144,7 +158,7 @@ export const receive = httpAction(async (ctx, request) => {
         await flush();
       }
     }
-    return new Response(null, { status: 200, headers: webhookHeaders });
+    return new Response(null, { status: retry ? 503 : 200, headers: retry ? { ...webhookHeaders, "X-Correlation-ID": correlationId } : webhookHeaders });
   } catch {
     console.warn("meta_webhook_retry", { correlationId });
     return new Response(null, { status: 503, headers: { ...webhookHeaders, "X-Correlation-ID": correlationId } });

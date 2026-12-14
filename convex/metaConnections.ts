@@ -6,8 +6,9 @@ import { recordConnectionTransition } from "./productAnalytics";
 import { requireBusiness } from "./lib/authorization";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "./lib/crypto";
 import { text } from "./lib/events";
-import { exchangeMetaCode, graph, metaId, MetaError, metaSignupConfig, metaSignupConfigValidator, verifyMetaNumber, META_ATTEMPT_MS, META_DISCLOSURE, META_HEALTH_MS } from "./lib/meta";
+import { exchangeMetaCode, graph, metaId, MetaError, metaSignupConfig, metaSignupConfigValidator, verifyMetaNumber, META_ACTIVATION_RECOVERY_MS, META_ATTEMPT_MS, META_DISCLOSURE, META_HEALTH_MS } from "./lib/meta";
 import { canChooseConnectionProvider } from "./lib/policy";
+import { connectionState } from "./lib/validators";
 
 const sessionArgs = { sessionId: v.id("whatsappSessions"), generation: v.number() };
 const attemptArgs = { businessId: v.id("businesses"), attemptHash: v.string() };
@@ -99,21 +100,65 @@ export const stage = internalMutation({
       providerInstanceId: args.phoneId, tokenCiphertext: args.tokenCiphertext, state: "pending", updatedAt: Date.now(),
       meta: session.meta ?? { wabaId: args.wabaId, displayPhone: args.displayPhone, contactsState: "pending", historyState: "pending" },
     });
+    // Embedded Signup can finish on Meta's side while the browser never returns
+    // the callback. Schedule a recovery that completes activation from the
+    // staged token instead of leaving the workspace silently unreachable.
+    await ctx.scheduler.runAfter(META_ACTIVATION_RECOVERY_MS, internal.metaConnections.recover, { sessionId: session._id, generation: session.generation });
     return null;
   },
 });
 
+async function activate(ctx: MutationCtx, args: { sessionId: Doc<"whatsappSessions">["_id"]; generation: number }) {
+  const session = await ctx.db.get(args.sessionId);
+  if (!session || session.provider !== "meta" || session.generation !== args.generation || !["pending", "connected"].includes(session.state)) return false;
+  // Activation is idempotent so recovery and the browser callback can race.
+  if (session.state === "connected") return true;
+  const now = Date.now();
+  await ctx.db.patch(session._id, { state: "connected", operationLeaseUntil: undefined, updatedAt: now, lastError: undefined, lastHealthAt: now, nextHealthAt: now + META_HEALTH_MS });
+  await ctx.db.patch(session.businessId, { whatsappStatus: "connected", whatsappMode: "official" });
+  await recordConnectionTransition(ctx, { businessId: session.businessId, sessionId: session._id, previousState: session.state, currentState: "connected", at: now });
+  await ctx.scheduler.runAfter(0, internal.metaConnections.sync, args);
+  return true;
+}
+
 export const activated = internalMutation({
   args: sessionArgs, returns: v.boolean(),
+  handler: async (ctx, args) => activate(ctx, args),
+});
+
+// Finishes activation when the browser never returned from Embedded Signup but
+// the account was already staged and subscribed. Without this the session stays
+// pending, every webhook is deferred, and the seller receives messages on their
+// phone while the Pipelixr inbox stays empty.
+export const recover = internalAction({
+  args: sessionArgs, returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const session = await ctx.runQuery(internal.foundation.sessionById, { sessionId: args.sessionId });
+    if (!session?.meta || !session.providerInstanceId || session.generation !== args.generation || session.state !== "pending") return null;
+    try {
+      const token = await decryptSecret(session.tokenCiphertext, `business:${session.businessId}:session-token`);
+      const displayPhone = await verifyMetaNumber(token, session.meta.wabaId, session.providerInstanceId);
+      // Re-assert the app subscription so activation cannot succeed without it.
+      const subscribed = await graph(`${session.meta.wabaId}/subscribed_apps`, { method: "POST", token });
+      if (subscribed.success !== true) throw new MetaError("META_SUBSCRIPTION_UNCONFIRMED");
+      await ctx.runMutation(internal.metaConnections.recoverActivate, { ...args, displayPhone });
+    } catch (error) {
+      // A definitive Meta answer ends the attempt; a transport failure is left
+      // for the signup expiry so a transient outage does not strand the number.
+      if (error instanceof MetaError) await ctx.runMutation(internal.metaConnections.setupFailed, { ...args, code: error.code });
+      console.warn("meta_activation_recovery_failed", { sessionId: args.sessionId });
+    }
+    return null;
+  },
+});
+
+export const recoverActivate = internalMutation({
+  args: { ...sessionArgs, displayPhone: v.string() }, returns: v.boolean(),
   handler: async (ctx, args) => {
     const session = await ctx.db.get(args.sessionId);
-    if (!session || session.provider !== "meta" || session.generation !== args.generation || session.state !== "pending") return false;
-    const now = Date.now();
-    await ctx.db.patch(session._id, { state: "connected", operationLeaseUntil: undefined, updatedAt: now, lastError: undefined, lastHealthAt: now, nextHealthAt: now + META_HEALTH_MS });
-    await ctx.db.patch(session.businessId, { whatsappStatus: "connected", whatsappMode: "official" });
-    await recordConnectionTransition(ctx, { businessId: session.businessId, sessionId: session._id, previousState: session.state, currentState: "connected", at: now });
-    await ctx.scheduler.runAfter(0, internal.metaConnections.sync, args);
-    return true;
+    if (!session?.meta || session.state !== "pending" || session.generation !== args.generation) return false;
+    if (session.meta.displayPhone !== args.displayPhone) await ctx.db.patch(session._id, { meta: { ...session.meta, displayPhone: args.displayPhone } });
+    return await activate(ctx, args);
   },
 });
 
@@ -187,13 +232,15 @@ export const offboard = internalMutation({
 
 export const source = internalQuery({
   args: { wabaId: v.string(), phoneId: v.string() },
-  returns: v.union(v.null(), v.object({ ...sessionArgs, businessId: v.id("businesses"), tokenHash: v.string(), displayPhone: v.string(), connected: v.boolean() })),
+  returns: v.union(v.null(), v.object({ ...sessionArgs, businessId: v.id("businesses"), tokenHash: v.string(), displayPhone: v.string(), state: connectionState, connected: v.boolean() })),
   handler: async (ctx, args) => {
     const session = await ctx.db.query("whatsappSessions").withIndex("by_meta_waba", (builder) => builder.eq("meta.wabaId", args.wabaId)).unique();
-    if (!session?.meta || session.providerInstanceId !== args.phoneId || !["pending", "connected"].includes(session.state)) return null;
+    if (!session?.meta || session.provider !== "meta" || session.providerInstanceId !== args.phoneId) return null;
     const business = await ctx.db.get(session.businessId);
     if (business?.foundationVersion !== 1) return null;
-    return { sessionId: session._id, generation: session.generation, businessId: session.businessId, tokenHash: session.tokenHash, displayPhone: session.meta.displayPhone, connected: session.state === "connected" };
+    // Return inactive states too so delivery handling can decide between a
+    // retryable window and a permanent stop, and can record why it dropped.
+    return { sessionId: session._id, generation: session.generation, businessId: session.businessId, tokenHash: session.tokenHash, displayPhone: session.meta.displayPhone, state: session.state, connected: session.state === "connected" };
   },
 });
 
@@ -274,7 +321,12 @@ export const health = internalAction({
     try {
       const token = await decryptSecret(session.tokenCiphertext, `business:${session.businessId}:session-token`);
       const status = await graph(session.providerInstanceId, { token, params: { fields: "is_on_biz_app,platform_type" } });
-      if (status.is_on_biz_app !== true || status.platform_type !== "CLOUD_API") throw new MetaError("META_COEXISTENCE_REQUIRED");
+      // Only an explicit contradiction proves coexistence ended. A partial or
+      // missing field is not proof, and disconnecting here would permanently
+      // drop webhooks — the "connected in Pipelixr but the inbox is empty"
+      // failure this check is meant to prevent.
+      if (status.is_on_biz_app === false || (typeof status.platform_type === "string" && status.platform_type !== "CLOUD_API")) throw new MetaError("META_COEXISTENCE_REQUIRED");
+      if (status.is_on_biz_app !== true || status.platform_type !== "CLOUD_API") console.warn("meta_health_unconfirmed", { sessionId: args.sessionId });
       await ctx.runMutation(internal.metaConnections.healthResult, { ...args, stopSending: false });
     } catch (error) {
       const code = error instanceof MetaError ? error.code : "META_HEALTH_UNAVAILABLE";

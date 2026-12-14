@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
-import { decryptSecret } from "../convex/lib/crypto";
+import { decryptSecret, encryptSecret, sha256 } from "../convex/lib/crypto";
 import { createHarness, drain, registeredGoogle, tenant, type Harness } from "./harness";
 
 const secret = "synthetic-meta-signing-secret";
@@ -68,6 +68,20 @@ async function connect(harness: Harness, owner?: Awaited<ReturnType<typeof selle
 }
 
 function awaitableSellerPlaceholder(): Awaited<ReturnType<typeof seller>> | undefined { return undefined; }
+
+// Mirrors the provider hand-off after Embedded Signup returns: the account is
+// staged and subscribed, but activation and the browser callback have not
+// happened yet.
+async function stageSignup(source: Awaited<ReturnType<typeof seller>>) {
+  const attempt = await source.owner.action(api.metaConnections.begin, { businessId: source.businessId, accepted: true });
+  const attemptHash = await sha256(attempt);
+  const operation = await source.owner.mutation(internal.metaConnections.claim, { businessId: source.businessId, attemptHash });
+  await source.owner.mutation(internal.metaConnections.stage, {
+    businessId: source.businessId, attemptHash, wabaId, phoneId, displayPhone: "+2348020000000",
+    tokenCiphertext: await encryptSecret(token, `business:${source.businessId}:session-token`),
+  });
+  return operation;
+}
 
 async function conversation(source: Awaited<ReturnType<typeof seller>>) {
   const contacts = await source.owner.query(api.foundation.customers, { businessId: source.businessId });
@@ -298,5 +312,58 @@ describe("Meta WhatsApp Coexistence", () => {
     expect(await source.owner.query(api.foundation.workspace)).toMatchObject({ state: "error", lastError: "META_SIGNUP_EXPIRED", canChooseConnectionProvider: true });
     await expect(source.owner.action(api.metaConnections.complete, { businessId: source.businessId, attempt, code: "mock-exchange-code", wabaId, phoneId })).rejects.toThrow("META_SIGNUP_EXPIRED");
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps deliveries that arrive before activation and runs AI on them once recovery connects", async () => {
+    const harness = createHarness();
+    const source = await seller(harness);
+    await source.owner.mutation(api.businessProfile.setAssistantEnabled, { businessId: source.businessId, enabled: true });
+    vi.setSystemTime(Date.now() + 2_000);
+    const graph = setupGraph();
+    await stageSignup(source);
+
+    // The seller already receives the message on their phone, so Meta delivers
+    // it while Pipelixr is still finishing activation. The delivery must be
+    // retryable rather than acknowledged and lost.
+    expect((await post(harness, inbound())).status).toBe(503);
+    const queued = await harness.run((ctx) => ctx.db.query("inboundEvents").first());
+    expect(queued).toMatchObject({ state: "pending" });
+    // The epoch is captured at delivery; nulling it here disabled every AI path.
+    expect(queued?.aiProcessingEpoch).not.toBeNull();
+    expect(await source.owner.query(api.foundation.customers, { businessId: source.businessId })).toEqual([]);
+
+    // Embedded Signup finished on Meta's side but the browser never returned the
+    // callback, so the scheduled recovery (not drain: the signup-expiry timer
+    // fires in the same fake-timer pass) finishes activation.
+    const staged = await harness.query(internal.foundation.sessionByBusiness, { businessId: source.businessId });
+    await harness.action(internal.metaConnections.recover, { sessionId: staged!._id, generation: staged!.generation });
+    expect(await source.owner.query(api.foundation.workspace)).toMatchObject({ state: "connected" });
+    expect(graph.mock.calls.filter(([input]) => String(input).includes("/subscribed_apps"))).toHaveLength(1);
+
+    // The retry Meta issued for the delivery now applies against the live session.
+    await harness.action(internal.ingestion.runEvent, { eventId: queued!._id });
+
+    const args = await conversation(source);
+    expect(await source.owner.query(api.foundation.messages, args)).toEqual([expect.objectContaining({ role: "customer", text: "Is this available?" })]);
+    const interaction = await harness.run((ctx) => ctx.db.query("interactions").first());
+    expect(interaction?.aiProcessingEpoch).not.toBeNull();
+    expect(interaction).toMatchObject({ classifierLabel: "buying_signal", classifierVersion: "keyword-v1" });
+  });
+
+  it("stays connected when the health check returns a partial account status", async () => {
+    const harness = createHarness();
+    const source = await connect(harness);
+    vi.mocked(fetch).mockReset().mockImplementation(async (input) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.endsWith(`/${phoneId}`)) return Response.json({ id: phoneId });
+      if (pathname.endsWith("/smb_app_data")) return Response.json({ request_id: "request-1" });
+      throw new Error("Unexpected Graph request");
+    });
+    const session = await harness.query(internal.foundation.sessionByBusiness, { businessId: source.businessId });
+    await harness.action(internal.metaConnections.health, { sessionId: session!._id, generation: session!.generation });
+    expect(await source.owner.query(api.foundation.workspace)).toMatchObject({ state: "connected" });
+    await post(harness, inbound());
+    await drain(harness);
+    await conversation(source);
   });
 });
