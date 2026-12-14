@@ -10,7 +10,7 @@ import { api } from "../../convex/_generated/api";
 import { displayIdentity, formatDate, initials, titleCase, whatsappLink } from "@/lib/workspace-ui";
 import type { LabelEntry, MessageClass, Workspace, WorkspaceContact } from "@/types/workspace";
 import type { Id } from "../../convex/_generated/dataModel";
-import { buttonClass, EmptyState, PageHeader, Pill, Segmented } from "./dashboard-ui";
+import { buttonClass, EmptyState, Pill, Segmented } from "./dashboard-ui";
 import { ConfirmDialog, LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
 import styles from "./FoundationWorkspace.module.css";
 import MetaWhatsAppReply from "./MetaWhatsAppReply";
@@ -94,7 +94,7 @@ const inboxTabFromParam = (value: string | null): InboxTab => value === "opportu
 
 export default function WorkspaceInbox({ workspace }: { workspace: Workspace }) {
   return (
-    <Suspense fallback={<><PageHeader title="Your inbox" description="Conversations, opportunities, and business insights in one simple place." /><LoadingRows label="Loading conversations" /></>}>
+    <Suspense fallback={<LoadingRows label="Loading conversations" />}>
       <InboxBody workspace={workspace} />
     </Suspense>
   );
@@ -118,12 +118,15 @@ function InboxBody({ workspace }: { workspace: Workspace }) {
     window.history.replaceState(null, "", url);
   }
 
-  return <>
-    <PageHeader title="Your inbox" description="Conversations, opportunities, and business insights in one simple place." />
-    <div className={styles.toolbar}><Segmented label="Inbox view" value={tab} onChange={setTab} options={[{ value: "conversations", label: "Conversations" }, { value: "opportunities", label: "Opportunities" }, { value: "insights", label: "Insights" }, { value: "review", label: "Review" }]} /><Pill dot>{workspace.aiEnabled ? "Live WhatsApp activity" : "AI off · Human-only inbox"}</Pill></div>
+  return <div className={styles.inboxScreen} data-tab={tab}>
+    <div className={styles.inboxHeading}>
+      <h1>Inbox</h1>
+      <Segmented label="Inbox view" value={tab} onChange={setTab} options={[{ value: "conversations", label: "Conversations" }, { value: "opportunities", label: "Opportunities" }, { value: "insights", label: "Insights" }, { value: "review", label: "Review" }]} />
+      <span className={styles.inboxHeadingStatus}><Pill dot>{workspace.aiEnabled ? "Live WhatsApp activity" : "AI off · Human-only inbox"}</Pill></span>
+    </div>
     {!workspace.aiEnabled && <div className={styles.infoBanner}><ShieldCheck size={17} aria-hidden="true" /><p>Messages still arrive without AI analysis. Use WhatsApp to open attachments and reply.</p></div>}
     {tab === "conversations" ? <Conversations workspace={workspace} /> : tab === "opportunities" ? <Opportunities workspace={workspace} /> : tab === "insights" ? <CommunityInsights workspace={workspace} /> : <MessageReview workspace={workspace} />}
-  </>;
+  </div>;
 }
 
 function Conversations({ workspace }: { workspace: Workspace }) {

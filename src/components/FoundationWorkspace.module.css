@@ -261,6 +261,16 @@
 .modal .actions { justify-content: flex-end; margin-top: 24px; }
 /* ── Inbox: chat list + conversation ─────────────────────── */
 
+/* The heading and tabs share one compact row so the conversation card can
+   own the rest of the viewport instead of sitting under a tall page header. */
+.inboxScreen { min-width: 0; }
+.inboxScreen[data-tab="conversations"] { display: flex; flex-direction: column; height: calc(100dvh - 78px); min-height: 460px; }
+.inboxScreen[data-tab="conversations"] > .inbox { flex: 1; height: auto; min-height: 0; }
+.inboxScreen[data-tab="conversations"] > .infoBanner { flex-shrink: 0; margin-bottom: 12px; }
+.inboxHeading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 14px; }
+.inboxHeading h1 { font-size: 21px; font-weight: 650; letter-spacing: -.7px; line-height: 1.2; }
+.inboxHeadingStatus { margin-left: auto; }
+
 .inbox { display: grid; grid-template-columns: 336px minmax(0, 1fr); height: min(760px, calc(100dvh - 210px)); min-height: 480px; border: 1px solid var(--dash-border); border-radius: 14px; overflow: hidden; background: #fff; box-shadow: 0 18px 44px rgb(17 94 70 / 5%); }
 .contactPane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--dash-border); background: #fff; }
 .contactPaneHeader { display: grid; gap: 10px; padding: 16px 14px 10px; border-bottom: 1px solid var(--dash-border); }
@@ -521,6 +531,11 @@
 }
 @media (max-width: 900px) { .settingsLayout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); gap: 18px; } .settingsNav { display: flex; flex-wrap: wrap; } .insightColumns { grid-template-columns: minmax(0, 1fr); } .reviewScreen { grid-template-columns: minmax(0, 1fr); } .reviewAside { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 767px) {
+  .inboxScreen[data-tab="conversations"] { height: calc(100dvh - 174px - env(safe-area-inset-bottom)); min-height: 0; }
+  .inboxScreen[data-tab="conversations"] > .inbox { min-height: 360px; }
+  .inboxHeading { gap: 8px 10px; margin-bottom: 10px; }
+  .inboxHeading h1 { font-size: 19px; }
+  .inboxHeadingStatus { display: none; }
   .inbox { display: block; height: calc(100dvh - 250px - env(safe-area-inset-bottom)); min-height: 420px; }
   .contactPane, .conversation { height: 100%; border-right: 0; }
   .inbox[data-selected="true"] .contactPane { display: none; }
