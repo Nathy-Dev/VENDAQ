@@ -98,6 +98,17 @@ export default defineSchema({
     aiNeverQuotePrice: v.optional(v.boolean()),
     aiNeverSendPaymentLink: v.optional(v.boolean()),
     aiNeverOfferDiscount: v.optional(v.boolean()),
+
+    // ── Appointment booking ──
+    // Ownership of the slots stays with the business owner; the assistant only
+    // offers and confirms times inside these saved rules.
+    appointmentsEnabled: v.optional(v.boolean()),
+    bookingMinNoticeMinutes: v.optional(v.number()),
+    bookingHorizonDays: v.optional(v.number()),
+    bookingSlotStepMinutes: v.optional(v.number()),
+    bookingMaxPerDay: v.optional(v.number()),
+    bookingAutoConfirm: v.optional(v.boolean()),
+    bookingRemindersEnabled: v.optional(v.boolean()),
   }).index("by_owner", ["ownerId"])
     .index("by_whatsapp_status", ["whatsappStatus"])
     .index("by_foundation_version", ["foundationVersion"])
@@ -112,6 +123,7 @@ export default defineSchema({
     businessId: v.id("businesses"),
     name: v.optional(v.string()),
     phone: v.string(), // International format or Group JID
+    email: v.optional(v.string()),
     isGroup: v.optional(v.boolean()),
     groupMetadata: v.optional(v.object({
       owner: v.optional(v.string()),
@@ -1368,4 +1380,152 @@ export default defineSchema({
     scheduledId: v.optional(v.id("_scheduled_functions")),
   }).index("by_business", ["businessId"])
     .index("by_state_updated", ["state", "updatedAt"]),
+
+  bookingServices: defineTable({
+    businessId: v.id("businesses"),
+    name: v.string(),
+    durationMinutes: v.number(),
+    bufferMinutes: v.number(),
+    locationType: v.union(v.literal("in_person"), v.literal("phone"), v.literal("video")),
+    locationDetail: v.optional(v.string()),
+    requiresApproval: v.boolean(),
+    isActive: v.boolean(),
+    sortOrder: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_business", ["businessId", "sortOrder"])
+    .index("by_business_active", ["businessId", "isActive"]),
+
+  bookingAvailability: defineTable({
+    businessId: v.id("businesses"),
+    weekday: v.number(), // 0 = Sunday, 6 = Saturday, in the business timezone
+    startMinute: v.number(),
+    endMinute: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_business", ["businessId", "weekday", "startMinute"])
+    .index("by_business_weekday", ["businessId", "weekday"]),
+
+  bookingIntegrations: defineTable({
+    businessId: v.id("businesses"),
+    provider: v.literal("google_calendar"),
+    state: v.union(v.literal("connected"), v.literal("disconnected"), v.literal("error")),
+    accountEmail: v.optional(v.string()),
+    calendarId: v.string(),
+    calendarName: v.optional(v.string()),
+    refreshTokenCiphertext: v.optional(v.string()),
+    accessTokenCiphertext: v.optional(v.string()),
+    accessTokenExpiresAt: v.optional(v.number()),
+    scope: v.optional(v.string()),
+    connectedAt: v.optional(v.number()),
+    lastSyncAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_business", ["businessId"]),
+
+  bookingOAuthStates: defineTable({
+    stateHash: v.string(),
+    businessId: v.id("businesses"),
+    ownerId: v.string(),
+    expiresAt: v.number(),
+    createdAt: v.number(),
+  }).index("by_state_hash", ["stateHash"])
+    .index("by_expiry", ["expiresAt"])
+    .index("by_business_created", ["businessId", "createdAt"]),
+
+  appointments: defineTable({
+    businessId: v.id("businesses"),
+    customerId: v.id("customers"),
+    conversationId: v.optional(v.id("conversations")),
+    serviceId: v.id("bookingServices"),
+    sourceInteractionId: v.optional(v.id("interactions")),
+    customerName: v.string(),
+    customerPhone: v.string(),
+    customerEmail: v.optional(v.string()),
+    startAt: v.number(),
+    endAt: v.number(),
+    bufferMinutes: v.number(),
+    timezone: v.string(),
+    state: v.union(
+      v.literal("pending_approval"),
+      v.literal("confirmed"),
+      v.literal("cancelled_by_customer"),
+      v.literal("cancelled_by_owner"),
+      v.literal("completed"),
+      v.literal("no_show"),
+    ),
+    source: v.union(v.literal("assistant"), v.literal("owner")),
+    createdBy: v.string(),
+    googleEventId: v.optional(v.string()),
+    googleCalendarId: v.optional(v.string()),
+    googleSyncState: v.union(v.literal("pending"), v.literal("synced"), v.literal("failed"), v.literal("skipped")),
+    googleSyncError: v.optional(v.string()),
+    lastNoticeAt: v.optional(v.number()),
+    lastNoticeError: v.optional(v.string()),
+    rescheduledFromId: v.optional(v.id("appointments")),
+    cancellationReason: v.optional(v.string()),
+    cancelledAt: v.optional(v.number()),
+    completedAt: v.optional(v.number()),
+    notes: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_business_start", ["businessId", "startAt"])
+    .index("by_customer_start", ["customerId", "startAt"])
+    .index("by_conversation", ["conversationId", "createdAt"])
+    .index("by_state_start", ["businessId", "state", "startAt"])
+    .index("by_google_event", ["googleEventId"])
+    .index("by_business_updated", ["businessId", "updatedAt"]),
+
+  bookingSessions: defineTable({
+    businessId: v.id("businesses"),
+    customerId: v.id("customers"),
+    conversationId: v.id("conversations"),
+    serviceId: v.optional(v.id("bookingServices")),
+    state: v.union(
+      v.literal("collecting"),
+      v.literal("slots_offered"),
+      v.literal("awaiting_approval"),
+      v.literal("booked"),
+      v.literal("expired"),
+      v.literal("cancelled"),
+    ),
+    offeredSlots: v.array(v.object({
+      startAt: v.number(),
+      endAt: v.number(),
+      serviceId: v.id("bookingServices"),
+    })),
+    requestedFrom: v.optional(v.number()),
+    requestedTo: v.optional(v.number()),
+    pendingStartAt: v.optional(v.number()),
+    pendingEndAt: v.optional(v.number()),
+    pendingServiceId: v.optional(v.id("bookingServices")),
+    rescheduleFromAppointmentId: v.optional(v.id("appointments")),
+    customerEmail: v.optional(v.string()),
+    appointmentId: v.optional(v.id("appointments")),
+    lastInteractionId: v.optional(v.id("interactions")),
+    expiresAt: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_conversation", ["conversationId"])
+    .index("by_customer_state", ["customerId", "state", "updatedAt"])
+    .index("by_business_updated", ["businessId", "updatedAt"])
+    .index("by_expiry", ["expiresAt"]),
+
+  appointmentReminders: defineTable({
+    businessId: v.id("businesses"),
+    appointmentId: v.id("appointments"),
+    customerId: v.id("customers"),
+    kind: v.union(v.literal("2h"), v.literal("1h"), v.literal("30m"), v.literal("10m")),
+    channel: v.literal("whatsapp"),
+    remindAt: v.number(),
+    state: v.union(v.literal("pending"), v.literal("sent"), v.literal("failed"), v.literal("skipped")),
+    scheduledId: v.optional(v.id("_scheduled_functions")),
+    sentAt: v.optional(v.number()),
+    errorCode: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_appointment", ["appointmentId", "remindAt"])
+    .index("by_state_remind", ["state", "remindAt"])
+    .index("by_business_remind", ["businessId", "remindAt"]),
 });

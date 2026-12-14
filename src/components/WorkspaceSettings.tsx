@@ -17,6 +17,7 @@ import WorkspaceSupport from "./WorkspaceSupport";
 import BusinessAssistantSettings from "./BusinessAssistantSettings";
 import WorkspaceGroups from "./WorkspaceGroups";
 import BusinessKnowledgeSettings from "./BusinessKnowledgeSettings";
+import AppointmentsSettings from "./AppointmentsSettings";
 import PrivacyCenter from "./PrivacyCenter";
 import styles from "./FoundationWorkspace.module.css";
 
@@ -28,6 +29,7 @@ const sections = [
   { value: "connection", label: "Connection" },
   { value: "assistant", label: "AI Assistant" },
   { value: "knowledge", label: "Business knowledge" },
+  { value: "appointments", label: "Appointments" },
   { value: "groups", label: "Groups & communities" },
   { value: "rules", label: "Follow-up rules" },
   { value: "privacy", label: "Privacy center" },
@@ -51,6 +53,7 @@ export default function WorkspaceSettings({ workspace }: { workspace: Workspace 
           {section === "connection" && <ConnectionPanel workspace={workspace} />}
           {section === "assistant" && <BusinessAssistantSettings workspace={workspace} />}
           {section === "knowledge" && <BusinessKnowledgeSettings workspace={workspace} />}
+          {section === "appointments" && <AppointmentsSettings workspace={workspace} />}
           {section === "groups" && <WorkspaceGroups workspace={workspace} />}
           {section === "rules" && <FollowUpRules workspace={workspace} />}
           {section === "privacy" && <PrivacyCenter workspace={workspace} />}

@@ -10,6 +10,7 @@
 
 import type * as admin from "../admin.js";
 import type * as adminDeletion from "../adminDeletion.js";
+import type * as appointments from "../appointments.js";
 import type * as assistantReply from "../assistantReply.js";
 import type * as auth from "../auth.js";
 import type * as billing from "../billing.js";
@@ -34,6 +35,7 @@ import type * as imageAnalysis from "../imageAnalysis.js";
 import type * as ingestion from "../ingestion.js";
 import type * as leadQualification from "../leadQualification.js";
 import type * as lib_adminAuthorization from "../lib/adminAuthorization.js";
+import type * as lib_appointments from "../lib/appointments.js";
 import type * as lib_assistantStyle from "../lib/assistantStyle.js";
 import type * as lib_authEmail from "../lib/authEmail.js";
 import type * as lib_authentication from "../lib/authentication.js";
@@ -52,6 +54,7 @@ import type * as lib_contactPrivacy from "../lib/contactPrivacy.js";
 import type * as lib_crypto from "../lib/crypto.js";
 import type * as lib_events from "../lib/events.js";
 import type * as lib_evolution from "../lib/evolution.js";
+import type * as lib_googleCalendar from "../lib/googleCalendar.js";
 import type * as lib_groq from "../lib/groq.js";
 import type * as lib_groupGovernance from "../lib/groupGovernance.js";
 import type * as lib_inboxAi from "../lib/inboxAi.js";
@@ -85,6 +88,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   admin: typeof admin;
   adminDeletion: typeof adminDeletion;
+  appointments: typeof appointments;
   assistantReply: typeof assistantReply;
   auth: typeof auth;
   billing: typeof billing;
@@ -109,6 +113,7 @@ declare const fullApi: ApiFromModules<{
   ingestion: typeof ingestion;
   leadQualification: typeof leadQualification;
   "lib/adminAuthorization": typeof lib_adminAuthorization;
+  "lib/appointments": typeof lib_appointments;
   "lib/assistantStyle": typeof lib_assistantStyle;
   "lib/authEmail": typeof lib_authEmail;
   "lib/authentication": typeof lib_authentication;
@@ -127,6 +132,7 @@ declare const fullApi: ApiFromModules<{
   "lib/crypto": typeof lib_crypto;
   "lib/events": typeof lib_events;
   "lib/evolution": typeof lib_evolution;
+  "lib/googleCalendar": typeof lib_googleCalendar;
   "lib/groq": typeof lib_groq;
   "lib/groupGovernance": typeof lib_groupGovernance;
   "lib/inboxAi": typeof lib_inboxAi;

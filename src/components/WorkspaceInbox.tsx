@@ -14,6 +14,7 @@ import { buttonClass, EmptyState, Pill, Segmented } from "./dashboard-ui";
 import { ConfirmDialog, LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
 import styles from "./FoundationWorkspace.module.css";
 import MetaWhatsAppReply from "./MetaWhatsAppReply";
+import ConversationAppointments from "./ConversationAppointments";
 
 const messageLabels: { value: MessageClass; label: string }[] = [
   { value: "buying_signal", label: "Buying signal" }, { value: "inquiry", label: "Inquiry" },
@@ -423,6 +424,8 @@ function ConversationDetails({ id, workspace, contact, intelligence, communicati
         {intelligence.qualification.answers.length > 0 && <ul className={styles.detailList}>{intelligence.qualification.answers.map((answer) => <li key={answer.field}><span>{titleCase(answer.field)}</span><strong>{answer.value}</strong></li>)}</ul>}
         {intelligence.qualification.missingFields.length > 0 && <p className={styles.helper}><strong>Still needed:</strong> {intelligence.qualification.missingFields.map(titleCase).join(", ")}</p>}
       </section>}
+
+      {!contact.isGroup && <ConversationAppointments businessId={workspace.businessId} customerId={contact.customerId} timezone={workspace.timezone} />}
 
       {!contact.isGroup && intelligence && (intelligence.memories.length > 0 || intelligence.commitments.length > 0 || intelligence.payments.length > 0) && <section className={styles.detailsSection}>
         <div className={styles.detailsSectionHead}><h3><Brain size={14} />What Pipelixr remembers</h3></div>

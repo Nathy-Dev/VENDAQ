@@ -58,6 +58,41 @@ http.route({
 
 http.route({ path: "/api/worker", method: "POST", handler: httpAction(async () => Response.json({ error: "LEGACY_WORKER_DISABLED" }, { status: 410 })) });
 http.route({ path: "/api/health", method: "GET", handler: httpAction(async () => Response.json({ status: "ok", phase: 1, assistantRepliesAvailable: true, statusToCashEnabled: false })) });
+
+http.route({
+  path: "/api/integrations/google/callback",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const url = new URL(request.url);
+    const state = url.searchParams.get("state") ?? "";
+    const code = url.searchParams.get("code") ?? "";
+    const denied = url.searchParams.get("error") ?? "";
+    const redirect = (result: "connected" | "error", errorCode?: string) => {
+      let origin: string | null = null;
+      try { origin = process.env.AUTH_JWT_ISSUER ? new URL(process.env.AUTH_JWT_ISSUER).origin : null; }
+      catch { origin = null; }
+      if (!origin) return new Response("Google Calendar connection finished. Return to settings.", { status: 200, headers: { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8" } });
+      const target = new URL("/settings", origin);
+      target.searchParams.set("section", "appointments");
+      target.searchParams.set("google", result);
+      if (errorCode) target.searchParams.set("google_error", errorCode.slice(0, 80));
+      return new Response(null, { status: 302, headers: { Location: target.toString(), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+    };
+    if (denied) return redirect("error", "GOOGLE_ACCESS_DENIED");
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(state) || !code) return redirect("error", "INVALID_OAUTH_CALLBACK");
+    try {
+      const result = await ctx.runAction(internal.appointments.completeGoogleOAuth, {
+        stateHash: await sha256(state),
+        code: code.slice(0, 2_048),
+      });
+      return redirect(result.ok ? "connected" : "error", result.ok ? undefined : result.errorCode ?? "GOOGLE_CONNECTION_FAILED");
+    } catch (error) {
+      logEvent("google_calendar_oauth_failed", { correlationId: crypto.randomUUID(), code: error instanceof Error ? error.message.slice(0, 80) : "UNKNOWN" });
+      return redirect("error", "GOOGLE_CONNECTION_FAILED");
+    }
+  }),
+});
+
 http.route({ path: "/api/business-ai/transcribe", method: "POST", handler: transcribeBusinessDescription });
 http.route({ path: "/api/business-ai/generate", method: "POST", handler: streamBusinessSystemPrompt });
 http.route({ path: "/api/business-ai/transcribe", method: "OPTIONS", handler: businessAiOptions });

@@ -11,15 +11,17 @@ import { buttonClass, EmptyState, PageHeader, Panel, Pill, Segmented, Stat, Stat
 import { ConfirmDialog, LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
 import styles from "./FoundationWorkspace.module.css";
 import CommerceOperations from "./CommerceOperations";
+import AppointmentsPanel from "./AppointmentsPanel";
 
 export default function SellerWorkspacePanels({ workspace }: { workspace: Workspace }) {
-  const [tab, setTab] = useState<"operations" | "queue" | "orders" | "revenue">("operations");
+  const [tab, setTab] = useState<"operations" | "appointments" | "queue" | "orders" | "revenue">("operations");
   return (
     <>
       {tab !== "operations" && <PageHeader title="A clear next step." description="Review a follow-up, keep track of an order, and see what comes next." />}
-      <div className={styles.toolbar}><Segmented label="Actions view" value={tab} onChange={setTab} options={[{ value: "operations", label: "Business operations" }, { value: "queue", label: "Follow-ups" }, { value: "orders", label: "Orders" }, { value: "revenue", label: "Revenue" }]} />{tab !== "operations" && <Pill>Manual actions only</Pill>}</div>
+      <div className={styles.toolbar}><Segmented label="Actions view" value={tab} onChange={setTab} options={[{ value: "operations", label: "Business operations" }, { value: "appointments", label: "Appointments" }, { value: "queue", label: "Follow-ups" }, { value: "orders", label: "Orders" }, { value: "revenue", label: "Revenue" }]} />{tab !== "operations" && <Pill>Manual actions only</Pill>}</div>
       {workspace.readOnly && tab !== "revenue" && <p className={styles.helper}>Sales updates are paused. You can still review existing records and reply directly in WhatsApp.</p>}
       {tab === "operations" && <CommerceOperations workspace={workspace} />}
+      {tab === "appointments" && <AppointmentsPanel workspace={workspace} />}
       {tab === "queue" && <ActionQueue workspace={workspace} />}
       {tab === "orders" && <OrdersPanel workspace={workspace} />}
       {tab === "revenue" && <RevenuePanel workspace={workspace} />}

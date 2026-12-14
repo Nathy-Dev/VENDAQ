@@ -302,6 +302,18 @@ export const sweep = internalMutation({
     for (const link of expiredLinks) await ctx.db.delete(link._id);
     const expiredApprovals = await ctx.db.query("adminDeletionApprovals").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
     for (const approval of expiredApprovals) if (!approval.claimUntil || approval.claimUntil <= now) await ctx.db.delete(approval._id);
+    const expiredBookingSessions = await ctx.db.query("bookingSessions").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
+    for (const session of expiredBookingSessions) await ctx.db.delete(session._id);
+    const expiredOAuthStates = await ctx.db.query("bookingOAuthStates").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
+    for (const state of expiredOAuthStates) await ctx.db.delete(state._id);
+    // Reminders normally fire from their scheduled function. Recover any whose
+    // scheduled call was lost (deploy, cancellation race) and dispatch now.
+    const dueReminders = await ctx.db.query("appointmentReminders").withIndex("by_state_remind", (builder) => builder.eq("state", "pending").lte("remindAt", now)).take(batchSize);
+    for (const reminder of dueReminders) {
+      const scheduled = reminder.scheduledId ? await ctx.db.system.get(reminder.scheduledId) : null;
+      if (scheduled && ["pending", "inProgress"].includes(scheduled.state.kind)) continue;
+      await ctx.db.patch(reminder._id, { scheduledId: await ctx.scheduler.runAfter(0, internal.appointments.dispatchReminder, { reminderId: reminder._id }), updatedAt: now });
+    }
     return null;
   },
 });

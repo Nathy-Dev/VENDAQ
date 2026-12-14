@@ -604,6 +604,25 @@ export const prepareForInteraction = internalAction({
         if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
         return null;
       }
+      // Appointment turns are answered only from the deterministic slot engine.
+      // If the booking module cannot answer, the normal assistant continues; if
+      // it books, the templated reply is sent through the same reserve/submit
+      // path that enforces billing, consent, and the Meta service window.
+      if (!current.isGroup) {
+        let booking: { handled: boolean; reply: string | null } | null = null;
+        try {
+          booking = await ctx.runAction(internal.appointments.handleAssistantTurn, { interactionId: current.interactionId });
+        } catch (error) {
+          console.error("appointment_turn_failed", error instanceof Error ? error.message : "UNKNOWN");
+        }
+        if (booking?.handled) {
+          if (!booking.reply) return null;
+          if (!(await authorize())) return null;
+          const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content: booking.reply });
+          if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
+          return null;
+        }
+      }
       const qualification = current.isGroup ? null : await ctx.runAction(internal.leadQualification.analyzeInteraction, { interactionId: current.interactionId });
       const history = await ctx.runQuery(internal.assistantReply.recentConversation, args);
       const context = current.conversationId ? await ctx.runQuery(internal.commerceIntelligence.assistantContext, { businessId: current.businessId, customerId: current.customerId, conversationId: current.conversationId, now: Date.now() }) : { knowledge: [], memories: [] };
