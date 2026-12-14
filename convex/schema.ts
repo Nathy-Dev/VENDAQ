@@ -820,6 +820,18 @@ export default defineSchema({
     .index("by_business_identity", ["businessId", "viewerIdentityKey"])
     .index("by_business_time", ["businessId", "observedAt"])
     .index("by_expiry", ["expiresAt"]),
+  metaWebhookIncidents: defineTable({
+    wabaId: v.string(),
+    phoneId: v.string(),
+    kind: v.union(v.literal("unbound"), v.literal("inactive")),
+    state: v.optional(v.string()),
+    count: v.number(),
+    firstSeenAt: v.number(),
+    lastSeenAt: v.number(),
+    expiresAt: v.number(),
+  }).index("by_waba_phone_kind", ["wabaId", "phoneId", "kind"])
+    .index("by_last_seen", ["lastSeenAt"])
+    .index("by_expiry", ["expiresAt"]),
   foundationAudit: defineTable({
     businessId: v.id("businesses"), kind: v.string(), correlationId: v.string(), at: v.number(),
     code: v.optional(v.string()), expiresAt: v.number(),

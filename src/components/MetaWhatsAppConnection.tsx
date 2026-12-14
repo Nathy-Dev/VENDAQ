@@ -162,6 +162,7 @@ export default function MetaWhatsAppConnection({ workspace, config, embedded, on
     {!connected && !provisioning && workspace.meta && <p className={styles.helper}>To choose another provider, first remove the link in WhatsApp Business → Settings → Account → Business Platform → Disconnect Account.</p>}
     {!ready && config && signupAllowed && <p className={styles.helper}>If Meta does not load, <a href="/onboarding/connect">open the connection page directly</a> and allow popups.</p>}
     {workspace.lastError && !feedback && <p className={styles.helper} role="status">{signupError(workspace.lastError)}</p>}
+    {connected && !feedback && workspace.metaDrops && workspace.metaDrops.dropped > 0 && <p className={styles.helper} role="status">Meta sent {workspace.metaDrops.dropped} update{workspace.metaDrops.dropped === 1 ? "" : "s"} that Pipelixr could not accept{workspace.metaDrops.inactive ? " while the connection was not active" : ""}. Reconnect with Meta if messages are missing from the inbox.</p>}
     {feedback && <Notice feedback={feedback} />}
     <ConfirmDialog open={confirm} onClose={() => setConfirm(false)} onConfirm={() => void stop()} busy={busy} title="Disconnect from Pipelixr?" description="Pipelixr stops syncing and sending. To remove the official link as well, open WhatsApp Business → Settings → Account → Business Platform → Disconnect Account. Your number stays in the WhatsApp Business app." confirmLabel="Disconnect" />
   </section>;

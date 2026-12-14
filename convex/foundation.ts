@@ -13,9 +13,26 @@ import { newTrial } from "./lib/billingSettings";
 import { workspaceIsReadOnly } from "./lib/billingAccess";
 import { recordBusinessActivity, recordConnectionTransition } from "./productAnalytics";
 
+// Signed Meta deliveries that matched no binding, or a binding that was not
+// live, are counted instead of only logged. The workspace surfaces them so a
+// seller reporting "messages on my phone but not in the inbox" gets a cause.
+async function metaDeliveryDrops(ctx: QueryCtx, session: Doc<"whatsappSessions"> | null): Promise<{ dropped: number; inactive: boolean; lastSeenAt: number } | undefined> {
+  if (session?.provider !== "meta" || !session.meta || !session.providerInstanceId) return undefined;
+  const { wabaId } = session.meta;
+  const phoneId = session.providerInstanceId;
+  const current = async (kind: "unbound" | "inactive") => {
+    const incident = await ctx.db.query("metaWebhookIncidents").withIndex("by_waba_phone_kind", (builder) => builder.eq("wabaId", wabaId).eq("phoneId", phoneId).eq("kind", kind)).unique();
+    return incident && incident.expiresAt > Date.now() ? incident : null;
+  };
+  const unbound = await current("unbound");
+  const inactive = await current("inactive");
+  if (!unbound && !inactive) return undefined;
+  return { dropped: (unbound?.count ?? 0) + (inactive?.count ?? 0), inactive: !!inactive, lastSeenAt: Math.max(unbound?.lastSeenAt ?? 0, inactive?.lastSeenAt ?? 0) };
+}
+
 export const workspace = query({
   args: {},
-  returns: v.union(v.null(), v.object({ businessId: v.id("businesses"), name: v.string(), timezone: v.string(), retentionDays: v.number(), responseWindowMinutes: v.number(), state: connectionState, lastError: v.union(v.string(), v.null()), lastHealthAt: v.union(v.number(), v.null()), aiEnabled: v.boolean(), customerAutoReplyEnabled: v.boolean(), groupAutoReplyEnabled: v.boolean(), hasBusinessSystemPrompt: v.boolean(), launchReady: v.boolean(), readOnly: v.boolean(), canChooseConnectionProvider: v.boolean(), connectionProvider: v.optional(v.union(v.literal("meta"), v.literal("evolution"))), meta: v.optional(v.object({ displayPhone: v.string(), contactsState: metaSyncState, historyState: metaSyncState, historyProgress: v.optional(v.number()) })) })),
+  returns: v.union(v.null(), v.object({ businessId: v.id("businesses"), name: v.string(), timezone: v.string(), retentionDays: v.number(), responseWindowMinutes: v.number(), state: connectionState, lastError: v.union(v.string(), v.null()), lastHealthAt: v.union(v.number(), v.null()), aiEnabled: v.boolean(), customerAutoReplyEnabled: v.boolean(), groupAutoReplyEnabled: v.boolean(), hasBusinessSystemPrompt: v.boolean(), launchReady: v.boolean(), readOnly: v.boolean(), canChooseConnectionProvider: v.boolean(), connectionProvider: v.optional(v.union(v.literal("meta"), v.literal("evolution"))), metaDrops: v.optional(v.object({ dropped: v.number(), inactive: v.boolean(), lastSeenAt: v.number() })), meta: v.optional(v.object({ displayPhone: v.string(), contactsState: metaSyncState, historyState: metaSyncState, historyProgress: v.optional(v.number()) })) })),
   handler: async (ctx) => {
     const identity = await requireIdentity(ctx);
     const business = await ctx.db.query("businesses").withIndex("by_owner", (builder) => builder.eq("ownerId", identity.subject)).unique();
@@ -27,8 +44,12 @@ export const workspace = query({
     const groupAutoReplyEnabled = business.groupAutoReplyEnabled ?? false;
     const meta = session?.meta;
     const connectionProvider = session ? session.provider ?? ("evolution" as const) : undefined;
+    // Sell-side truth check: was a signed Meta delivery dropped recently?
+    // Surfaced so "messages on my phone but not in the inbox" has a visible
+    // cause instead of only a server log line.
+    const metaDrops = await metaDeliveryDrops(ctx, session);
     const readOnly = await workspaceIsReadOnly(ctx, business._id);
-    return { businessId: business._id, name: business.name, timezone: business.timezone ?? "Africa/Lagos", retentionDays: business.messageRetentionDays ?? foundationPolicy().messageRetentionDays, responseWindowMinutes: business.responseWindowMinutes ?? foundationPolicy().responseWindowMinutes, state: session?.state ?? "disconnected", lastError: session?.lastError ?? null, lastHealthAt: session?.lastHealthAt ?? null, aiEnabled, customerAutoReplyEnabled, groupAutoReplyEnabled, hasBusinessSystemPrompt, launchReady: !readOnly && session?.state === "connected" && aiEnabled && business.killSwitch === false && hasBusinessSystemPrompt && (customerAutoReplyEnabled || (session.provider !== "meta" && groupAutoReplyEnabled)), readOnly, canChooseConnectionProvider: canChooseConnectionProvider(session, Date.now()), ...(connectionProvider ? { connectionProvider } : {}), ...(meta ? { meta: { displayPhone: meta.displayPhone, contactsState: meta.contactsState, historyState: meta.historyState, historyProgress: meta.historyProgress } } : {}) };
+    return { businessId: business._id, name: business.name, timezone: business.timezone ?? "Africa/Lagos", retentionDays: business.messageRetentionDays ?? foundationPolicy().messageRetentionDays, responseWindowMinutes: business.responseWindowMinutes ?? foundationPolicy().responseWindowMinutes, state: session?.state ?? "disconnected", lastError: session?.lastError ?? null, lastHealthAt: session?.lastHealthAt ?? null, aiEnabled, customerAutoReplyEnabled, groupAutoReplyEnabled, hasBusinessSystemPrompt, launchReady: !readOnly && session?.state === "connected" && aiEnabled && business.killSwitch === false && hasBusinessSystemPrompt && (customerAutoReplyEnabled || (session.provider !== "meta" && groupAutoReplyEnabled)), readOnly, canChooseConnectionProvider: canChooseConnectionProvider(session, Date.now()), ...(connectionProvider ? { connectionProvider } : {}), ...(metaDrops ? { metaDrops } : {}), ...(meta ? { meta: { displayPhone: meta.displayPhone, contactsState: meta.contactsState, historyState: meta.historyState, historyProgress: meta.historyProgress } } : {}) };
   },
 });
 

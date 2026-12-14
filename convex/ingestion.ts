@@ -1,6 +1,7 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import { internalAction, internalMutation, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
 import { eventDocument, normalizedEvent } from "./lib/validators";
 import { foundationPolicy, logEvent } from "./lib/policy";
 import { keywordClassifier } from "./lib/classifier";
@@ -27,6 +28,54 @@ async function messageSuppressed(ctx: MutationCtx, businessId: Parameters<typeof
   }
   if (suppressed) for (const key of keys) await suppressIdentity(ctx, businessId, key);
   return suppressed;
+}
+
+// One scheduling point for every AI processor that runs on an inbound message.
+// Messages reach the inbox through more than one path (a fresh delivery, or a
+// history row later confirmed live), and any path that skipped this silently
+// dropped classification, media processing, capture, and assistant replies.
+async function scheduleInboxAi(ctx: MutationCtx, args: { business: Doc<"businesses">; interactionId: Id<"interactions">; payload: Extract<Infer<typeof normalizedEvent>, { kind: "message" }> }) {
+  const { business, interactionId, payload } = args;
+  const group = payload.isGroup && !payload.fromMe ? await ctx.db.query("managedGroups").withIndex("by_business_group", (builder) => builder.eq("businessId", business._id).eq("groupJid", payload.chat)).unique() : null;
+  const groupAuthorized = business.groupAutoReplyEnabled === true && !!group?.isEnabled && (!(group.mentionOnly ?? true) || payload.mentioned);
+  if (!payload.fromMe && (!payload.isGroup || groupAuthorized) && payload.mediaPayload) {
+    const mediaArgs = { interactionId, mediaPayload: payload.mediaPayload, ...(payload.mediaMimeType ? { mediaMimeType: payload.mediaMimeType } : {}) };
+    if (payload.mediaType === "audio") await ctx.scheduler.runAfter(0, internal.transcription.transcribe, mediaArgs);
+    if (payload.mediaType === "image") await ctx.scheduler.runAfter(0, internal.imageAnalysis.analyze, mediaArgs);
+  }
+  if (!payload.manualReview && payload.mediaType === "text" && payload.text.trim()) {
+    if (!payload.fromMe) await ctx.scheduler.runAfter(0, internal.communityEngine.captureFromInteraction, { interactionId });
+    if (!payload.isGroup) await ctx.scheduler.runAfter(0, internal.commerceIntelligence.captureFromInteraction, { interactionId });
+    const replyAuthorized = payload.isGroup ? groupAuthorized : business.customerAutoReplyEnabled === true;
+    if (!payload.fromMe && replyAuthorized && !isOptOutKeyword(payload.text) && !(business.killSwitch ?? true) && (business.businessSystemPrompt?.trim().length ?? 0) >= BUSINESS_SYSTEM_PROMPT_MIN_LENGTH) {
+      await ctx.scheduler.runAfter(0, internal.assistantReply.prepareForInteraction, { interactionId });
+    }
+  }
+}
+
+// A buying signal opens a response window unless the seller already answered.
+// Delivered out of order, the opportunity must not appear after that answer.
+async function recordMissedOpportunity(ctx: MutationCtx, args: {
+  business: Doc<"businesses">;
+  customer: Doc<"customers">;
+  conversation: Doc<"conversations">;
+  interactionId: Id<"interactions">;
+  payload: Extract<Infer<typeof normalizedEvent>, { kind: "message" }>;
+  classification: { label: string; version: string; confidence: number; ruleIds: string[] };
+  lastOwnerAt: number;
+}) {
+  const { business, customer, conversation, interactionId, payload, classification, lastOwnerAt } = args;
+  const responseWindowMinutes = business.responseWindowMinutes ?? foundationPolicy().responseWindowMinutes;
+  const dueAt = payload.eventAt + responseWindowMinutes * 60000;
+  const expiresAt = payload.eventAt + (business.messageRetentionDays ?? foundationPolicy().messageRetentionDays) * 86400000;
+  const evidence = { businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId, classifierVersion: classification.version, classifierConfidence: classification.confidence, ruleIds: classification.ruleIds, triggerAt: payload.eventAt, responseWindowMinutes, dueAt, expiresAt };
+  if (lastOwnerAt >= payload.eventAt) {
+    await ctx.db.insert("missedRevenueOpportunities", { ...evidence, state: "answered", answeredAt: lastOwnerAt });
+    return;
+  }
+  const opportunityId = await ctx.db.insert("missedRevenueOpportunities", { ...evidence, conversationRevision: conversation.revision + 1, state: "pending" });
+  const scheduledId = await ctx.scheduler.runAfter(Math.max(0, dueAt - Date.now()), internal.readOnly.promoteOpportunity, { opportunityId });
+  await ctx.db.patch(opportunityId, { scheduledId });
 }
 
 const enqueueArgs = v.object({ sessionId: v.id("whatsappSessions"), generation: v.number(), tokenHash: v.string(), eventKey: v.string(), correlationId: v.string(), payload: normalizedEvent, receivedAt: v.optional(v.number()), observedAiEpoch: v.optional(v.union(v.number(), v.null())), quarantineCode: v.optional(v.string()) });
@@ -162,16 +211,75 @@ export const applyEvent = internalMutation({
       }
       const messageKey = session.provider === "meta" ? `meta:${session.providerInstanceId}:${payload.messageId}` : `${session._id}:${event.eventKey}`;
       const existingMessage = await ctx.db.query("interactions").withIndex("by_business_event", (builder) => builder.eq("businessId", business._id).eq("providerEventKey", messageKey)).unique();
-      const liveMetaInbound = session.provider === "meta" && !payload.fromMe && !payload.historical && payload.mediaType !== "unsupported";
+      const liveMetaInbound = session.provider === "meta" && !payload.fromMe && !payload.historical;
       const metaInboundAt = Math.min(payload.eventAt, event.receivedAt);
-      if (existingMessage?.metaHistorical && liveMetaInbound && existingMessage.role === "customer" && existingMessage.conversationId) {
+      // A message can be imported from initial history and then delivered again
+      // as a live inbound event (the shared-history window overlaps live
+      // traffic). The historical row was display-only, so without this it kept
+      // no classification, no media processing, no capture, and no assistant
+      // reply: a message the customer had just sent was treated as archive.
+      // Promote it in place so it is processed exactly like a fresh delivery.
+      if (existingMessage?.metaHistorical && existingMessage.role === "customer" && existingMessage.conversationId && !payload.historical && !payload.fromMe) {
         const conversation = await ctx.db.get(existingMessage.conversationId);
         const customer = await ctx.db.get(existingMessage.customerId);
-        if (conversation && customer?.deletedAt === undefined && customer?.identityKey === payload.identityKey && (conversation.metaInboundGeneration !== session.generation || metaInboundAt >= (conversation.metaInboundAt ?? 0))) {
-          await ctx.db.patch(conversation._id, { metaInboundGeneration: session.generation, metaInboundAt, metaInboundId: existingMessage._id });
-          if (!isOptOutKeyword(payload.text)) await ctx.db.patch(customer._id, { firstInboundAt: customer.firstInboundAt ?? metaInboundAt, lastInboundAt: Math.max(customer.lastInboundAt ?? 0, metaInboundAt) });
-          else await ctx.db.patch(customer._id, { communicationState: "opted_out", optedOutAt: metaInboundAt, optOutSource: "customer_keyword", marketingConsentAt: undefined });
+        if (!conversation || !customer || customer.deletedAt !== undefined || customer.identityKey !== payload.identityKey) {
+          await ctx.db.patch(event._id, { state: "ignored", errorCode: "CONTACT_DELETED", payload: undefined, completedAt: Date.now() });
+          return null;
         }
+        const messageAiAllowed = canProcessInboxMessage(business, { timestamp: payload.eventAt, aiProcessingEpoch: event.aiProcessingEpoch });
+        const classification = messageAiAllowed ? keywordClassifier.classify({ text: payload.text, mediaType: payload.mediaType, manualReview: payload.manualReview }) : null;
+        if (classification) {
+          const currentStage = (customer.funnelStage ?? "viewer") as JourneyStage;
+          const nextStage = journeyAfterInbound(currentStage, classification.label);
+          if (nextStage !== currentStage) await ctx.db.patch(customer._id, { funnelStage: nextStage });
+        }
+        await ctx.db.patch(existingMessage._id, {
+          metaHistorical: undefined,
+          aiProcessingEpoch: messageAiAllowed ? event.aiProcessingEpoch : null,
+          ...(payload.mediaType !== "unsupported" ? { messageType: payload.mediaType } : {}),
+          ...(classification ? { classifierLabel: classification.label, classifierVersion: classification.version, classifierConfidence: classification.confidence, classifierRuleIds: classification.ruleIds, classifiedAt: Date.now() } : {}),
+        });
+        // This is now a real customer-initiated message, so record the same
+        // consent evidence a fresh delivery would. A history import never does.
+        const recordsConsent = !payload.isGroup && payload.mediaType === "text" && !!payload.text.trim();
+        const optedOut = recordsConsent && isOptOutKeyword(payload.text);
+        const optedIn = recordsConsent && isMarketingOptInKeyword(payload.text);
+        const serviceAlreadyRecorded = customer.serviceConsentAt !== undefined;
+        await ctx.db.patch(customer._id, {
+          firstInboundAt: customer.firstInboundAt ?? metaInboundAt,
+          lastInboundAt: Math.max(customer.lastInboundAt ?? 0, metaInboundAt),
+          ...(recordsConsent && !serviceAlreadyRecorded ? { serviceConsentAt: metaInboundAt } : {}),
+          ...(optedOut
+            ? { communicationState: "opted_out", optedOutAt: metaInboundAt, optOutSource: "customer_keyword", marketingConsentAt: undefined, marketingConsentSource: undefined, marketingConsentEvidence: undefined }
+            : optedIn
+              ? { communicationState: "marketing_opted_in", marketingConsentAt: metaInboundAt, marketingConsentSource: "customer_keyword", marketingConsentEvidence: payload.text.slice(0, 500), optedOutAt: undefined, optOutSource: undefined }
+              : recordsConsent && !serviceAlreadyRecorded && customer.communicationState !== "marketing_opted_in" ? { communicationState: "service_only" } : {}),
+        });
+        if (recordsConsent) {
+          const identityKey = customer.identityKey ?? payload.identityKey;
+          if (!serviceAlreadyRecorded) {
+            await ctx.db.insert("communicationConsents", { businessId: business._id, customerId: customer._id, identityKey, scope: "service", state: "granted", source: "inbound_message", evidence: "Customer initiated a one-to-one WhatsApp conversation.", policyVersion: COMMUNICATION_POLICY_VERSION, recordedBy: "system", recordedAt: payload.eventAt });
+          }
+          if (optedOut) await ctx.db.insert("communicationConsents", { businessId: business._id, customerId: customer._id, identityKey, scope: "marketing", state: "withdrawn", source: "customer_keyword", evidence: payload.text.slice(0, 500), policyVersion: COMMUNICATION_POLICY_VERSION, recordedBy: "customer", recordedAt: payload.eventAt });
+          else if (optedIn) await ctx.db.insert("communicationConsents", { businessId: business._id, customerId: customer._id, identityKey, scope: "marketing", state: "granted", source: "customer_keyword", evidence: payload.text.slice(0, 500), policyVersion: COMMUNICATION_POLICY_VERSION, recordedBy: "customer", recordedAt: payload.eventAt });
+        }
+        await ctx.db.patch(conversation._id, {
+          // The row already counted when history imported it, so only the
+          // revision advances; messageCount stays put.
+          revision: conversation.revision + 1,
+          lastEventAt: Math.max(conversation.lastEventAt, payload.eventAt),
+          lastInboundAt: Math.max(conversation.lastInboundAt ?? 0, payload.eventAt),
+          ...(conversation.metaInboundGeneration !== session.generation || metaInboundAt >= (conversation.metaInboundAt ?? 0) ? { metaInboundGeneration: session.generation, metaInboundAt, metaInboundId: existingMessage._id } : {}),
+        });
+        await recordBusinessActivity(ctx, business._id, payload.eventAt);
+        if (messageAiAllowed) await scheduleInboxAi(ctx, { business, interactionId: existingMessage._id, payload });
+        // The same message-effect a fresh delivery gets: a buying signal seen
+        // only through this confirmation still needs its response window, and
+        // an inquiry still needs its stalled task.
+        if (!payload.isGroup && classification?.label === "buying_signal") await recordMissedOpportunity(ctx, { business, customer, conversation, interactionId: existingMessage._id, payload, classification, lastOwnerAt: conversation.lastOwnerAt ?? 0 });
+        if (!payload.isGroup && classification?.label === "inquiry") await createStalledInquiryTask(ctx, { businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId: existingMessage._id });
+        await ctx.db.patch(event._id, { state: "processed", payload: undefined, completedAt: Date.now() });
+        return null;
       }
       if (!existingMessage) {
         const aliases = payload.isGroup ? [] : [...new Set([payload.chat, ...(payload.aliasJids ?? [])])];
@@ -260,23 +368,7 @@ export const applyEvent = internalMutation({
         await recordBusinessActivity(ctx, business._id, payload.eventAt);
         if (payload.fromMe) await recordResponseTime(ctx, { businessId: business._id, conversationId: conversation._id, responseInteractionId: interactionId, responseAt: payload.eventAt, source: "owner" });
         if (payload.isGroup) await ctx.scheduler.runAfter(0, internal.groups.upsertDiscovered, { businessId: business._id, groupJid: payload.chat, ...(payload.name ? { groupName: payload.name } : {}) });
-        if (messageAiAllowed) {
-          const group = payload.isGroup && !payload.fromMe ? await ctx.db.query("managedGroups").withIndex("by_business_group", (builder) => builder.eq("businessId", business._id).eq("groupJid", payload.chat)).unique() : null;
-          const groupAuthorized = business.groupAutoReplyEnabled === true && !!group?.isEnabled && (!(group.mentionOnly ?? true) || payload.mentioned);
-          if (!payload.fromMe && (!payload.isGroup || groupAuthorized) && payload.mediaPayload) {
-            const mediaArgs = { interactionId, mediaPayload: payload.mediaPayload, ...(payload.mediaMimeType ? { mediaMimeType: payload.mediaMimeType } : {}) };
-            if (payload.mediaType === "audio") await ctx.scheduler.runAfter(0, internal.transcription.transcribe, mediaArgs);
-            if (payload.mediaType === "image") await ctx.scheduler.runAfter(0, internal.imageAnalysis.analyze, mediaArgs);
-          }
-          if (!payload.manualReview && payload.mediaType === "text" && payload.text.trim()) {
-            if (!payload.fromMe) await ctx.scheduler.runAfter(0, internal.communityEngine.captureFromInteraction, { interactionId });
-            if (!payload.isGroup) await ctx.scheduler.runAfter(0, internal.commerceIntelligence.captureFromInteraction, { interactionId });
-            const replyAuthorized = payload.isGroup ? groupAuthorized : business.customerAutoReplyEnabled === true;
-            if (!payload.fromMe && replyAuthorized && !isOptOutKeyword(payload.text) && !(business.killSwitch ?? true) && (business.businessSystemPrompt?.trim().length ?? 0) >= BUSINESS_SYSTEM_PROMPT_MIN_LENGTH) {
-              await ctx.scheduler.runAfter(0, internal.assistantReply.prepareForInteraction, { interactionId });
-            }
-          }
-        }
+        if (messageAiAllowed) await scheduleInboxAi(ctx, { business, interactionId, payload });
         if (payload.fromMe) {
           // A seller reply closes both pending and already-missed evidence. Query
           // each state separately so every database read remains index-backed.
@@ -292,17 +384,7 @@ export const applyEvent = internalMutation({
             if (opportunities.length === foundationPolicy().batchSize) await ctx.scheduler.runAfter(0, internal.maintenance.answerConversationOpportunities, { conversationId: conversation._id, ownerAt: payload.eventAt, state });
           }
         } else if (!payload.isGroup && classification?.label === "buying_signal") {
-          const responseWindowMinutes = business.responseWindowMinutes ?? foundationPolicy().responseWindowMinutes;
-          const dueAt = payload.eventAt + responseWindowMinutes * 60000;
-          // Out-of-order delivery must not create a missed opportunity after a
-          // seller response that is already stored for this conversation.
-          if (lastOwnerAt >= payload.eventAt) {
-            await ctx.db.insert("missedRevenueOpportunities", { businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId, classifierVersion: classification.version, classifierConfidence: classification.confidence, ruleIds: classification.ruleIds, triggerAt: payload.eventAt, responseWindowMinutes, dueAt, state: "answered", answeredAt: lastOwnerAt, expiresAt });
-          } else {
-            const opportunityId = await ctx.db.insert("missedRevenueOpportunities", { businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId, classifierVersion: classification.version, classifierConfidence: classification.confidence, ruleIds: classification.ruleIds, triggerAt: payload.eventAt, responseWindowMinutes, dueAt, conversationRevision: conversation.revision + 1, state: "pending", expiresAt });
-            const scheduledId = await ctx.scheduler.runAfter(Math.max(0, dueAt - Date.now()), internal.readOnly.promoteOpportunity, { opportunityId });
-            await ctx.db.patch(opportunityId, { scheduledId });
-          }
+          await recordMissedOpportunity(ctx, { business, customer, conversation, interactionId, payload, classification, lastOwnerAt });
         }
         const phase3Pending = await ctx.db.query("followUpTasks").withIndex("by_customer_status_trigger", (builder) => builder.eq("customerId", customer._id).eq("status", "pending").lte("triggerAt", payload.eventAt)).take(foundationPolicy().batchSize);
         const legacyPending = await ctx.db.query("followUpTasks").withIndex("by_customer_status", (builder) => builder.eq("customerId", customer._id).eq("status", "pending").lte("createdAt", payload.eventAt)).take(foundationPolicy().batchSize);

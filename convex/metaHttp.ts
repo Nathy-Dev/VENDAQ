@@ -81,10 +81,12 @@ export const receive = httpAction(async (ctx, request) => {
           // Never drop a signed delivery without a trace: without this line an
           // unbound account is indistinguishable from Meta never delivering.
           console.warn("meta_webhook_unbound", { correlationId, field: String(change.field), wabaId: entry.id, phoneId });
+          await ctx.runMutation(internal.metaConnections.recordWebhookIncident, { wabaId: entry.id, phoneId, kind: "unbound" });
           continue;
         }
         if (source.state !== "pending" && source.state !== "connected") {
           console.warn("meta_webhook_session_inactive", { correlationId, sessionId: source.sessionId, state: source.state });
+          await ctx.runMutation(internal.metaConnections.recordWebhookIncident, { wabaId: entry.id, phoneId, kind: "inactive", state: source.state });
           continue;
         }
         // Activation can still be finishing. The event is deferred until the

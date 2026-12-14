@@ -292,6 +292,8 @@ export const sweep = internalMutation({
     for (const view of expiredViews) await ctx.db.delete(view._id);
     const expiredAudit = await ctx.db.query("foundationAudit").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
     for (const entry of expiredAudit) await ctx.db.delete(entry._id);
+    const expiredIncidents = await ctx.db.query("metaWebhookIncidents").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
+    for (const incident of expiredIncidents) await ctx.db.delete(incident._id);
     const expiredAuth = await ctx.db.query("authAttempts").withIndex("by_window", (builder) => builder.lte("windowStart", now - foundationPolicy().authWindowMs)).take(batchSize);
     for (const attempt of expiredAuth) await ctx.db.delete(attempt._id);
     const expiredSessions = await ctx.db.query("browserSessions").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);

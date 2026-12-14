@@ -6,8 +6,8 @@ import { recordConnectionTransition } from "./productAnalytics";
 import { requireBusiness } from "./lib/authorization";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "./lib/crypto";
 import { text } from "./lib/events";
-import { exchangeMetaCode, graph, metaId, MetaError, metaSignupConfig, metaSignupConfigValidator, verifyMetaNumber, META_ACTIVATION_RECOVERY_MS, META_ATTEMPT_MS, META_DISCLOSURE, META_HEALTH_MS } from "./lib/meta";
-import { canChooseConnectionProvider } from "./lib/policy";
+import { exchangeMetaCode, graph, metaId, MetaError, metaSignupConfig, metaSignupConfigValidator, metaSubscriptionConfirmed, verifyMetaNumber, META_ACTIVATION_RECOVERY_MS, META_ATTEMPT_MS, META_DISCLOSURE, META_HEALTH_MS } from "./lib/meta";
+import { canChooseConnectionProvider, foundationPolicy } from "./lib/policy";
 import { connectionState } from "./lib/validators";
 
 const sessionArgs = { sessionId: v.id("whatsappSessions"), generation: v.number() };
@@ -116,6 +116,17 @@ async function activate(ctx: MutationCtx, args: { sessionId: Doc<"whatsappSessio
   const now = Date.now();
   await ctx.db.patch(session._id, { state: "connected", operationLeaseUntil: undefined, updatedAt: now, lastError: undefined, lastHealthAt: now, nextHealthAt: now + META_HEALTH_MS });
   await ctx.db.patch(session.businessId, { whatsappStatus: "connected", whatsappMode: "official" });
+  // Deliveries dropped before this binding went live are history once the
+  // binding is live again; a stale count would tell a reconnected seller their
+  // current messages are still being lost.
+  const wabaId = session.meta?.wabaId;
+  const phoneId = session.providerInstanceId;
+  if (wabaId && phoneId) {
+    for (const kind of ["unbound", "inactive"] as const) {
+      const incident = await ctx.db.query("metaWebhookIncidents").withIndex("by_waba_phone_kind", (builder) => builder.eq("wabaId", wabaId).eq("phoneId", phoneId).eq("kind", kind)).unique();
+      if (incident) await ctx.db.delete(incident._id);
+    }
+  }
   await recordConnectionTransition(ctx, { businessId: session.businessId, sessionId: session._id, previousState: session.state, currentState: "connected", at: now });
   await ctx.scheduler.runAfter(0, internal.metaConnections.sync, args);
   return true;
@@ -140,7 +151,7 @@ export const recover = internalAction({
       const displayPhone = await verifyMetaNumber(token, session.meta.wabaId, session.providerInstanceId);
       // Re-assert the app subscription so activation cannot succeed without it.
       const subscribed = await graph(`${session.meta.wabaId}/subscribed_apps`, { method: "POST", token });
-      if (subscribed.success !== true) throw new MetaError("META_SUBSCRIPTION_UNCONFIRMED");
+      if (!metaSubscriptionConfirmed(subscribed)) throw new MetaError("META_SUBSCRIPTION_UNCONFIRMED");
       await ctx.runMutation(internal.metaConnections.recoverActivate, { ...args, displayPhone });
     } catch (error) {
       // A definitive Meta answer ends the attempt; a transport failure is left
@@ -167,6 +178,17 @@ export const setupFailed = internalMutation({
   handler: async (ctx, args) => {
     const session = await ctx.db.get(args.sessionId);
     if (!session || session.provider !== "meta" || session.generation !== args.generation || !["provisioning", "pending"].includes(session.state)) return null;
+    // Once the account is staged and subscribed, a failure is not a failed
+    // signup: the phone is already bound to this app, so dropping the credential
+    // and generation turns one flaky Meta response into "the seller keeps
+    // receiving messages on their phone and the Pipelixr inbox stays empty".
+    // Keep the binding and retry activation until the signup window closes.
+    const staged = session.state === "pending" && !!session.meta && !!session.providerInstanceId && !!session.tokenCiphertext;
+    if (staged && (session.operationLeaseUntil ?? 0) > Date.now() && args.code !== "META_SIGNUP_EXPIRED") {
+      await ctx.db.patch(session._id, { lastError: args.code, updatedAt: Date.now() });
+      await ctx.scheduler.runAfter(META_ACTIVATION_RECOVERY_MS, internal.metaConnections.recover, { sessionId: session._id, generation: session.generation });
+      return null;
+    }
     await ctx.db.patch(session._id, { state: "error", generation: session.generation + 1, lastError: args.code, operationLeaseUntil: undefined, tokenCiphertext: "", tokenHash: "", updatedAt: Date.now() });
     await ctx.db.patch(session.businessId, { whatsappStatus: "error" });
     return null;
@@ -187,7 +209,7 @@ export const complete = action({
       const stageError = await ctx.runMutation(internal.metaConnections.stage, { ...attempt, wabaId: args.wabaId, phoneId: args.phoneId, displayPhone, tokenCiphertext });
       if (stageError) throw new MetaError(stageError);
       const subscribed = await graph(`${args.wabaId}/subscribed_apps`, { method: "POST", token });
-      if (subscribed.success !== true) throw new MetaError("META_SUBSCRIPTION_UNCONFIRMED");
+      if (!metaSubscriptionConfirmed(subscribed)) throw new MetaError("META_SUBSCRIPTION_UNCONFIRMED");
       if (!await ctx.runMutation(internal.metaConnections.activated, operation)) return { connected: false, error: "META_SIGNUP_EXPIRED" };
       return { connected: true };
     } catch (error) {
@@ -241,6 +263,23 @@ export const source = internalQuery({
     // Return inactive states too so delivery handling can decide between a
     // retryable window and a permanent stop, and can record why it dropped.
     return { sessionId: session._id, generation: session.generation, businessId: session.businessId, tokenHash: session.tokenHash, displayPhone: session.meta.displayPhone, state: session.state, connected: session.state === "connected" };
+  },
+});
+
+// A signed delivery that matches no binding, or a binding that is not live,
+// used to exist only as a console line. That made "Meta delivered" and
+// "Pipelixr lost it" indistinguishable to the seller, and impossible to count.
+// Record a coarse, payload-free incident counter so support can see the drop.
+// foundation.workspace reads these counters for the seller's own number only.
+export const recordWebhookIncident = internalMutation({
+  args: { wabaId: v.string(), phoneId: v.string(), kind: v.union(v.literal("unbound"), v.literal("inactive")), state: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const existing = await ctx.db.query("metaWebhookIncidents").withIndex("by_waba_phone_kind", (builder) => builder.eq("wabaId", args.wabaId).eq("phoneId", args.phoneId).eq("kind", args.kind)).unique();
+    if (existing) await ctx.db.patch(existing._id, { count: existing.count + 1, lastSeenAt: now, state: args.state, expiresAt: now + foundationPolicy().eventRetentionDays * 86_400_000 });
+    else await ctx.db.insert("metaWebhookIncidents", { wabaId: args.wabaId, phoneId: args.phoneId, kind: args.kind, ...(args.state ? { state: args.state } : {}), count: 1, firstSeenAt: now, lastSeenAt: now, expiresAt: now + foundationPolicy().eventRetentionDays * 86_400_000 });
+    return null;
   },
 });
 

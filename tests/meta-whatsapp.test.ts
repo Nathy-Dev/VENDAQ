@@ -243,6 +243,17 @@ describe("Meta WhatsApp Coexistence", () => {
     await drain(harness);
     expect(await source.owner.query(api.foundation.messages, args)).toHaveLength(1);
     expect((await source.owner.query(api.assistantReply.sellerReplyInfo, args)).expiresAt).toBeGreaterThan(Date.now());
+    // The live confirmation of a message that first arrived as history is the
+    // only chance to process it: it must be classified, not left display-only.
+    const promoted = await harness.run((ctx) => ctx.db.query("interactions").first());
+    expect(promoted).toMatchObject({ classifierLabel: "buying_signal", aiProcessingEpoch: expect.any(Number) });
+    expect(promoted).not.toHaveProperty("metaHistorical");
+    // A promotion is a real customer-initiated message, so it records consent
+    // and advances the conversation revision without double-counting the row.
+    expect(await harness.run((ctx) => ctx.db.query("communicationConsents").collect())).toMatchObject([
+      { scope: "service", state: "granted", source: "inbound_message" },
+    ]);
+    expect(await harness.run((ctx) => ctx.db.query("conversations").withIndex("by_customer", (builder) => builder.eq("customerId", args.customerId)).unique())).toMatchObject({ revision: 2, messageCount: 1 });
   });
 
   it("enforces tenant and window checks, submits once, and reconciles ambiguous delivery with signed receipts", async () => {
@@ -348,6 +359,65 @@ describe("Meta WhatsApp Coexistence", () => {
     const interaction = await harness.run((ctx) => ctx.db.query("interactions").first());
     expect(interaction?.aiProcessingEpoch).not.toBeNull();
     expect(interaction).toMatchObject({ classifierLabel: "buying_signal", classifierVersion: "keyword-v1" });
+  });
+  it("activates when Meta answers the number check and subscription without optional fields", async () => {
+    const harness = createHarness();
+    const source = await seller(harness);
+    // Partial Graph answers are not proof of failure. Activation used to fail
+    // here, and a failed activation drops every later delivery.
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.endsWith("/oauth/access_token")) return Response.json({ access_token: token });
+      if (pathname.endsWith("/phone_numbers")) return Response.json({ data: [{ id: phoneId }] });
+      if (pathname.endsWith(`/${phoneId}`)) return Response.json({ id: phoneId, display_phone_number: "+234 802 000 0000" });
+      if (pathname.endsWith("/subscribed_apps")) return Response.json({});
+      if (pathname.endsWith("/smb_app_data")) return Response.json({ request_id: "request-partial" });
+      throw new Error("Unexpected Graph request");
+    });
+    const attempt = await source.owner.action(api.metaConnections.begin, { businessId: source.businessId, accepted: true });
+    await expect(source.owner.action(api.metaConnections.complete, { businessId: source.businessId, attempt, code: "mock-exchange-code", wabaId, phoneId })).resolves.toEqual({ connected: true });
+    await harness.finishInProgressScheduledFunctions();
+    expect(await source.owner.query(api.foundation.workspace)).toMatchObject({ state: "connected", meta: { displayPhone: "+2348020000000" } });
+  });
+
+  it("keeps a staged binding and retries activation instead of failing the signup", async () => {
+    const harness = createHarness();
+    const source = await seller(harness);
+    // The number is already bound to this app, so a transient Meta rejection
+    // must not drop the credential: that is what left sellers receiving
+    // messages on the phone with an empty inbox.
+    vi.mocked(fetch).mockReset().mockImplementation(async () => Response.json({ error: { code: 2 } }, { status: 500 }));
+    const operation = await stageSignup(source);
+    await harness.mutation(internal.metaConnections.setupFailed, { ...operation, code: "META_GRAPH_UNCONFIRMED" });
+    const session = await harness.query(internal.foundation.sessionByBusiness, { businessId: source.businessId });
+    expect(session).toMatchObject({ state: "pending", generation: operation.generation, lastError: "META_GRAPH_UNCONFIRMED" });
+    expect(session?.tokenCiphertext).not.toBe("");
+    expect(await source.owner.query(api.foundation.workspace)).toMatchObject({ state: "pending" });
+
+    // Recovery completes once Meta answers normally again.
+    setupGraph();
+    await harness.action(internal.metaConnections.recover, { sessionId: operation.sessionId, generation: operation.generation });
+    expect(await source.owner.query(api.foundation.workspace)).toMatchObject({ state: "connected" });
+  });
+
+  it("counts signed deliveries it drops so the seller can see them", async () => {
+    const harness = createHarness();
+    const source = await connect(harness);
+    await post(harness, inbound());
+    await drain(harness);
+    expect(await source.owner.query(api.foundation.workspace)).not.toHaveProperty("metaDrops");
+
+    await source.owner.mutation(api.metaConnections.disconnect, { businessId: source.businessId });
+    expect((await post(harness, inbound("wamid.after-disconnect"))).status).toBe(200);
+    expect((await source.owner.query(api.foundation.workspace))?.metaDrops).toMatchObject({ dropped: 1, inactive: true });
+    expect((await post(harness, inbound("wamid.after-disconnect-2"))).status).toBe(200);
+    expect((await source.owner.query(api.foundation.workspace))?.metaDrops).toMatchObject({ dropped: 2, inactive: true });
+
+    // Drops before a reconnect are history once the binding is live again; a
+    // stale count would tell the seller their current messages are still lost.
+    await connect(harness, source);
+    expect(await source.owner.query(api.foundation.workspace)).not.toHaveProperty("metaDrops");
+    expect(await harness.run((ctx) => ctx.db.query("metaWebhookIncidents").collect())).toEqual([]);
   });
 
   it("stays connected when the health check returns a partial account status", async () => {

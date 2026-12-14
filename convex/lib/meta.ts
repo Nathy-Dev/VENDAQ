@@ -95,23 +95,48 @@ export async function exchangeMetaCode(code: string): Promise<string> {
 export async function verifyMetaNumber(token: string, wabaId: string, phoneId: string): Promise<string> {
   let after = "";
   let found = false;
+  let listedPhone = "";
   for (let page = 0; page < 20; page++) {
-    const listing = await graph(`${wabaId}/phone_numbers`, { token, params: { fields: "id", limit: "100", ...(after ? { after } : {}) } });
-    if (Array.isArray(listing.data) && listing.data.some((number) => object(number).id === phoneId)) { found = true; break; }
+    const listing = await graph(`${wabaId}/phone_numbers`, { token, params: { fields: "id,display_phone_number", limit: "100", ...(after ? { after } : {}) } });
+    const match = Array.isArray(listing.data) ? listing.data.map(object).find((number) => number.id === phoneId) : undefined;
+    if (match) { found = true; listedPhone = metaPhone(match.display_phone_number); break; }
     const paging = object(listing.paging);
     const cursor = text(object(paging.cursors).after, 2048);
     if (!paging.next || !cursor || cursor === after) break;
     after = cursor;
   }
   if (!found) throw new MetaError("META_NUMBER_NOT_IN_ACCOUNT");
-  const number = await graph(phoneId, { token, params: { fields: "id,is_on_biz_app,platform_type,display_phone_number" } });
-  const digits = metaPhone(number.display_phone_number);
-  if (number.id !== phoneId || number.is_on_biz_app !== true || number.platform_type !== "CLOUD_API" || !digits) throw new MetaError("META_COEXISTENCE_REQUIRED");
+  // The listing already proves the number belongs to the account. Ask for the
+  // coexistence fields, but treat a partial/transient answer as "unconfirmed"
+  // rather than as proof of failure: a single missing field here used to fail
+  // activation, and a failed activation means every webhook is dropped and the
+  // seller keeps receiving messages only on their phone. Only an explicit
+  // contradiction (Cloud API-only number) blocks the connection; the periodic
+  // health check re-tests the same fields.
+  let number: Record<string, unknown> = {};
+  try {
+    number = await graph(phoneId, { token, params: { fields: "id,is_on_biz_app,platform_type,display_phone_number" } });
+  } catch (error) {
+    if (!(error instanceof MetaError) || error.rejected) throw error;
+  }
+  const digits = metaPhone(number.display_phone_number) || listedPhone;
+  const mismatched = number.id !== undefined && number.id !== phoneId;
+  const cloudApiOnly = number.is_on_biz_app === false || (typeof number.platform_type === "string" && number.platform_type !== "CLOUD_API");
+  if (mismatched || cloudApiOnly || !digits) throw new MetaError("META_COEXISTENCE_REQUIRED");
+  if (number.is_on_biz_app !== true || number.platform_type !== "CLOUD_API") console.warn("meta_coexistence_unconfirmed", { wabaId, phoneId });
   return `+${digits}`;
 }
 
 export function metaMessageId(value: unknown): value is string {
   return typeof value === "string" && /^wamid\.[A-Za-z0-9_./+=-]{1,500}$/.test(value);
+}
+
+// Meta answers `POST /{waba-id}/subscribed_apps` with `{ success: true }`, but an
+// idempotent re-subscribe can omit the flag. Only an explicit `false` proves the
+// app is not subscribed; treating a missing field as failure used to fail
+// activation, which drops every subsequent webhook.
+export function metaSubscriptionConfirmed(result: Record<string, unknown>): boolean {
+  return result.success !== false;
 }
 
 export async function sendMetaText(args: { token: string; phoneId: string; target: string; content: string; dispatchId: string }) {
