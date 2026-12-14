@@ -11,6 +11,7 @@ import { canSendServiceMessage } from "./lib/compliance";
 import { providerSendResult, sendAuthorizedAssistantText, showAuthorizedAssistantTyping } from "./lib/evolution";
 import { groupMayAutoReply } from "./lib/groupGovernance";
 import { CUSTOMER_SPEECH_STYLE_RULES, normalizeAssistantReply, WHATSAPP_CHANNEL_RULES } from "./lib/assistantStyle";
+import { GROQ_CHAT_URL, groqChatOptions, groqFailureCode } from "./lib/groq";
 import { reserveAssistedConversation } from "./lib/billingAccess";
 import { billingAccess } from "./lib/billingAccess";
 import { recordDuplicateDispatch, recordResponseTime } from "./productAnalytics";
@@ -411,13 +412,13 @@ async function generateGroqReply(systemPrompt: string, customerName: string, inb
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    const response = await fetch(GROQ_CHAT_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({
         model,
         temperature: 0.35,
-        max_tokens: 260,
+        ...groqChatOptions(model, 1_024, "low"),
         messages: [
           { role: "system", content: systemPrompt },
           ...history.map((message) => ({ role: message.role === "owner" ? "assistant" as const : message.role === "customer" ? "user" as const : "system" as const, content: message.content })),
@@ -426,10 +427,12 @@ async function generateGroqReply(systemPrompt: string, customerName: string, inb
       }),
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error("AI_GENERATION_FAILED");
-    const result = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
-    const reply = normalizeAssistantReply(result.choices?.[0]?.message?.content ?? "");
-    if (reply.length < 2 || reply.length > 1_000) throw new Error("AI_GENERATION_FAILED");
+    if (!response.ok) throw new Error(groqFailureCode(response.status, await response.text().catch(() => "")));
+    const result = await response.json() as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }> };
+    const choice = result.choices?.[0];
+    if (choice?.finish_reason === "length") throw new Error("AI_GENERATION_TRUNCATED");
+    const reply = normalizeAssistantReply(choice?.message?.content ?? "");
+    if (reply.length < 2 || reply.length > 1_000) throw new Error("AI_GENERATION_EMPTY");
     return reply;
   } finally {
     clearTimeout(timeout);
@@ -483,7 +486,7 @@ async function generateAgentReply(ctx: ActionCtx, args: {
       { role: "user", content: latestCustomerTurn(args.customerName, args.inboundContent, args.inboundIsVoiceNote) },
     ],
     temperature: 0.35,
-    maxOutputTokens: 260,
+    maxOutputTokens: 1_024,
     maxRetries: 0,
   }, {
     contextOptions: { recentMessages: 0 },

@@ -4,6 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import { ConvexError } from "convex/values";
 import { requireIdentity } from "./lib/authorization";
 import { businessSystemPromptMessages, cleanBusinessText, promptSourceMaximum, promptSourceMinimum } from "./lib/businessPrompt";
+import { groqChatOptions } from "./lib/groq";
 import { audioExtension, resolveTranscriptionModel, transcribeWithOpenAI, transcriptionErrorCode } from "./lib/openaiTranscription";
 import { BUSINESS_SYSTEM_PROMPT_MAX_LENGTH } from "./lib/launch";
 import { readBoundedBytes } from "./lib/events";
@@ -202,7 +203,7 @@ export const streamBusinessSystemPrompt = httpAction(async (ctx, request) => {
       body: JSON.stringify({
         model,
         temperature: 0.2,
-        max_tokens: 1_600,
+        ...groqChatOptions(model, 3_000),
         stream: true,
         messages: businessSystemPromptMessages(business.name, description),
       }),

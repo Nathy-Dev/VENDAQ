@@ -4,6 +4,7 @@ import { internal } from "./_generated/api";
 import { requireBusiness, requireIdentity } from "./lib/authorization";
 import { BUSINESS_SYSTEM_PROMPT_MAX_LENGTH, BUSINESS_SYSTEM_PROMPT_MIN_LENGTH } from "./lib/launch";
 import { businessSystemPromptMessages, cleanBusinessText, promptSourceMaximum, promptSourceMinimum } from "./lib/businessPrompt";
+import { groqChatOptions } from "./lib/groq";
 import { billingAccess } from "./lib/billingAccess";
 import { recordBusinessActivity, recordMilestone } from "./productAnalytics";
 import { aiAssistantPatch, canProcessInboxMessage, isAiAssistantEnabled } from "./lib/inboxAi";
@@ -188,7 +189,7 @@ export const generateSystemPrompt = action({
         body: JSON.stringify({
           model,
           temperature: 0.2,
-          max_tokens: 1_600,
+          ...groqChatOptions(model, 3_000),
           messages: businessSystemPromptMessages(business.name, description),
         }),
         signal: controller.signal,

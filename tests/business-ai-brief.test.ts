@@ -178,7 +178,7 @@ describe("Business AI brief HTTP flows", () => {
     const source = await tenant(harness, "stream-business-brief");
     vi.stubEnv("GROQ_API_KEY", "synthetic-groq-key");
     vi.stubEnv("GROQ_LLM_MODEL", "synthetic-model");
-    let requestBody: { stream?: boolean; messages?: Array<{ content?: string }> } | undefined;
+    let requestBody: { stream?: boolean; messages?: Array<{ content?: string }>; max_completion_tokens?: number } | undefined;
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input, init?: RequestInit) => {
       if (String(input) !== "https://api.groq.com/openai/v1/chat/completions") return new Response(null, { status: 404 });
       requestBody = JSON.parse(String(init?.body));
@@ -207,6 +207,7 @@ describe("Business AI brief HTTP flows", () => {
     expect(text).toContain("escalate refunds to the owner");
     expect(text).not.toContain("data:");
     expect(requestBody?.stream).toBe(true);
+    expect(requestBody?.max_completion_tokens).toBe(3_000);
     expect(requestBody?.messages?.at(-1)?.content).toContain(description);
     expect(requestBody?.messages?.at(-1)?.content).toContain("one to three short sentences");
     expect(requestBody?.messages?.at(-1)?.content).toContain("no markdown, asterisks, bold, headings, bullet points");

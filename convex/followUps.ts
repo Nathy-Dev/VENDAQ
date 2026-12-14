@@ -11,6 +11,7 @@ import { reserveAssistedConversation } from "./lib/billingAccess";
 import { recordMilestone } from "./productAnalytics";
 import { recordBusinessActivity } from "./productAnalytics";
 import { canProcessInboxMessage, isAiAssistantEnabled } from "./lib/inboxAi";
+import { GROQ_CHAT_URL, groqChatOptions } from "./lib/groq";
 
 const journeyStage = v.union(v.literal("viewer"), v.literal("engaged"), v.literal("intent"), v.literal("order_created"), v.literal("awaiting_payment"), v.literal("paid"), v.literal("lost"));
 type QueueRow = {
@@ -244,10 +245,10 @@ export const generateAiSuggestion = internalAction({
     const timeout = setTimeout(() => controller.abort(), foundationPolicy().aiSuggestionTimeoutMs);
     try {
       if (!(await ctx.runQuery(internal.businessProfile.canProcessMessage, { interactionId: context.interactionId }))) throw new Error("AI_ASSISTANT_PAUSED");
-      const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      const response = await fetch(GROQ_CHAT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model, temperature: 0.2, max_tokens: 120, messages: [
+        body: JSON.stringify({ model, temperature: 0.2, ...groqChatOptions(model, 512, "low"), messages: [
           { role: "system", content: "Write one short WhatsApp follow-up. Never mention or invent price, stock, availability, discounts, links, account numbers, payment details, delivery promises, or facts not supplied. Do not use placeholders." },
           { role: "user", content: `Business context: ${context.businessContext}\nTone: ${context.tone}\nLanguage style: ${context.language}\nAsk whether the customer still needs help. Return only the message.` },
         ] }),

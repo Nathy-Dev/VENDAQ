@@ -85,8 +85,8 @@ describe("Launch 1 assistant authorization", () => {
     });
     const interactionId = await inboundInteraction(harness, source, { content: "Abeg, una get this shoe for size 42?" });
     vi.stubEnv("GROQ_API_KEY", "synthetic-groq-key");
-    vi.stubEnv("GROQ_LLM_MODEL", "synthetic-model");
-    let requestBody: { messages?: Array<{ role?: string; content?: string }> } | undefined;
+    vi.stubEnv("GROQ_LLM_MODEL", "openai/gpt-oss-120b");
+    let requestBody: { messages?: Array<{ role?: string; content?: string }>; max_completion_tokens?: number; reasoning_effort?: string } | undefined;
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input, init?: RequestInit) => {
       if (String(input) === "https://api.groq.com/openai/v1/chat/completions") {
         requestBody = JSON.parse(String(init?.body));
@@ -104,6 +104,8 @@ describe("Launch 1 assistant authorization", () => {
     expect(systemMessage).toContain("Never use an em dash or en dash");
     expect(systemMessage).toContain("No markdown, asterisks, bold, italics, headings");
     expect(systemMessage).toContain("Never repeat an answer you already sent in this conversation");
+    expect(requestBody?.max_completion_tokens).toBe(1_024);
+    expect(requestBody?.reasoning_effort).toBe("low");
     expect(requestBody?.messages?.at(-1)?.content).toContain("Abeg, una get this shoe for size 42?");
     const [dispatch] = await harness.run((ctx) => ctx.db.query("assistantDispatches").collect());
     expect(dispatch.content).toBe("Yes o, e dey available. Abeg confirm the colour.");
@@ -125,7 +127,7 @@ describe("Launch 1 assistant authorization", () => {
     });
     vi.stubEnv("GROQ_API_KEY", "synthetic-groq-key");
     vi.stubEnv("GROQ_LLM_MODEL", "synthetic-model");
-    let requestBody: { messages?: Array<{ role?: string; content?: string }> } | undefined;
+    let requestBody: { messages?: Array<{ role?: string; content?: string }>; max_completion_tokens?: number; reasoning_effort?: string } | undefined;
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input, init?: RequestInit) => {
       if (String(input) !== "https://api.groq.com/openai/v1/chat/completions") return new Response(null, { status: 404 });
       requestBody = JSON.parse(String(init?.body));
@@ -137,6 +139,29 @@ describe("Launch 1 assistant authorization", () => {
     const latest = requestBody?.messages?.at(-1)?.content ?? "";
     expect(latest).toContain("voice-note transcript");
     expect(latest).toContain("ask one short clarifying question");
+  });
+
+  it("logs a provider status code instead of failing silently", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "provider-failure");
+    await source.owner.mutation(api.businessProfile.save, {
+      businessId: source.businessId,
+      systemPrompt: directPrompt,
+      customerAutoReplyEnabled: true,
+      groupAutoReplyEnabled: false,
+    });
+    const interactionId = await inboundInteraction(harness, source);
+    vi.stubEnv("GROQ_API_KEY", "synthetic-groq-key");
+    vi.stubEnv("GROQ_LLM_MODEL", "openai/gpt-oss-120b");
+    vi.stubEnv("CONVEX_AI_GATEWAY_MODEL", "");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429 })));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
+
+    expect(logged.mock.calls.some(([tag, message]) => tag === "assistant_reply_prepare_failed" && message === "GROQ_HTTP_429_rate_limit_exceeded")).toBe(true);
+    expect(await harness.run((ctx) => ctx.db.query("assistantDispatches").collect())).toHaveLength(0);
+    logged.mockRestore();
   });
 
   it("keeps the business response pattern above customer style matching", async () => {
