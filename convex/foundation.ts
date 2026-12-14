@@ -7,7 +7,7 @@ import { identityDigest } from "./lib/crypto";
 import { canChooseConnectionProvider, DISCLOSURE_VERSION, foundationPolicy } from "./lib/policy";
 import { activeMessageAiEpoch, canProcessInboxMessage, isAiAssistantEnabled } from "./lib/inboxAi";
 import { connectionState, metaSyncState, pairingMethod, sessionDocument } from "./lib/validators";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { newTrial } from "./lib/billingSettings";
 import { workspaceIsReadOnly } from "./lib/billingAccess";
@@ -75,15 +75,37 @@ export const createBusiness = mutation({
   },
 });
 
-const workspaceContact = v.object({ customerId: v.id("customers"), name: v.string(), identity: v.string(), isGroup: v.boolean(), lastActivityAt: v.number(), firstInboundAt: v.union(v.number(), v.null()) });
+const workspaceContact = v.object({ customerId: v.id("customers"), name: v.string(), identity: v.string(), isGroup: v.boolean(), lastActivityAt: v.number(), firstInboundAt: v.union(v.number(), v.null()), conversationId: v.union(v.id("conversations"), v.null()), lastMessageText: v.union(v.string(), v.null()), lastMessageRole: v.union(v.literal("customer"), v.literal("owner"), v.literal("system"), v.null()), lastMessageType: v.union(v.string(), v.null()) });
+
+type ContactPreview = { lastMessageText: string | null; lastMessageRole: "customer" | "owner" | "system" | null; lastMessageType: string | null };
+
+const emptyPreview: ContactPreview = { lastMessageText: null, lastMessageRole: null, lastMessageType: null };
+
+// A short, safe preview of the latest retained message. Media gets a label
+// instead of an empty snippet; voice notes prefer their transcript.
+function messagePreview(message: Doc<"interactions"> | null): ContactPreview {
+  if (!message) return emptyPreview;
+  const text = message.content.trim();
+  const type = message.messageType ?? "text";
+  const sender = message.isGroup && message.role === "customer" && message.participantName ? `${message.participantName}: ` : "";
+  const fallback = type === "audio"
+    ? (message.transcript?.trim() || "Voice note")
+    : type === "image" ? "Photo" : type === "video" ? "Video" : type === "document" ? (message.fileName || "Document") : type === "location" ? "Location" : "Message";
+  const preview = text || fallback;
+  return { lastMessageText: `${sender}${preview.length > 180 ? `${preview.slice(0, 180)}…` : preview}`, lastMessageRole: message.role, lastMessageType: type };
+}
 
 async function contactAlias(ctx: QueryCtx, customer: Doc<"customers">) {
   return customer.isGroup ? null : await ctx.db.query("contactAliases").withIndex("by_business_jid", (index) => index.eq("businessId", customer.businessId).eq("jid", customer.phone)).unique();
 }
 
-function contactSummary(customer: Doc<"customers">, alias: Doc<"contactAliases"> | null, lastActivityAt: number) {
+function contactSummary(customer: Doc<"customers">, alias: Doc<"contactAliases"> | null, lastActivityAt: number, preview: ContactPreview, conversationId: Id<"conversations"> | null) {
   const identity = alias?.canonicalJid ?? customer.phone;
-  return { customerId: customer._id, name: alias?.name || customer.name || (customer.isGroup ? "WhatsApp group" : identity.split("@")[0]), identity, isGroup: customer.isGroup ?? false, lastActivityAt, firstInboundAt: customer.firstInboundAt ?? null };
+  return { customerId: customer._id, name: alias?.name || customer.name || (customer.isGroup ? "WhatsApp group" : identity.split("@")[0]), identity, isGroup: customer.isGroup ?? false, lastActivityAt, firstInboundAt: customer.firstInboundAt ?? null, conversationId, ...preview };
+}
+
+async function latestPreview(ctx: QueryCtx, customerId: Doc<"customers">["_id"]) {
+  return messagePreview(await ctx.db.query("interactions").withIndex("by_customer_timestamp", (builder) => builder.eq("customerId", customerId)).order("desc").first());
 }
 
 export const customers = query({
@@ -97,16 +119,20 @@ export const customers = query({
       const customer = await ctx.db.get(conversation.customerId);
       if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined) continue;
       const alias = await contactAlias(ctx, customer);
-      const summary = contactSummary(customer, alias, conversation.lastEventAt);
+      const summary = contactSummary(customer, alias, conversation.lastEventAt, await latestPreview(ctx, customer._id), conversation._id);
       const key = alias?.canonicalJid ?? customer.identityKey ?? customer.phone;
       const current = output.get(key);
       const customerId = current && current.identity === summary.identity ? current.customerId : customer._id;
+      // Only merge a preview from a conversation that actually advanced the
+      // thread; otherwise an older row's stale snippet would win.
+      const advanced = !current || summary.lastActivityAt >= current.lastActivityAt;
       output.set(key, {
         ...summary,
         customerId,
         name: alias?.name || current?.name || summary.name,
         lastActivityAt: Math.max(current?.lastActivityAt ?? 0, conversation.lastEventAt),
         firstInboundAt: current?.firstInboundAt === null || current?.firstInboundAt === undefined || customer.firstInboundAt === undefined ? current?.firstInboundAt ?? customer.firstInboundAt ?? null : Math.min(current.firstInboundAt, customer.firstInboundAt),
+        ...(advanced ? { lastMessageText: summary.lastMessageText, lastMessageRole: summary.lastMessageRole, lastMessageType: summary.lastMessageType, conversationId: summary.conversationId } : {}),
       });
     }
     return [...output.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
@@ -121,13 +147,14 @@ export const contact = query({
     const customerId = args.selection.length <= 100 ? ctx.db.normalizeId("customers", args.selection) : null;
     const customer = customerId ? await ctx.db.get(customerId) : null;
     if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined) return null;
-    return contactSummary(customer, await contactAlias(ctx, customer), customer.lastInteraction);
+    const conversation = await ctx.db.query("conversations").withIndex("by_customer", (builder) => builder.eq("customerId", customer._id)).order("desc").first();
+    return contactSummary(customer, await contactAlias(ctx, customer), customer.lastInteraction, await latestPreview(ctx, customer._id), conversation?._id ?? null);
   },
 });
 
 export const messages = query({
   args: { businessId: v.id("businesses"), customerId: v.id("customers") },
-  returns: v.array(v.object({ messageId: v.id("interactions"), role: v.union(v.literal("customer"), v.literal("owner"), v.literal("system")), text: v.string(), timestamp: v.number(), manualReview: v.boolean(), type: v.string(), transcript: v.union(v.string(), v.null()), transcriptionState: v.union(v.literal("pending"), v.literal("completed"), v.literal("failed"), v.null()), imageAnalysisState: v.union(v.literal("pending"), v.literal("completed"), v.literal("failed"), v.null()), assistantGenerated: v.boolean(), replyFeedback: v.union(v.literal("correct"), v.literal("wrong"), v.literal("unsupported"), v.null()) })),
+  returns: v.array(v.object({ messageId: v.id("interactions"), role: v.union(v.literal("customer"), v.literal("owner"), v.literal("system")), text: v.string(), timestamp: v.number(), manualReview: v.boolean(), type: v.string(), transcript: v.union(v.string(), v.null()), transcriptionState: v.union(v.literal("pending"), v.literal("completed"), v.literal("failed"), v.null()), imageAnalysisState: v.union(v.literal("pending"), v.literal("completed"), v.literal("failed"), v.null()), assistantGenerated: v.boolean(), replyFeedback: v.union(v.literal("correct"), v.literal("wrong"), v.literal("unsupported"), v.null()), senderName: v.union(v.string(), v.null()), fileName: v.union(v.string(), v.null()) })),
   handler: async (ctx, args) => {
     const business = await requireBusiness(ctx, args.businessId);
     const customer = await ctx.db.get(args.customerId);
@@ -148,7 +175,7 @@ export const messages = query({
       const assistantGenerated = !!dispatch && (dispatch.kind ?? "assistant_reply") === "assistant_reply";
       const feedback = assistantGenerated ? await ctx.db.query("assistantReplyFeedback").withIndex("by_interaction", (builder) => builder.eq("interactionId", message._id)).unique() : null;
       const canStillProcess = canProcessInboxMessage(business, message);
-      return { messageId: message._id, role: message.role, text: message.content, timestamp: message.timestamp, manualReview: message.manualReviewRequired ?? false, type: message.messageType ?? "unsupported", transcript: message.transcript ?? null, transcriptionState: message.transcriptionState === "pending" && !canStillProcess ? null : message.transcriptionState ?? null, imageAnalysisState: message.imageAnalysisState === "pending" && !canStillProcess ? null : message.imageAnalysisState ?? null, assistantGenerated, replyFeedback: feedback?.rating ?? null };
+      return { messageId: message._id, role: message.role, text: message.content, timestamp: message.timestamp, manualReview: message.manualReviewRequired ?? false, type: message.messageType ?? "unsupported", transcript: message.transcript ?? null, transcriptionState: message.transcriptionState === "pending" && !canStillProcess ? null : message.transcriptionState ?? null, imageAnalysisState: message.imageAnalysisState === "pending" && !canStillProcess ? null : message.imageAnalysisState ?? null, assistantGenerated, replyFeedback: feedback?.rating ?? null, senderName: message.isGroup && message.role === "customer" ? message.participantName ?? null : null, fileName: message.fileName ?? null };
     }));
   },
 });
