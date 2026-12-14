@@ -191,7 +191,7 @@ function Conversations({ workspace }: { workspace: Workspace }) {
           <div className={styles.contactTop}><strong>{contact.name}</strong><time dateTime={new Date(contact.lastActivityAt).toISOString()}>{chatListTime(contact.lastActivityAt, workspace.timezone)}</time></div>
           <div className={styles.contactBottom}>
             <p data-awaiting={contact.lastMessageRole === "customer" || undefined}>
-              {contact.lastMessageText ? <>{previewIcon(contact.lastMessageType)}{contact.lastMessageRole === "owner" ? "You: " : ""}{contact.lastMessageText}</> : <span className={styles.contactEmpty}>No retained messages</span>}
+              {contact.lastMessageText ? <>{previewIcon(contact.lastMessageType)}<span className={styles.contactPreview}>{contact.lastMessageRole === "owner" ? "You: " : ""}{contact.lastMessageText}</span></> : <span className={styles.contactEmpty}>No retained messages</span>}
             </p>
           </div>
         </div>
