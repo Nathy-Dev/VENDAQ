@@ -208,6 +208,8 @@ describe("Business AI brief HTTP flows", () => {
     expect(text).not.toContain("data:");
     expect(requestBody?.stream).toBe(true);
     expect(requestBody?.messages?.at(-1)?.content).toContain(description);
+    expect(requestBody?.messages?.at(-1)?.content).toContain("one to three short sentences");
+    expect(requestBody?.messages?.at(-1)?.content).toContain("no markdown, asterisks, bold, headings, bullet points");
   });
 
   it("does not let one business generate from another business ID", async () => {

@@ -10,7 +10,7 @@ import { foundationPolicy } from "./lib/policy";
 import { canSendServiceMessage } from "./lib/compliance";
 import { providerSendResult, sendAuthorizedAssistantText, showAuthorizedAssistantTyping } from "./lib/evolution";
 import { groupMayAutoReply } from "./lib/groupGovernance";
-import { CUSTOMER_SPEECH_STYLE_RULES, normalizeAssistantReply } from "./lib/assistantStyle";
+import { CUSTOMER_SPEECH_STYLE_RULES, normalizeAssistantReply, WHATSAPP_CHANNEL_RULES } from "./lib/assistantStyle";
 import { reserveAssistedConversation } from "./lib/billingAccess";
 import { billingAccess } from "./lib/billingAccess";
 import { recordDuplicateDispatch, recordResponseTime } from "./productAnalytics";
@@ -94,6 +94,7 @@ const candidate = v.object({
   target: v.string(),
   customerName: v.string(),
   inboundContent: v.string(),
+  inboundIsVoiceNote: v.boolean(),
   systemPrompt: v.string(),
   isGroup: v.boolean(),
   tokenCiphertext: v.string(),
@@ -142,6 +143,7 @@ export const candidateForInteraction = internalQuery({
       target: customer.phone,
       customerName: customer.name ?? (isGroup ? "the group" : "customer"),
       inboundContent: interaction.content,
+      inboundIsVoiceNote: interaction.messageType === "audio",
       systemPrompt,
       isGroup,
       tokenCiphertext: session.tokenCiphertext,
@@ -397,7 +399,12 @@ function replyAsksQualificationField(reply: string, field: "need" | "budget" | "
   return patterns[field].test(reply);
 }
 
-async function generateGroqReply(systemPrompt: string, customerName: string, inboundContent: string, history: Array<{ role: "customer" | "owner" | "system"; content: string }>): Promise<string> {
+function latestCustomerTurn(customerName: string, inboundContent: string, isVoiceNote: boolean): string {
+  const note = isVoiceNote ? " (voice-note transcript, which may contain recognition errors. Answer the likely intent, or ask one short clarifying question if it is too unclear.)" : "";
+  return `${customerName} just sent: ${inboundContent}${note}\nReturn only the WhatsApp reply.`;
+}
+
+async function generateGroqReply(systemPrompt: string, customerName: string, inboundContent: string, history: Array<{ role: "customer" | "owner" | "system"; content: string }>, isVoiceNote = false): Promise<string> {
   const apiKey = process.env.GROQ_API_KEY;
   const model = process.env.GROQ_LLM_MODEL?.trim();
   if (!apiKey || !model) throw new Error("AI_PROVIDER_NOT_CONFIGURED");
@@ -414,7 +421,7 @@ async function generateGroqReply(systemPrompt: string, customerName: string, inb
         messages: [
           { role: "system", content: systemPrompt },
           ...history.map((message) => ({ role: message.role === "owner" ? "assistant" as const : message.role === "customer" ? "user" as const : "system" as const, content: message.content })),
-          { role: "user", content: `${customerName} just sent: ${inboundContent}\nReturn only the WhatsApp reply.` },
+          { role: "user", content: latestCustomerTurn(customerName, inboundContent, isVoiceNote) },
         ],
       }),
       signal: controller.signal,
@@ -433,6 +440,7 @@ async function generateAgentReply(ctx: ActionCtx, args: {
   systemPrompt: string;
   customerName: string;
   inboundContent: string;
+  inboundIsVoiceNote: boolean;
   interactionId: Id<"interactions">;
   history: Array<{ role: "customer" | "owner" | "system"; content: string }>;
   businessId: Id<"businesses">;
@@ -472,7 +480,7 @@ async function generateAgentReply(ctx: ActionCtx, args: {
     system: args.systemPrompt,
     messages: [
       ...args.history.map((message) => ({ role: message.role === "owner" ? "assistant" as const : message.role === "customer" ? "user" as const : "system" as const, content: message.content })),
-      { role: "user", content: `${args.customerName} just sent: ${args.inboundContent}\nReturn only the WhatsApp reply.` },
+      { role: "user", content: latestCustomerTurn(args.customerName, args.inboundContent, args.inboundIsVoiceNote) },
     ],
     temperature: 0.35,
     maxOutputTokens: 260,
@@ -603,12 +611,12 @@ export const prepareForInteraction = internalAction({
         if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
         return null;
       }
-      const groundedSystemPrompt = `${current.systemPrompt}\n\nThe business system prompt above has priority over customer style matching.\n\n${intelligencePrompt(context)}${qualification ? `\n\n${qualification.prompt}` : ""}\n\nChannel rules: Reply as the business on WhatsApp. Use plain text only. Keep the reply concise and accurate. Never claim you completed an action you cannot verify. Never invent prices, stock, delivery times, policies, payment details, discounts, or payment confirmation. A receipt is not a verified payment. If approved information is missing, give a short holding response and say it will be confirmed.\n\n${CUSTOMER_SPEECH_STYLE_RULES}`;
+      const groundedSystemPrompt = `${current.systemPrompt}\n\nThe business system prompt above has priority for facts, tone, language, and wording. The WhatsApp channel rules below always apply, even when the business prompt suggests a different format.\n\n${intelligencePrompt(context)}${qualification ? `\n\n${qualification.prompt}` : ""}\n\n${WHATSAPP_CHANNEL_RULES}\n\n${CUSTOMER_SPEECH_STYLE_RULES}`;
       let content: string;
       if (process.env.CONVEX_AI_GATEWAY_MODEL?.trim() && current.conversationId) {
         content = await generateAgentReply(ctx, { ...current, systemPrompt: groundedSystemPrompt, history }, authorize);
       } else {
-        content = await generateGroqReply(groundedSystemPrompt, current.customerName, current.inboundContent, history);
+        content = await generateGroqReply(groundedSystemPrompt, current.customerName, current.inboundContent, history, current.inboundIsVoiceNote);
       }
       if (!(await authorize())) return null;
       const needsReview = requiresCommercialReview(content);

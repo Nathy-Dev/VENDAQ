@@ -9,7 +9,7 @@ const directPrompt = "You represent Launch Safety, a Nigerian retail business. A
 async function inboundInteraction(
   harness: ReturnType<typeof createHarness>,
   source: Awaited<ReturnType<typeof tenant>>,
-  options: { content?: string; isGroup?: boolean; wasMentioned?: boolean; target?: string; classifierLabel?: "buying_signal" | "inquiry" | "payment_related" | "casual_noise" | "manual_review" } = {},
+  options: { content?: string; isGroup?: boolean; wasMentioned?: boolean; target?: string; messageType?: "text" | "audio"; classifierLabel?: "buying_signal" | "inquiry" | "payment_related" | "casual_noise" | "manual_review" } = {},
 ) {
   const now = Date.now();
   return await harness.run(async (ctx) => {
@@ -34,7 +34,7 @@ async function inboundInteraction(
       timestamp: now,
       receivedAt: now,
       aiProcessingEpoch: (await ctx.db.get(source.businessId))?.aiProcessingEpoch,
-      messageType: "text",
+      messageType: options.messageType ?? "text",
       manualReviewRequired: false,
       isGroup: options.isGroup ?? false,
       wasMentioned: options.wasMentioned ?? false,
@@ -65,6 +65,15 @@ describe("Launch 1 assistant authorization", () => {
       .toBe("Delivery takes 2 to 3 days.");
   });
 
+  it("strips markdown and list formatting that reads like a brochure", () => {
+    expect(normalizeAssistantReply("**Bold** and *emphasis* only.")).toBe("Bold and emphasis only.");
+    expect(normalizeAssistantReply("### Services\n- Shoes\n- Bags")).toBe("Services\nShoes\nBags");
+    expect(normalizeAssistantReply("1. First option\n2. Second option")).toBe("First option\nSecond option");
+    expect(normalizeAssistantReply("*Website design*, landing pages.\n*Automation*, chatbots."))
+      .toBe("Website design, landing pages.\nAutomation, chatbots.");
+    expect(normalizeAssistantReply("Delivery takes 2 * 3 days")).toBe("Delivery takes 2 * 3 days");
+  });
+
   it("uses the customer's speech pattern and stores a dash-free reply", async () => {
     const harness = createHarness();
     const source = await aiTenant(harness, "speech-pattern");
@@ -93,10 +102,41 @@ describe("Launch 1 assistant authorization", () => {
     expect(systemMessage).toContain("Within the style allowed by the business system prompt");
     expect(systemMessage).toContain("English, Nigerian Pidgin, or a natural mix");
     expect(systemMessage).toContain("Never use an em dash or en dash");
+    expect(systemMessage).toContain("No markdown, asterisks, bold, italics, headings");
+    expect(systemMessage).toContain("Never repeat an answer you already sent in this conversation");
     expect(requestBody?.messages?.at(-1)?.content).toContain("Abeg, una get this shoe for size 42?");
     const [dispatch] = await harness.run((ctx) => ctx.db.query("assistantDispatches").collect());
     expect(dispatch.content).toBe("Yes o, e dey available. Abeg confirm the colour.");
     expect(dispatch.content).not.toMatch(/[\u2014\u2013]/);
+  });
+
+  it("flags a voice-note transcript so the reply answers the likely intent", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "voice-note-intent");
+    await source.owner.mutation(api.businessProfile.save, {
+      businessId: source.businessId,
+      systemPrompt: directPrompt,
+      customerAutoReplyEnabled: true,
+      groupAutoReplyEnabled: false,
+    });
+    const interactionId = await inboundInteraction(harness, source, {
+      content: "Get one business website I'd run, e.g., I like need website for am.",
+      messageType: "audio",
+    });
+    vi.stubEnv("GROQ_API_KEY", "synthetic-groq-key");
+    vi.stubEnv("GROQ_LLM_MODEL", "synthetic-model");
+    let requestBody: { messages?: Array<{ role?: string; content?: string }> } | undefined;
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input, init?: RequestInit) => {
+      if (String(input) !== "https://api.groq.com/openai/v1/chat/completions") return new Response(null, { status: 404 });
+      requestBody = JSON.parse(String(init?.body));
+      return Response.json({ choices: [{ message: { content: "Sorry, I didn't quite get that. Are you asking for a website for your business?" } }] });
+    }));
+
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
+
+    const latest = requestBody?.messages?.at(-1)?.content ?? "";
+    expect(latest).toContain("voice-note transcript");
+    expect(latest).toContain("ask one short clarifying question");
   });
 
   it("keeps the business response pattern above customer style matching", async () => {
@@ -125,7 +165,7 @@ describe("Launch 1 assistant authorization", () => {
     await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
 
     expect(systemMessage.startsWith(formalPrompt)).toBe(true);
-    expect(systemMessage).toContain("business system prompt has priority for tone, language, wording, formatting, and response pattern");
+    expect(systemMessage).toContain("business system prompt has priority for facts, tone, language, and wording");
     const [dispatch] = await harness.run((ctx) => ctx.db.query("assistantDispatches").collect());
     expect(dispatch.content).toBe("Certainly. Please tell us which service you require.");
   });
