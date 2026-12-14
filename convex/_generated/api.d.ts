@@ -52,6 +52,7 @@ import type * as lib_contactPrivacy from "../lib/contactPrivacy.js";
 import type * as lib_crypto from "../lib/crypto.js";
 import type * as lib_events from "../lib/events.js";
 import type * as lib_evolution from "../lib/evolution.js";
+import type * as lib_groq from "../lib/groq.js";
 import type * as lib_groupGovernance from "../lib/groupGovernance.js";
 import type * as lib_inboxAi from "../lib/inboxAi.js";
 import type * as lib_journey from "../lib/journey.js";
@@ -126,6 +127,7 @@ declare const fullApi: ApiFromModules<{
   "lib/crypto": typeof lib_crypto;
   "lib/events": typeof lib_events;
   "lib/evolution": typeof lib_evolution;
+  "lib/groq": typeof lib_groq;
   "lib/groupGovernance": typeof lib_groupGovernance;
   "lib/inboxAi": typeof lib_inboxAi;
   "lib/journey": typeof lib_journey;
