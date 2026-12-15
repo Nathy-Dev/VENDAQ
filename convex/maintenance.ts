@@ -103,6 +103,34 @@ export const deleteCustomerBatch = internalMutation({
     for (const attribution of attributions) await ctx.db.delete(attribution._id);
     const orders = await ctx.db.query("orders").withIndex("by_customer", (builder) => builder.eq("customerId", job.customerId)).take(foundationPolicy().batchSize);
     for (const order of orders) await ctx.db.delete(order._id);
+    // Appointment records contain the customer's name, phone, optional email,
+    // and booking history, so customer erasure must remove them as well. The
+    // Google event deletion is scheduled before the local row disappears.
+    const appointments = await ctx.db.query("appointments").withIndex("by_customer_start", (builder) => builder.eq("customerId", job.customerId)).take(foundationPolicy().batchSize);
+    for (const appointment of appointments) {
+      if (appointment.businessId !== job.businessId) throw new Error("CROSS_TENANT_DELETION_BLOCKED");
+      const reminders = await ctx.db.query("appointmentReminders").withIndex("by_appointment", (builder) => builder.eq("appointmentId", appointment._id)).take(10);
+      for (const reminder of reminders) {
+        if (reminder.scheduledId) {
+          const scheduled = await ctx.db.system.get(reminder.scheduledId);
+          if (scheduled?.state.kind === "pending") await ctx.scheduler.cancel(reminder.scheduledId);
+        }
+        await ctx.db.delete(reminder._id);
+      }
+      if (appointment.googleEventId) {
+        await ctx.scheduler.runAfter(0, internal.appointments.removeDeletedCustomerEvent, {
+          businessId: job.businessId,
+          calendarId: appointment.googleCalendarId,
+          eventId: appointment.googleEventId,
+        });
+      }
+      await ctx.db.delete(appointment._id);
+    }
+    const bookingSessions = await ctx.db.query("bookingSessions").withIndex("by_customer", (builder) => builder.eq("customerId", job.customerId)).take(foundationPolicy().batchSize);
+    for (const session of bookingSessions) {
+      if (session.businessId !== job.businessId) throw new Error("CROSS_TENANT_DELETION_BLOCKED");
+      await ctx.db.delete(session._id);
+    }
     const conversations = await ctx.db.query("conversations").withIndex("by_customer", (builder) => builder.eq("customerId", job.customerId)).take(10);
     const outcomes = (await Promise.all(conversations.map((conversation) => ctx.db.query("conversationOutcomes").withIndex("by_conversation_occurred", (builder) => builder.eq("conversationId", conversation._id)).take(foundationPolicy().batchSize)))).flat();
     for (const outcome of outcomes) await ctx.db.delete(outcome._id);
@@ -117,7 +145,7 @@ export const deleteCustomerBatch = internalMutation({
     for (const receipt of receipts) await ctx.db.delete(receipt._id);
     const views = await ctx.db.query("statusObservations").withIndex("by_business_identity", (builder) => builder.eq("businessId", job.businessId).eq("viewerIdentityKey", identityKey)).take(foundationPolicy().batchSize);
     for (const view of views) await ctx.db.delete(view._id);
-    if (moreAliases || [messages, tasks, opportunities, communityOpportunities, labels, actionEvents, attributions, orders, proofs, outcomes, qualifications, events, receipts, views, ...memoryBatches, ...commitmentBatches, ...exceptionBatches, ...rescueBatches].some((batch) => batch.length >= foundationPolicy().batchSize)) {
+    if (moreAliases || [messages, tasks, opportunities, communityOpportunities, labels, actionEvents, attributions, orders, appointments, bookingSessions, proofs, outcomes, qualifications, events, receipts, views, ...memoryBatches, ...commitmentBatches, ...exceptionBatches, ...rescueBatches].some((batch) => batch.length >= foundationPolicy().batchSize)) {
       const scheduledId = await ctx.scheduler.runAfter(0, internal.maintenance.deleteCustomerBatch, args);
       await ctx.db.patch(job._id, { scheduledId, attempts: 1, dueAt: Date.now() });
       return null;

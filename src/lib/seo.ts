@@ -15,7 +15,7 @@ export const publicPages = {
   },
   "/legal/privacy": {
     title: "Privacy Notice",
-    description: "Learn what data Pipelixr collects, how it handles account and workspace information, and how to exercise your privacy rights.",
+    description: "Learn what data Pipelixr collects, how it handles account, workspace, and Google Calendar data, and how to exercise your privacy rights.",
   },
   "/legal/acceptable-use": {
     title: "Acceptable Use Policy",

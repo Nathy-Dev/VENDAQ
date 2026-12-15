@@ -4,7 +4,7 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 
 export const LEGAL_VERSIONS = {
   terms: "2026-11-23",
-  privacy: "2026-11-23",
+  privacy: "2026-12-15",
   dpa: "2026-11-23",
   billing: "2026-12-11",
   acceptable_use: "2026-11-23",

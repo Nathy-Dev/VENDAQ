@@ -10,7 +10,16 @@ const AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const USERINFO_ENDPOINT = "https://openidconnect.googleapis.com/v1/userinfo";
 const CALENDAR_API = "https://www.googleapis.com/calendar/v3";
-const SCOPES = ["openid", "email", "https://www.googleapis.com/auth/calendar"] as const;
+// Least privilege: the integration lists writable calendars, asks for busy
+// intervals only, and creates or updates its own appointment events. It never
+// requests the broad Calendar scope, so event titles, guests, and descriptions
+// on the owner's existing events are not exposed by the grant itself.
+const CALENDAR_SCOPES = [
+  "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+  "https://www.googleapis.com/auth/calendar.freebusy",
+  "https://www.googleapis.com/auth/calendar.events",
+] as const;
+const SCOPES = ["openid", "email", ...CALENDAR_SCOPES] as const;
 
 export const GOOGLE_CALENDAR_SCOPE = SCOPES.join(" ");
 
@@ -157,7 +166,11 @@ export async function exchangeGoogleCode(code: string): Promise<{ token: GoogleT
   const accessToken = validateToken(body.access_token, "ACCESS_TOKEN");
   const refreshToken = typeof body.refresh_token === "string" && body.refresh_token ? validateToken(body.refresh_token, "REFRESH_TOKEN") : null;
   const scope = typeof body.scope === "string" ? body.scope.slice(0, 1_024) : "";
-  if (!scope.includes("https://www.googleapis.com/auth/calendar")) throw new GoogleCalendarError("GOOGLE_CALENDAR_SCOPE_MISSING");
+  // Google may return the full Calendar scope for an account that granted it
+  // before this integration narrowed its request. The narrower scopes are what
+  // every API call below is allowed to rely on, so require all three.
+  const granted = new Set(scope.split(/\s+/).filter(Boolean));
+  if (CALENDAR_SCOPES.some((required) => !granted.has(required))) throw new GoogleCalendarError("GOOGLE_CALENDAR_SCOPE_MISSING");
   const accountEmail = await googleAccountEmail(accessToken).catch(() => null);
   return { token: { accessToken, refreshToken, expiresAt: expiryFromSeconds(body.expires_in), scope }, accountEmail };
 }
@@ -292,7 +305,7 @@ export async function createGoogleEvent(accessToken: string, input: GoogleEventI
 }
 
 export async function patchGoogleEvent(accessToken: string, calendarId: string, eventId: string, patch: Record<string, unknown>): Promise<GoogleCalendarEvent | null> {
-  if (!/^[A-Za-z0-9_-]{1,2_048}$/.test(eventId)) throw new GoogleCalendarError("GOOGLE_INVALID_EVENT_ID");
+  if (!/^[A-Za-z0-9_-]{1,2048}$/.test(eventId)) throw new GoogleCalendarError("GOOGLE_INVALID_EVENT_ID");
   try {
     const body = await googleApi(accessToken, calendarUrl(calendarId, `/` + encodeURIComponent(eventId) + "?sendUpdates=all"), {
       method: "PATCH",
@@ -305,11 +318,11 @@ export async function patchGoogleEvent(accessToken: string, calendarId: string, 
   }
 }
 
-export async function deleteGoogleEvent(accessToken: string, calendarId: string, eventId: string): Promise<boolean> {
-  if (!/^[A-Za-z0-9_-]{1,2_048}$/.test(eventId)) throw new GoogleCalendarError("GOOGLE_INVALID_EVENT_ID");
+export async function deleteGoogleEvent(accessToken: string, calendarId: string, eventId: string, sendUpdates: "all" | "none" = "all"): Promise<boolean> {
+  if (!/^[A-Za-z0-9_-]{1,2048}$/.test(eventId)) throw new GoogleCalendarError("GOOGLE_INVALID_EVENT_ID");
   try {
     validateToken(accessToken, "ACCESS_TOKEN");
-    const response = await fetch(calendarUrl(calendarId, `/` + encodeURIComponent(eventId) + "?sendUpdates=all"), {
+    const response = await fetch(calendarUrl(calendarId, `/` + encodeURIComponent(eventId) + `?sendUpdates=${sendUpdates}`), {
       method: "DELETE",
       headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
       redirect: "error",

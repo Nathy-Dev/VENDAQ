@@ -1674,6 +1674,28 @@ export const syncAppointment = internalAction({
   },
 });
 
+/**
+ * Best-effort removal of a Google event after the customer's records are
+ * erased. A revoked token or disconnected calendar must never block erasure,
+ * so failures are logged and the local deletion job continues.
+ */
+export const removeDeletedCustomerEvent = internalAction({
+  args: { businessId: v.id("businesses"), calendarId: v.optional(v.string()), eventId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const integration = await ctx.runQuery(internal.appointments.integrationTokens, { businessId: args.businessId });
+    if (!integration || integration.state !== "connected") return null;
+    try {
+      const accessToken = await googleAccessToken(ctx, integration);
+      // Erasure must not email the deleted customer, so suppress invitations.
+      await deleteGoogleEvent(accessToken, args.calendarId || integration.calendarId, args.eventId, "none");
+    } catch (error) {
+      console.error("appointment_event_erasure_failed", googleErrorCode(error));
+    }
+    return null;
+  },
+});
+
 export const markGoogleSynced = internalMutation({
   args: { appointmentId: v.id("appointments"), eventId: v.optional(v.string()), calendarId: v.optional(v.string()), clearEvent: v.optional(v.boolean()) },
   returns: v.null(),

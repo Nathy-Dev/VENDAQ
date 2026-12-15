@@ -15,8 +15,8 @@ import {
   zonedMinutesToUtc,
   type WeeklyWindow,
 } from "../convex/lib/appointments";
-import { aiTenant, createHarness, registeredGoogle, tenant, type Harness } from "./harness";
-import { googleCalendarConfig } from "../convex/lib/googleCalendar";
+import { aiTenant, createHarness, drain, registeredGoogle, tenant, type Harness } from "./harness";
+import { exchangeGoogleCode, googleCalendarConfig, GOOGLE_CALENDAR_SCOPE } from "../convex/lib/googleCalendar";
 import { GET as googleCallback } from "../src/app/api/integrations/google/callback/route";
 
 const timezone = "Africa/Lagos";
@@ -348,7 +348,36 @@ describe("appointment Google connection", () => {
     expect(googleCalendarConfig()?.redirectUri).toBe("https://synthetic-deployment.eu-west-1.convex.site/api/integrations/google/callback");
   });
 
-  it("issues a single-use, expiring OAuth state", async () => {    const harness = createHarness();
+  it("requests only the narrow calendar scopes and requires all of them", async () => {
+    expect(GOOGLE_CALENDAR_SCOPE.split(" ")).toEqual([
+      "openid",
+      "email",
+      "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+      "https://www.googleapis.com/auth/calendar.freebusy",
+      "https://www.googleapis.com/auth/calendar.events",
+    ]);
+
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      access_token: "synthetic-access-token",
+      refresh_token: "synthetic-refresh-token",
+      expires_in: 3_600,
+      scope: "openid email https://www.googleapis.com/auth/calendar",
+    })));
+    await expect(exchangeGoogleCode("synthetic-code-123")).rejects.toThrow("GOOGLE_CALENDAR_SCOPE_MISSING");
+
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      access_token: "synthetic-access-token",
+      refresh_token: "synthetic-refresh-token",
+      expires_in: 3_600,
+      scope: GOOGLE_CALENDAR_SCOPE,
+    })));
+    await expect(exchangeGoogleCode("synthetic-code-123")).resolves.toMatchObject({
+      token: { accessToken: "synthetic-access-token", refreshToken: "synthetic-refresh-token" },
+    });
+  });
+
+  it("issues a single-use, expiring OAuth state", async () => {
+    const harness = createHarness();
     const source = await tenant(harness, "appointment-oauth");
     const { url } = await source.owner.mutation(api.appointments.startGoogleConnect, { businessId: source.businessId });
     const state = new URL(url).searchParams.get("state");
@@ -667,6 +696,46 @@ describe("appointment assistant turn", () => {
     const chat = await newChat(harness, source, { content: "I want to book an appointment" });
     const result = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: chat.interactionId });
     expect(result).toEqual({ handled: true, reply: "I can't check the calendar right now, so I can't safely book a time. Please tell the team what you need and they'll follow up.", appointmentId: null });
+  });
+});
+
+describe("appointment erasure", () => {
+  it("removes booking records and the Google event when a customer is deleted", async () => {
+    const harness = createHarness();
+    const source = await bookingSetup(harness, "appointment-erasure");
+    const chat = await newChat(harness, source);
+    const booked = await bookSlot(harness, source, chat.interactionId, slotAt(16 * 60));
+    await harness.run(async (ctx) => {
+      await ctx.db.patch(booked.appointmentId, {
+        customerEmail: "buyer@example.test",
+        googleEventId: "synthetic-google-event",
+        googleCalendarId: "primary",
+        googleSyncState: "synced",
+      });
+    });
+    const ciphertext = await encryptSecret("synthetic-access-token", `business:${source.businessId}:google-access-token`);
+    await harness.mutation(internal.appointments.saveGoogleIntegration, {
+      businessId: source.businessId,
+      accountEmail: "owner@example.test",
+      refreshTokenCiphertext: null,
+      accessTokenCiphertext: ciphertext,
+      accessTokenExpiresAt: Number.MAX_SAFE_INTEGER,
+      scope: "calendar",
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      void input;
+      void init;
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await source.owner.mutation(api.foundation.deleteCustomer, { businessId: source.businessId, customerId: chat.customerId });
+    await drain(harness);
+
+    expect(await harness.run((ctx) => ctx.db.get(booked.appointmentId))).toBeNull();
+    expect(await remindersFor(harness, booked.appointmentId)).toEqual([]);
+    expect(await harness.run((ctx) => ctx.db.query("bookingSessions").withIndex("by_customer", (builder) => builder.eq("customerId", chat.customerId)).collect())).toEqual([]);
+    expect(fetchMock.mock.calls.some(([input, init]) => String(input).includes("/events/synthetic-google-event?sendUpdates=none") && init?.method === "DELETE")).toBe(true);
   });
 });
 

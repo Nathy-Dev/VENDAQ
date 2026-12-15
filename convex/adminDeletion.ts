@@ -100,7 +100,7 @@ export const beginAccountDeletion = internalMutation({
 const deletionTables = [
   "billingRefunds", "billingDisputes", "billingAdminHistory",
   "customers", "contactAliases", "orders", "inventory", "interactions", "statuses", "statusViews", "automations", "followUpTasks", "messageTemplates", "automationRuns", "actionOutcomes", "sellerActionEvents", "revenueAttributions", "aiActivityLog", "managedGroups", "assistantDispatches", "dailySnapshots", "disconnectionAlerts", "inboundEvents", "communityOpportunities", "handoffEvents", "knowledgeSuggestions", "privacySuppressions", "legalAcceptances", "communicationConsents", "privacyRequests", "complianceAudit", "deletionJobs", "deliveryReceipts", "statusObservations", "foundationAudit", "businessAiUsage", "billingCheckoutIntents", "billingWebhookEvents", "billingPayments", "billingUsagePeriods", "billingUsageConversations", "missedRevenueOpportunities", "messageLabels", "businessKnowledge", "customerMemories", "conversationCommitments", "paymentProofs", "commerceExceptions", "ownerRescueRequests", "negotiationPolicies", "leadQualifications", "conversationOutcomes", "businessProductMetrics", "businessActivityWeeks", "responseTimeSamples", "assistantReplyFeedback", "connectionIncidents", "supportRequests",
-  "billingCouponClaims",
+  "billingCouponClaims", "appointmentReminders", "bookingSessions", "appointments", "bookingOAuthStates", "bookingAvailability", "bookingServices", "bookingIntegrations",
 ] as const;
 
 export const deleteAccountBatch = internalMutation({

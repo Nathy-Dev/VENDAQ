@@ -1432,6 +1432,7 @@ export default defineSchema({
     createdAt: v.number(),
   }).index("by_state_hash", ["stateHash"])
     .index("by_expiry", ["expiresAt"])
+    .index("by_business", ["businessId"])
     .index("by_business_created", ["businessId", "createdAt"]),
 
   appointments: defineTable({
@@ -1470,7 +1471,8 @@ export default defineSchema({
     notes: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index("by_business_start", ["businessId", "startAt"])
+  }).index("by_business", ["businessId"])
+    .index("by_business_start", ["businessId", "startAt"])
     .index("by_customer_start", ["customerId", "startAt"])
     .index("by_conversation", ["conversationId", "createdAt"])
     .index("by_state_start", ["businessId", "state", "startAt"])
@@ -1507,7 +1509,9 @@ export default defineSchema({
     expiresAt: v.number(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index("by_conversation", ["conversationId"])
+  }).index("by_business", ["businessId"])
+    .index("by_customer", ["customerId"])
+    .index("by_conversation", ["conversationId"])
     .index("by_customer_state", ["customerId", "state", "updatedAt"])
     .index("by_business_updated", ["businessId", "updatedAt"])
     .index("by_expiry", ["expiresAt"]),
@@ -1526,6 +1530,7 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_appointment", ["appointmentId", "remindAt"])
+    .index("by_business", ["businessId"])
     .index("by_state_remind", ["state", "remindAt"])
     .index("by_business_remind", ["businessId", "remindAt"]),
 });
