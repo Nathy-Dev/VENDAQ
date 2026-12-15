@@ -1945,14 +1945,17 @@ async function interpretTurn(ctx: ActionCtx, candidate: Candidate, today: string
       ? Number(parsed.time.slice(0, 2)) * 60 + Number(parsed.time.slice(3, 5))
       : null;
     const parsedService = typeof parsed.service === "string" ? cleanText(parsed.service, 80) : null;
-    const parsedEmail = typeof parsed.email === "string" ? cleanEmail(parsed.email) : null;
     const parsedOption = typeof parsed.selectedOption === "number" && Number.isInteger(parsed.selectedOption) ? parsed.selectedOption - 1 : null;
     return {
       intent: deterministic.intent === "cancel" || deterministic.intent === "reschedule" ? deterministic.intent : intent,
       serviceName: parsedService || deterministic.serviceName,
       date: parsedDate ?? deterministic.date,
       timeMinutes: parsedTime ?? deterministic.timeMinutes,
-      email: parsedEmail ?? deterministic.email,
+      // Only an address the customer actually typed in this message counts.
+      // The model sees the whole conversation and echoed the address from an
+      // earlier message, which turned a later "Cancel" into an invitation
+      // acknowledgment instead of a cancellation.
+      email: deterministic.email,
       selectedIndex: parsedOption !== null && parsedOption >= 0 && parsedOption < (candidate.session?.offeredSlots.length ?? 0) ? parsedOption : deterministic.selectedIndex,
     };
   } catch (error) {
@@ -2117,7 +2120,7 @@ export const handleAssistantTurn = internalAction({
     // booking session has been cleared.
     const emailTarget = session?.appointmentId
       ?? (!session || session.state === "booked" || session.state === "awaiting_approval" ? upcomingBooking?.id ?? null : null);
-    if (interpreted.email && emailTarget) {
+    if (interpreted.email && emailTarget && interpreted.intent !== "cancel" && interpreted.intent !== "reschedule") {
       const saved = await ctx.runMutation(internal.appointments.saveBookingEmail, { interactionId: candidate.interactionId, appointmentId: emailTarget, email: interpreted.email });
       if (saved.appointmentId) {
         if (saved.confirmed) {

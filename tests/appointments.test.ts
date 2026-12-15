@@ -922,6 +922,43 @@ describe("appointment assistant turn", () => {
     expect(reply.handled).toBe(false);
     expect(await harness.run((ctx) => ctx.db.query("appointments").collect())).toHaveLength(1);
   });
+
+  it("cancels instead of acknowledging an email the model echoed from the history", async () => {
+    const harness = createHarness();
+    const source = await bookingSetup(harness, "appointment-assistant-cancel-echo");
+    const ciphertext = await encryptSecret("synthetic-access-token", `business:${source.businessId}:google-access-token`);
+    await harness.mutation(internal.appointments.saveGoogleIntegration, {
+      businessId: source.businessId,
+      accountEmail: "owner@example.test",
+      refreshTokenCiphertext: null,
+      accessTokenCiphertext: ciphertext,
+      accessTokenExpiresAt: Date.now() + 60 * 60_000,
+      scope: "calendar",
+    });
+    vi.stubEnv("GROQ_API_KEY", "synthetic-groq-key");
+    vi.stubEnv("GROQ_LLM_MODEL", "synthetic-model");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://api.groq.com/openai/v1/chat/completions") {
+        // The model sees the whole chat and repeats the address the customer
+        // sent earlier, even though the new message is only "cancel".
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ intent: "none", email: "nathydev01@gmail.com" }) } }] });
+      }
+      if (url.endsWith("/freeBusy")) return Response.json({ calendars: { primary: { busy: [] } } });
+      return Response.json({ id: "google-event-cancel", start: {}, end: {} });
+    }));
+    const chat = await newChat(harness, source, { content: "Can I book a haircut tomorrow at 3pm?" });
+    const booked = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: chat.interactionId });
+    const emailTurn = await newTurn(harness, source, chat, "nathydev01@gmail.com");
+    await harness.action(internal.appointments.handleAssistantTurn, { interactionId: emailTurn });
+
+    const cancelTurn = await newTurn(harness, source, chat, "cancel");
+    const reply = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: cancelTurn });
+
+    expect(reply.reply).toContain("is cancelled");
+    expect(reply.reply).not.toContain("calendar invitation");
+    expect((await harness.run((ctx) => ctx.db.get(booked.appointmentId!)))?.state).toBe("cancelled_by_customer");
+  });
 });
 
 describe("appointment erasure", () => {
