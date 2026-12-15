@@ -342,6 +342,23 @@ export const sweep = internalMutation({
       if (scheduled && ["pending", "inProgress"].includes(scheduled.state.kind)) continue;
       await ctx.db.patch(reminder._id, { scheduledId: await ctx.scheduler.runAfter(0, internal.appointments.dispatchReminder, { reminderId: reminder._id }), updatedAt: now });
     }
+    // Automatic follow-ups are dispatched by a scheduled function at their
+    // availability slot. If that call is lost (deploy, eviction, cancellation
+    // race) the task would sit in `scheduled` forever, so re-drive anything due.
+    const dueAutomatic = await ctx.db.query("followUpTasks").withIndex("by_auto_due", (builder) => builder.eq("autoState", "scheduled").lte("autoScheduledAt", now)).take(batchSize);
+    for (const task of dueAutomatic) {
+      if (task.status !== "pending") continue;
+      const scheduled = task.autoScheduledId ? await ctx.db.system.get(task.autoScheduledId) : null;
+      if (scheduled && ["pending", "inProgress"].includes(scheduled.state.kind)) continue;
+      await ctx.db.patch(task._id, { autoScheduledId: await ctx.scheduler.runAfter(0, internal.followUps.dispatchAutomatic, { taskId: task._id }) });
+    }
+    // A task that was drafted but never reached its slot (for example the slot
+    // was deferred past midnight) is picked up here as well.
+    const draftedUnsent = await ctx.db.query("followUpTasks").withIndex("by_auto_due", (builder) => builder.eq("autoState", "drafted").lte("autoScheduledAt", now)).take(batchSize);
+    for (const task of draftedUnsent) {
+      if (task.status !== "pending") continue;
+      await ctx.scheduler.runAfter(0, internal.followUps.dispatchAutomatic, { taskId: task._id });
+    }
     return null;
   },
 });

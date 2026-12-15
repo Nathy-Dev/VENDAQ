@@ -21,6 +21,7 @@ import type { Id } from "./_generated/dataModel";
 import type { Doc } from "./_generated/dataModel";
 import { metaRecipient, MetaError, sendMetaText, META_SERVICE_WINDOW_MS } from "./lib/meta";
 import { requireBusiness } from "./lib/authorization";
+import { automaticDeliveryCheck, closeAutomaticDispatch } from "./followUps";
 
 const sellerReplyArgs = { businessId: v.id("businesses"), customerId: v.id("customers") };
 const sellerReplyState = v.union(v.literal("queued"), v.literal("accepted"), v.literal("sent"), v.literal("delivered"), v.literal("read"), v.literal("failed"), v.literal("unknown"), v.literal("cancelled"));
@@ -265,6 +266,11 @@ export const cancelBeforeSubmit = internalMutation({
       const rescue = await ctx.db.get(dispatch.ownerRescueId);
       if (rescue?.state === "sending") await ctx.db.patch(rescue._id, { state: "open", deliveryError: "Pipelixr did not send this answer because authorization changed. Reply directly in WhatsApp.", updatedAt: now });
     }
+    // A cancelled follow-up dispatch would otherwise leave its task stuck in
+    // `dispatching`, which the automatic engine treats as already attempted.
+    if (dispatch.kind === "follow_up" && dispatch.followUpTaskId) {
+      await closeAutomaticDispatch(ctx, { taskId: dispatch.followUpTaskId, dispatchId: dispatch._id, sent: false, reason: args.errorCode });
+    }
     return null;
   },
 });
@@ -277,6 +283,16 @@ export const finish = internalMutation({
     if (!dispatch || (!["reserved", "submitting"].includes(dispatch.state) && !(args.metaReconciled && dispatch.metaGeneration !== undefined && dispatch.state === "unknown"))) return null;
     await ctx.db.patch(dispatch._id, { state: args.state, providerMessageId: args.providerMessageId, errorCode: args.errorCode, updatedAt: Date.now(), metaCheckAt: undefined });
     if (args.state === "accepted") await recordDuplicateDispatch(ctx, dispatch._id, args.providerMessageId);
+    // The follow-up task is the seller-facing record of what happened, so it is
+    // closed before the accepted branch's early returns below.
+    if (dispatch.kind === "follow_up" && dispatch.followUpTaskId) {
+      await closeAutomaticDispatch(ctx, {
+        taskId: dispatch.followUpTaskId,
+        dispatchId: dispatch._id,
+        sent: args.state === "accepted",
+        ...(args.state === "accepted" ? {} : { reason: args.errorCode ?? (args.state === "unknown" ? "DELIVERY_UNKNOWN" : "AUTO_SEND_FAILED") }),
+      });
+    }
     if (dispatch.ownerRescueId) {
       const rescue = await ctx.db.get(dispatch.ownerRescueId);
       if (rescue?.state === "sending" || (args.metaReconciled && rescue?.state === "delivery_unknown")) {
@@ -325,7 +341,7 @@ export const finish = internalMutation({
       if (opportunity && opportunity.state === "open") await ctx.db.patch(opportunity._id, { state: "in_progress", updatedAt: now });
       if (sellerReply) return null;
       if (allowAnalysis && !dispatch.isGroup) await ctx.scheduler.runAfter(0, internal.commerceIntelligence.captureFromInteraction, { interactionId });
-      await ctx.db.insert("aiActivityLog", { businessId: dispatch.businessId, type: "smart_reply", interactionId, customerId: dispatch.customerId, summary: dispatch.kind === "owner_rescue" ? "Sent the business owner's approved answer to a customer" : dispatch.isGroup ? "Replied in an authorized WhatsApp group" : "Replied to a customer on WhatsApp", model: process.env.GROQ_LLM_MODEL?.trim() || "configured-model", timestamp: now });
+      await ctx.db.insert("aiActivityLog", { businessId: dispatch.businessId, type: "smart_reply", interactionId, customerId: dispatch.customerId, summary: dispatch.kind === "owner_rescue" ? "Sent the business owner's approved answer to a customer" : dispatch.kind === "follow_up" ? "Sent an automatic follow-up to a customer who had gone quiet" : dispatch.isGroup ? "Replied in an authorized WhatsApp group" : "Replied to a customer on WhatsApp", model: process.env.GROQ_LLM_MODEL?.trim() || "configured-model", timestamp: now });
     }
     return null;
   },
@@ -735,6 +751,22 @@ export const dispatchForSubmit = internalQuery({
     if (dispatch.kind === "seller_reply") {
       if (business?.foundationVersion !== 1 || !session || !interaction || interaction.businessId !== business._id || !customer || customer.phone !== dispatch.target || !session.providerInstanceId || dispatch.metaGeneration !== session.generation || !await sellerReplyTarget(ctx, business, customer, session)) return null;
       return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: session.tokenCiphertext, providerInstanceId: session.providerInstanceId, meta: true, automated: false, binding: { sessionId: session._id, generation: session.generation } };
+    }
+    // Automatic follow-ups are authorized by their own engine: they do not
+    // require a hand-written business prompt or a customer auto-reply opt-in,
+    // because they only ever reopen a conversation the customer started and the
+    // owner has already had the chance to answer.
+    if (dispatch.kind === "follow_up") {
+      const task = dispatch.followUpTaskId ? await ctx.db.get(dispatch.followUpTaskId) : null;
+      if (!task || !business || task.businessId !== business._id || task.customerId !== dispatch.customerId || task.status !== "pending" || task.autoState !== "dispatching" || task.autoDispatchId !== dispatch._id || task.draftText !== dispatch.content) return null;
+      const check = await automaticDeliveryCheck(ctx, task);
+      if (!check.ok) return null;
+      const providerInstanceId = check.session.providerInstanceId;
+      if (!providerInstanceId || check.session._id !== dispatch.sessionId || check.interaction._id !== dispatch.interactionId || check.customer.phone !== dispatch.target || check.customer.isGroup) return null;
+      if (requiresCommercialReview(dispatch.content)) return null;
+      const meta = check.session.provider === "meta";
+      if (meta && (dispatch.metaGeneration !== check.session.generation || !metaCanReply(check.session, check.interaction, check.conversation, dispatch.target, "follow_up"))) return null;
+      return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: check.session.tokenCiphertext, providerInstanceId, meta, automated: true, ...(meta ? { binding: { sessionId: check.session._id, generation: check.session.generation } } : {}) };
     }
     if (!interaction || !canProcessInboxMessage(business, interaction) || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || (business.killSwitch ?? true)) return null;
     const access = await billingAccess(ctx, business);

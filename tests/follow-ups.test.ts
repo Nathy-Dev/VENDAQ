@@ -33,8 +33,8 @@ describe("Phase 3 suggest-first follow-ups", () => {
     await harness.mutation(internal.followUps.createTask, { opportunityId: opportunity._id });
     const tasks = await harness.run((ctx) => ctx.db.query("followUpTasks").collect());
     expect(tasks).toHaveLength(1);
-    expect(tasks[0]).toMatchObject({ opportunityId: opportunity._id, status: "pending", draftSource: "template", aiState: "disabled", journeyStage: "intent" });
-    expect(tasks[0].draftText).toContain("still need help");
+    expect(tasks[0]).toMatchObject({ opportunityId: opportunity._id, status: "pending", draftSource: "template", aiState: "disabled", journeyStage: "intent", autoState: "none" });
+    expect(tasks[0].draftText).toContain("anything else you'd like to know");
     expect(fetch).not.toHaveBeenCalled();
   });
 

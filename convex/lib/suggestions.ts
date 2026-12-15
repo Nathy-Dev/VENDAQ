@@ -3,6 +3,38 @@ import { foundationPolicy } from "./policy";
 export const SUGGESTION_VERSION = "suggestion-v1";
 export const DEFAULT_FOLLOW_UP_TEMPLATE = "Hi {name}, thanks for your message. I saw your interest and wanted to check whether you still need help with this.";
 
+// Zero-configuration defaults: a workspace that never opens the follow-up
+// settings still gets a safe, on-brand message for each reason. `{business}` is
+// rendered from the workspace name, so no setup prompt is required.
+export const FOLLOW_UP_TEMPLATES = {
+  buying_signal: "Hi {name}, it's {business}. Just checking in — is there anything else you'd like to know before you decide?",
+  asked_no_order: "Hi {name}, it's {business}. I wanted to check whether you still need help deciding. Happy to help whenever you're ready.",
+  awaiting_payment: "Hi {name}, it's {business}. Just checking whether you still need help completing your order.",
+} as const;
+
+export type FollowUpReason = "buying_signal" | "asked_no_order" | "awaiting_payment";
+
+export function defaultFollowUpTemplate(reason: FollowUpReason): string {
+  return FOLLOW_UP_TEMPLATES[reason];
+}
+
+// The same commercial-fact guard the reply pipeline applies. A follow-up is an
+// autonomous outbound message, so it must never carry a price, payment detail,
+// link, or figure the business did not verify.
+export function containsCommercialClaim(value: string): boolean {
+  const text = value.normalize("NFKC").replace(/[​-‍﻿]/g, "").toLowerCase();
+  return /[₦$€£¥%]|\b(?:ngn|usd|gbp|eur|naira|kobo|dollars?|percent|prices?|pricing|pricelist|quote|costs?|discounts?|promo(?:tion)?|negotiat\w*|markups?|margin|wholesale|free (?:delivery|shipping)|last price|best price|how much|payment|pay(?:s|ing|stack)?|paid|unpaid|settled|transfers?|transactions?|credited|credit alert|deposits?|refunds?|bank|account number|receipts?|invoice|funds|cash|received (?:the|your) money|confirmed (?:the|your) order)\b|\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\s*[km]\b|\b\d{8,}\b|(?:https?:\/\/|www\.)/u.test(text);
+}
+
+// What the assistant knows about the business without the owner writing a
+// prompt. Falls back to the workspace name and industry.
+export function deriveBusinessContext(business: { name: string; industry?: string; aiBusinessContext?: string }): string {
+  const provided = business.aiBusinessContext?.trim();
+  if (provided) return provided.slice(0, 300);
+  const industry = business.industry?.trim();
+  return `${business.name}${industry ? `, a ${industry} business` : " business"} serving customers on WhatsApp`.slice(0, 300);
+}
+
 export type SuggestionPolicy = {
   cooldownMinutes: number;
   dailyCap: number;
@@ -90,8 +122,9 @@ export function validateSuggestion(text: string): { safe: boolean; code: string 
   return { safe: true, code: null };
 }
 
-export function renderSafeSuggestion(template: string | undefined, customerName: string | undefined): { text: string; fallback: boolean; validationCode: string | null } {
-  const render = (value: string) => value.replaceAll("{name}", safeName(customerName)).replaceAll("[Customer Name]", safeName(customerName)).trim();
+export function renderSafeSuggestion(template: string | undefined, customerName: string | undefined, businessName = "our team"): { text: string; fallback: boolean; validationCode: string | null } {
+  const safeBusiness = businessName.replace(/[{}[\]\r\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "our team";
+  const render = (value: string) => value.replaceAll("{name}", safeName(customerName)).replaceAll("[Customer Name]", safeName(customerName)).replaceAll("{business}", safeBusiness).trim();
   const candidate = render(template?.trim() || DEFAULT_FOLLOW_UP_TEMPLATE);
   const validation = validateSuggestion(candidate);
   if (validation.safe) return { text: candidate, fallback: false, validationCode: null };

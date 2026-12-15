@@ -4,7 +4,7 @@ Revenue recovery for solo WhatsApp sellers in Nigeria. The [production readiness
 
 ## Discovery and implementation approval
 
-Start with the [Phase 0 discovery packet](planning/phase-0-discovery.md), [source audit](planning/repository-audit.md), accepted [architecture](planning/adr/0001-stack-and-queues.md), [send-safety](planning/adr/0002-send-safety-and-evidence.md), [Phase 1 foundation handoff](planning/phase-1-foundation.md), [Phase 2 read-only handoff](planning/phase-2-read-only.md), [Phase 3 suggest-first handoff](planning/phase-3-suggest-first.md), [Phase 4 seller actions](planning/phase-4-seller-actions.md), [Phase 5 measurement](planning/phase-5-measurement.md), and [Phase 6 extensions and hardening](planning/phase-6-extensions-and-hardening.md).
+Start with the [Phase 0 discovery packet](planning/phase-0-discovery.md), [source audit](planning/repository-audit.md), accepted [architecture](planning/adr/0001-stack-and-queues.md), [send-safety](planning/adr/0002-send-safety-and-evidence.md), [Phase 1 foundation handoff](planning/phase-1-foundation.md), [Phase 2 read-only handoff](planning/phase-2-read-only.md), [Phase 3 suggest-first handoff](planning/phase-3-suggest-first.md), [Phase 4 seller actions](planning/phase-4-seller-actions.md), [Phase 5 measurement](planning/phase-5-measurement.md), and [Phase 6 extensions and hardening](planning/phase-6-extensions-and-hardening.md). Automatic follow-ups are described in [ADR 0007](planning/adr/0007-automatic-follow-ups.md).
 
 The [billing production runbook](planning/billing-production-runbook.md) covers Paystack setup, test-mode qualification, legacy reconciliation, and explicit approval before live billing.
 

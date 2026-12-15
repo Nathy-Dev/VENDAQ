@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { Clock3 } from "lucide-react";
+import { Clock3, Sparkles } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { FollowUpSettingsData, Workspace } from "@/types/workspace";
 import { buttonClass } from "./dashboard-ui";
 import { LoadingRows, type Feedback } from "./WorkspaceFeedback";
-import { SettingsFeedback, SettingsCard, SettingsNote, SettingsRow, Switch, settingsStyles as styles } from "./SettingsUI";
+import { SettingsFeedback, SettingsCard, SettingsNote, SettingsPill, SettingsRow, Switch, settingsStyles as styles } from "./SettingsUI";
 
 export default function FollowUpRules({ workspace }: { workspace: Workspace }) {
   const settings = useQuery(api.followUps.settings, { businessId: workspace.businessId });
@@ -23,49 +23,69 @@ function RulesForm({ workspace, settings }: { workspace: Workspace; settings: Fo
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
   function field<Key extends keyof FollowUpSettingsData>(key: Key, value: FollowUpSettingsData[Key]) { setForm((current) => ({ ...current, [key]: value })); }
+  const automaticOn = form.automaticEnabled && settings.automaticAvailable;
 
   return <div className={styles.stack}>
-    <SettingsCard title="Follow-up rules" description="Gentle reminders, at the right time. You still send every message yourself." icon={Clock3}>
+    <SettingsCard
+      title="Follow-ups"
+      description="Pipelixr writes and sends a short nudge when a conversation goes quiet — no setup needed."
+      icon={Sparkles}
+      action={<SettingsPill dot tone={automaticOn ? "positive" : "neutral"}>{automaticOn ? "Automatic" : "Paused"}</SettingsPill>}
+    >
+      <SettingsRow
+        title="Send follow-ups automatically"
+        description={settings.automaticAvailable
+          ? "When a customer goes quiet after showing interest, Pipelixr sends one short, personalised message from your WhatsApp number, within the times below."
+          : "Automatic follow-ups are turned off for this deployment. You can still see suggestions and send them yourself."}
+        control={<Switch label="Send follow-ups automatically" checked={automaticOn} disabled={busy || !settings.automaticAvailable} onChange={(value) => field("automaticEnabled", value)} />}
+      />
+
+      <SettingsNote>
+        Every follow-up is checked before it is sent: it never mentions prices, payment details, links, or stock, and it is skipped the moment the customer replies or you message them first.
+      </SettingsNote>
+
+      <div className={styles.divider} />
+
       <form className={styles.form} onSubmit={async (event) => {
         event.preventDefault();
         if (busy) return;
         const cooldownMinutes = Number(cooldown);
         const cap = Number(dailyCap);
         if (!Number.isInteger(cooldownMinutes) || cooldownMinutes < 15 || cooldownMinutes > 43200 || !Number.isInteger(cap) || cap < 1 || cap > 100) {
-          setFeedback({ text: "Set a gap of 15 to 43,200 minutes between reminders, and no more than 1 to 100 suggestions a day.", error: true });
+          setFeedback({ text: "Set a gap of 15 to 43,200 minutes between follow-ups, and no more than 1 to 100 a day.", error: true });
           return;
         }
         setBusy(true); setFeedback(null);
         try {
-          await update({ businessId: workspace.businessId, template: form.template.trim(), cooldownMinutes, dailyCap: cap, workHoursEnabled: form.workHoursEnabled, workHoursStart: form.workHoursStart, workHoursEnd: form.workHoursEnd, quietHoursEnabled: form.quietHoursEnabled, quietHoursStart: form.quietHoursStart, quietHoursEnd: form.quietHoursEnd, aiEnabled: form.aiEnabled });
-          setFeedback({ text: "Follow-up rules saved. No messages have been sent." });
+          await update({ businessId: workspace.businessId, template: form.template.trim(), cooldownMinutes, dailyCap: cap, workHoursEnabled: form.workHoursEnabled, workHoursStart: form.workHoursStart, workHoursEnd: form.workHoursEnd, quietHoursEnabled: form.quietHoursEnabled, quietHoursStart: form.quietHoursStart, quietHoursEnd: form.quietHoursEnd, aiEnabled: form.aiEnabled, automaticEnabled: form.automaticEnabled });
+          setFeedback({ text: form.automaticEnabled && settings.automaticAvailable ? "Follow-up settings saved. Pipelixr will send them for you." : "Follow-up settings saved. Automatic sending is paused." });
         } catch {
-          setFeedback({ text: "We couldn't save these rules. Keep the wording conversational, avoid payment or promotional claims, and check your time settings.", error: true });
+          setFeedback({ text: "We couldn't save these settings. Keep the wording conversational, avoid payment or promotional claims, and check your time settings.", error: true });
         } finally { setBusy(false); }
       }}>
         <label className={styles.field}>
-          Default reminder
+          Fallback wording
           <textarea className={`${styles.input} ${styles.textarea}`} required minLength={10} maxLength={1000} value={form.template} disabled={busy} onChange={(event) => field("template", event.target.value)} />
-          <span className={styles.fieldHelp}>Use {"{name}"} for the customer&apos;s name. Keep it short and relevant; wording is checked before saving.</span>
+          <span className={styles.fieldHelp}>Used only when Pipelixr can&apos;t write a tailored message. Use {"{name}"} for the customer&apos;s name; wording is checked before saving.</span>
         </label>
 
         <div className={styles.fieldGrid}>
           <label className={styles.field}>
-            Wait between reminders (minutes)
+            Minimum gap between follow-ups (minutes)
             <input className={styles.input} type="number" min="15" max="43200" step="1" required disabled={busy} value={cooldown} onChange={(event) => setCooldown(event.target.value)} />
-            <span className={styles.fieldHelp}>The shortest gap before suggesting another reminder to the same customer.</span>
+            <span className={styles.fieldHelp}>How long a thread must sit unanswered before the same customer can be nudged again.</span>
           </label>
           <label className={styles.field}>
-            Daily suggestion limit
+            Daily limit
             <input className={styles.input} type="number" min="1" max="100" step="1" required disabled={busy} value={dailyCap} onChange={(event) => setDailyCap(event.target.value)} />
-            <span className={styles.fieldHelp}>Caps suggestions, not messages sent.</span>
+            <span className={styles.fieldHelp}>The most follow-ups per day for this workspace.</span>
           </label>
         </div>
 
         <div className={styles.divider} />
 
         <p className={styles.field} style={{ gap: 8 }}>
-          When to suggest
+          When to send
           <span className={styles.fieldHelp}>Times use your {workspace.timezone.replaceAll("_", " ")} timezone.</span>
         </p>
 
@@ -94,19 +114,19 @@ function RulesForm({ workspace, settings }: { workspace: Workspace; settings: Fo
         </div>
 
         <SettingsRow
-          title="Helpful wording"
-          description={settings.aiAvailable ? "Wording can vary slightly, with a safe fallback. You still review and send every message." : "Not available on this deployment. Your default reminder is used instead."}
-          control={<Switch label="Helpful wording" checked={form.aiEnabled} disabled={busy || (!settings.aiAvailable && !form.aiEnabled)} onChange={(value) => field("aiEnabled", value)} />}
+          title="Personalised wording"
+          description={settings.aiAvailable ? "Write a fresh message for each customer from your recent conversation, with a safe fallback." : "On by default. Write a fresh message for each customer from your recent conversation, with a safe fallback."}
+          control={<Switch label="Personalised wording" checked={form.aiEnabled} disabled={busy} onChange={(value) => field("aiEnabled", value)} />}
         />
 
         <div className={styles.cardFooter} style={{ marginTop: 0 }}>
-          <button type="submit" className={buttonClass.primary} disabled={busy}>{busy ? "Saving…" : "Save rules"}</button>
-          <span className={styles.fieldHelp}>Changes apply to new suggestions.</span>
+          <button type="submit" className={buttonClass.primary} disabled={busy}>{busy ? "Saving…" : "Save follow-up settings"}</button>
+          <span className={styles.fieldHelp}>Changes apply to new and pending follow-ups.</span>
         </div>
         <SettingsFeedback feedback={feedback} />
       </form>
     </SettingsCard>
-    <SettingsNote>Reminders are suggestions for you, not automatic messages. Pipelixr never sends one on its own.</SettingsNote>
+    <SettingsNote icon={Clock3}>Follow-ups stop the moment the conversation moves on. Each one is sent at most once, and you can pause them here at any time.</SettingsNote>
   </div>;
 }
 

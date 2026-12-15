@@ -46,7 +46,7 @@ const sections: Array<{
   { value: "knowledge", label: "Business knowledge", icon: BookOpenCheck, group: "Business", blurb: "Facts, prices and policies Pipelixr can rely on.", keywords: "facts prices policies discount" },
   { value: "appointments", label: "Appointments", icon: CalendarDays, group: "Business", blurb: "Let customers book a time inside WhatsApp.", keywords: "calendar google booking services availability" },
   { value: "groups", label: "Groups & communities", icon: UsersRound, group: "Business", blurb: "Choose the groups Pipelixr may help in, one by one.", keywords: "group community admin" },
-  { value: "rules", label: "Follow-up rules", icon: Clock3, group: "Business", blurb: "When Pipelixr suggests a nudge. You still send every message.", keywords: "reminder quiet hours working hours template" },
+  { value: "rules", label: "Follow-up rules", icon: Clock3, group: "Business", blurb: "How Pipelixr follows up when a conversation goes quiet.", keywords: "reminder quiet hours working hours template automatic" },
   { value: "preferences", label: "Preferences", icon: SlidersHorizontal, group: "Account", blurb: "Optional features and what we may build next.", keywords: "status viewers automated sending" },
   { value: "privacy", label: "Privacy center", icon: ShieldCheck, group: "Account", blurb: "Export your data, make a rights request, or delete this account.", keywords: "export delete erasure data rights gdpr" },
   { value: "health", label: "System health", icon: Activity, group: "Account", blurb: "Connection status, processing issues and deletion progress.", keywords: "status incidents errors retry" },
@@ -193,7 +193,7 @@ function GeneralSettings({ workspace }: { workspace: Workspace }) {
         />
         <SettingsRow
           title="Auto-reply"
-          description="Only where you have explicitly allowed it."
+          description="Replies to customers who message you first, where you have allowed it. Follow-ups are separate."
           control={<span className={styles.rowValue}>{workspace.aiEnabled && (workspace.customerAutoReplyEnabled || workspace.groupAutoReplyEnabled) ? "Authorized chats" : "Off"}</span>}
         />
       </div>
@@ -251,7 +251,7 @@ function GeneralSettings({ workspace }: { workspace: Workspace }) {
     </SettingsCard>
 
     <SettingsNote>
-      Opening a conversation never marks it read. Automated replies follow your saved playbook, your one-to-one authorization, and each group&apos;s opt-in.
+      Opening a conversation never marks it read. Automated replies follow your saved playbook, your one-to-one authorization, and each group&apos;s opt-in. Automatic follow-ups only reopen conversations a customer started, and stop as soon as the thread moves on.
     </SettingsNote>
   </div>;
 }

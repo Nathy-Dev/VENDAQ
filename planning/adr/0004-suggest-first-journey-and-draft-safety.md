@@ -2,7 +2,10 @@
 
 ## Status
 
-Accepted for Phase 3.
+Accepted for Phase 3. Partially superseded by
+[ADR 0007](0007-automatic-follow-ups.md): follow-ups are now drafted and sent
+automatically by default. The journey transitions, staleness rules, and draft
+validators below still apply.
 
 ## Decision
 

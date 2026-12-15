@@ -41,6 +41,9 @@ export default defineSchema({
     followUpQuietHoursStart: v.optional(v.number()),
     followUpQuietHoursEnd: v.optional(v.number()),
     followUpAiEnabled: v.optional(v.boolean()),
+    // Zero-configuration follow-ups are on unless the owner explicitly turns
+    // them off. The AI Assistant switch remains the master authorization.
+    followUpsAutomaticEnabled: v.optional(v.boolean()),
     stalledOpportunityMinutes: v.optional(v.number()),
     paymentReminderMinutes: v.optional(v.number()),
     attributionWindowDays: v.optional(v.number()),
@@ -347,6 +350,16 @@ export default defineSchema({
     draftVersion: v.optional(v.string()),
     draftHash: v.optional(v.string()),
     aiState: v.optional(v.union(v.literal("disabled"), v.literal("pending"), v.literal("applied"), v.literal("fallback"))),
+    // Automatic follow-up lifecycle. `none` is the historical suggest-first
+    // task; `scheduled` waits for availability; `drafted` holds validated text;
+    // `dispatching` has an assistant dispatch reserved; `sent`/`suppressed`
+    // record how the task ended without seller action.
+    autoState: v.optional(v.union(v.literal("none"), v.literal("scheduled"), v.literal("drafted"), v.literal("dispatching"), v.literal("sent"), v.literal("suppressed"))),
+    autoDispatchId: v.optional(v.id("assistantDispatches")),
+    autoScheduledId: v.optional(v.id("_scheduled_functions")),
+    autoScheduledAt: v.optional(v.number()),
+    autoSentAt: v.optional(v.number()),
+    autoSkippedReason: v.optional(v.string()),
     guardrailCode: v.optional(v.string()),
     availableAt: v.optional(v.number()),
     expiresAt: v.optional(v.number()),
@@ -385,6 +398,8 @@ export default defineSchema({
     .index("by_business_status_available", ["businessId", "status", "availableAt"])
     .index("by_business_available", ["businessId", "availableAt"])
     .index("by_business_action_key", ["businessId", "actionKey"])
+    .index("by_business_auto_due", ["businessId", "autoState", "autoScheduledAt"])
+    .index("by_auto_due", ["autoState", "autoScheduledAt"])
     .index("by_expiry", ["expiresAt"]),
 
   messageTemplates: defineTable({
@@ -545,8 +560,9 @@ export default defineSchema({
     target: v.string(),
     isGroup: v.boolean(),
     content: v.string(),
-    kind: v.optional(v.union(v.literal("assistant_reply"), v.literal("owner_rescue"), v.literal("seller_reply"))),
+    kind: v.optional(v.union(v.literal("assistant_reply"), v.literal("owner_rescue"), v.literal("seller_reply"), v.literal("follow_up"))),
     ownerRescueId: v.optional(v.id("ownerRescueRequests")),
+    followUpTaskId: v.optional(v.id("followUpTasks")),
     qualificationQuestionField: v.optional(v.union(
       v.literal("need"),
       v.literal("budget"),

@@ -11,6 +11,10 @@ beforeEach(() => {
   vi.stubEnv("IDENTITY_HASH_KEY", Buffer.alloc(32, 9).toString("base64"));
   vi.stubEnv("FOUNDATION_PROVIDER_ENABLED", "false");
   vi.stubEnv("FOUNDATION_PROVIDER_CONTRACT_VERIFIED", "false");
+  // The automatic follow-up engine is on by default in production. Suites that
+  // predate it assert suggest-first behaviour, so they pin it off here and the
+  // automatic-engine suite turns it back on explicitly.
+  vi.stubEnv("FOLLOW_UPS_AUTOMATIC_ENABLED", "false");
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("NETWORK_DISABLED_IN_TEST")));
   vi.spyOn(console, "info").mockImplementation(() => undefined);
 });

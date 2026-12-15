@@ -2,7 +2,7 @@
 
 ## Outcome
 
-Phase 4 turns safe follow-up tasks into a ranked seller work queue. It adds explicit seller-recorded order outcomes, awaiting-payment reminders, stalled-inquiry actions, and a copyable digest preview without introducing any provider message send.
+Phase 4 turns safe follow-up tasks into a ranked seller work queue. It adds explicit seller-recorded order outcomes, awaiting-payment reminders, stalled-inquiry actions, and a copyable digest preview. Phase 4 itself introduced no provider message send; the automatic follow-up engine added afterwards by [ADR 0007](adr/0007-automatic-follow-ups.md) now sends the same guarded drafts on the workspace's behalf.
 
 ## Acceptance criteria
 
@@ -17,6 +17,8 @@ Phase 4 turns safe follow-up tasks into a ranked seller work queue. It adds expl
 - One business cannot read or mutate another business's actions or orders.
 - No Phase 4 flow calls Evolution Go message endpoints.
 
+  > [ADR 0007](adr/0007-automatic-follow-ups.md) later added a `follow_up` dispatch kind that submits through the shared `assistantDispatches` ledger; Phase 4's own paths still only copy, open, or claim.
+
 ## Shipped
 
 - Ranked action queue with reasons and estimated values.
@@ -30,7 +32,7 @@ Phase 4 turns safe follow-up tasks into a ranked seller work queue. It adds expl
 
 - WhatsApp delivery of the seller digest.
 - Provider-confirmed sends, delivery, payments, or order values.
-- Automatic customer messaging.
+- ~~Automatic customer messaging.~~ Delivered for follow-ups by [ADR 0007](adr/0007-automatic-follow-ups.md). Digest delivery over WhatsApp and any other automatic customer messaging remain out of scope.
 
 ## Recommendation
 

@@ -8,7 +8,7 @@ import { actionPriority, journeyForOrder, transitionOrder, type OrderStatus } fr
 import type { JourneyStage } from "./lib/journey";
 import { foundationPolicy } from "./lib/policy";
 import { renderSafeSuggestion, SUGGESTION_VERSION } from "./lib/suggestions";
-import { cappedAvailableAt, policyForBusiness } from "./followUps";
+import { cappedAvailableAt, enqueueAutomaticFollowUp, policyForBusiness } from "./followUps";
 import { recordBusinessActivity, recordMilestone } from "./productAnalytics";
 import { canProcessInboxMessage } from "./lib/inboxAi";
 
@@ -43,7 +43,7 @@ async function createTask(ctx: MutationCtx, args: {
   if (existing) return existing._id;
   const policy = policyForBusiness(args.business);
   const availableAt = await cappedAvailableAt(ctx, args.business._id, args.requestedAt, policy);
-  const draft = renderSafeSuggestion(args.template, args.customer.name);
+  const draft = renderSafeSuggestion(args.template, args.customer.name, args.business.name);
   const taskId = await ctx.db.insert("followUpTasks", {
     businessId: args.business._id,
     customerId: args.customer._id,
@@ -72,6 +72,9 @@ async function createTask(ctx: MutationCtx, args: {
     policySnapshot: policy,
   });
   await recordMilestone(ctx, args.business._id, "firstSuggestedActionAt", Date.now());
+  // Stalled-inquiry and awaiting-payment nudges follow the same automatic
+  // pipeline as buying signals, so every reason behaves the same out of the box.
+  await enqueueAutomaticFollowUp(ctx, taskId, availableAt);
   return taskId;
 }
 
