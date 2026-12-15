@@ -4,13 +4,15 @@ import { useState } from "react";
 import Link from "next/link";
 import { useSession, signOut } from "next-auth/react";
 import { useMutation, useQuery } from "convex/react";
-import { Eye, Settings, ShieldCheck } from "lucide-react";
+import { Eye, Settings, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
 import { formatDate, initials, titleCase } from "@/lib/workspace-ui";
-import { buttonClass, EmptyState, PageHeader, Panel, Pill } from "./dashboard-ui";
-import { LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
-import styles from "./FoundationWorkspace.module.css";
+import { buttonClass, PageHeader } from "./dashboard-ui";
+import { LoadingRows, type Feedback } from "./WorkspaceFeedback";
+import {
+  SettingsCard, SettingsEmpty, SettingsFeedback, SettingsNote, SettingsPill, SettingsRow, Switch, settingsStyles as styles,
+} from "./SettingsUI";
 
 export function ViewersPanel({ workspace }: { workspace: Workspace }) {
   return <ExtensionPreferences workspace={workspace} showViewers />;
@@ -33,24 +35,34 @@ export function ExtensionPreferences({ workspace, showViewers = false }: { works
     finally { setBusy(false); }
   }
 
-  return (
-    <div className={styles.stack}>
-      <section className={styles.card}>
-        <div className={styles.sectionHeading}><div><h2>{showViewers ? "Status observations" : "Workspace preferences"}</h2><p>Optional features. No hidden actions.</p></div><Eye size={18} aria-hidden="true" /></div>
-        {settings === undefined ? <LoadingRows label="Loading preferences" /> : <>
-          <div className={styles.settingRow}><label className={styles.checkLabel}><input type="checkbox" role="switch" checked={settings.statusViewerListEnabled} disabled={busy} onChange={(event) => void change("statusViewerListEnabled", event.target.checked)} /><span><strong>Record Status observations</strong><p>Show provider-reported views using private, hashed identity keys. These are observations, not verified people or leads.</p></span></label></div>
-          {!showViewers && <div className={styles.settingRow}><label className={styles.checkLabel}><input type="checkbox" role="switch" checked={settings.automatedSendingRequested} disabled={busy} onChange={(event) => void change("automatedSendingRequested", event.target.checked)} /><span><strong>Interested in future automatic sending</strong><p>This records product interest only. It does not enable sending, schedule outreach, or change the manual-first workflow.</p></span></label></div>}
-        </>}
-        {feedback && <div className={styles.actions}><Notice feedback={feedback} /></div>}
-      </section>
-      {showViewers && <>
-        <div className={styles.infoBanner}><ShieldCheck size={17} aria-hidden="true" /><p>Viewer keys are private hashes, not phone numbers. Repeated observations do not establish unique people. Viewing this list never creates leads or triggers messages.</p></div>
-        <Panel title="Recent observations" description="Up to 100 provider-reported records. Identity is deliberately kept private." flush>
-          {settings === undefined ? <LoadingRows label="Loading Status preferences" /> : !settings.statusViewerListEnabled ? <EmptyState icon={Eye} title="Status observations are off" description="Enable the preference above if you want to keep an observation list." /> : observations === undefined ? <LoadingRows label="Loading Status observations" /> : observations.length === 0 ? <EmptyState icon={Eye} title="Nothing observed yet" description="New eligible provider events appear here when the connected number receives them." /> : <div className={styles.tableWrap}><table className={styles.table}><caption className="sr-only">Recent private WhatsApp Status observations</caption><thead><tr><th scope="col">Private viewer key</th><th scope="col">Status reference</th><th scope="col">Observed</th></tr></thead><tbody>{observations.map((entry) => <tr key={entry.observationId}><td><span className={styles.viewerKey}>{entry.opaqueViewerKey}</span></td><td><span className={styles.viewerKey}>{entry.statusMessageId}</span></td><td>{formatDate(entry.observedAt, workspace.timezone)}</td></tr>)}</tbody></table></div>}
-        </Panel>
+  return <div className={styles.stack}>
+    <SettingsCard title={showViewers ? "Status observations" : "Workspace preferences"} description="Optional features you can switch on or off at any time." icon={SlidersHorizontal}>
+      {settings === undefined ? <LoadingRows label="Loading preferences" /> : <>
+        <SettingsRow
+          title="Record Status observations"
+          description="See when your Status is viewed, using private hashed keys. These are observations, not verified people."
+          control={<Switch label="Record Status observations" checked={settings.statusViewerListEnabled} disabled={busy} onChange={(value) => void change("statusViewerListEnabled", value)} />}
+        />
+        {!showViewers && <SettingsRow
+          title="Future automatic sending"
+          description="Registers your interest only. Nothing is scheduled or sent, and your manual-first workflow stays the same."
+          control={<Switch label="Interested in future automatic sending" checked={settings.automatedSendingRequested} disabled={busy} onChange={(value) => void change("automatedSendingRequested", value)} />}
+        />}
       </>}
-    </div>
-  );
+      {feedback && <div style={{ marginTop: 14 }}><SettingsFeedback feedback={feedback} /></div>}
+    </SettingsCard>
+
+    {showViewers && <>
+      <SettingsNote icon={ShieldCheck}>Viewer keys are private hashes, not phone numbers. Viewing this list never creates a lead or sends a message.</SettingsNote>
+      <SettingsCard title="Recent observations" description="Up to 100 recent views, with identity deliberately kept private.">
+        {settings === undefined ? <LoadingRows label="Loading Status preferences" /> : !settings.statusViewerListEnabled
+          ? <SettingsEmpty icon={Eye} title="Status observations are off" description="Switch them on above to keep a private observation list." />
+          : observations === undefined ? <LoadingRows label="Loading Status observations" />
+            : observations.length === 0 ? <SettingsEmpty icon={Eye} title="Nothing observed yet" description="New views appear here when your connected number receives them." />
+              : <div className={styles.tableScroll}><table className={styles.table}><caption className="sr-only">Recent private WhatsApp Status observations</caption><thead><tr><th scope="col">Private viewer key</th><th scope="col">Status reference</th><th scope="col">Observed</th></tr></thead><tbody>{observations.map((entry) => <tr key={entry.observationId}><td><span className={styles.mono}>{entry.opaqueViewerKey}</span></td><td><span className={styles.mono}>{entry.statusMessageId}</span></td><td>{formatDate(entry.observedAt, workspace.timezone)}</td></tr>)}</tbody></table></div>}
+      </SettingsCard>
+    </>}
+  </div>;
 }
 
 export function ProfilePanel({ workspace }: { workspace: Workspace }) {
@@ -61,21 +73,36 @@ export function ProfilePanel({ workspace }: { workspace: Workspace }) {
   return (
     <div className={styles.stack}>
       <PageHeader title="Your profile" description="Your account and the business connected to it." />
-      <section className={`${styles.card} ${styles.profileCard}`}>
-        <div className={styles.profileHeader}>
-          <span className={`${styles.avatar} ${styles.largeAvatar}`} aria-hidden="true">{initials(name)}</span>
-          <div><h2>{name}</h2><p>{session?.user?.email || "No email available"}</p><Link href="/settings" className={buttonClass.secondary}><Settings size={14} aria-hidden="true" />Workspace settings</Link></div>
-        </div>
-        <dl className={styles.profileDetails}>
-          <div><dt>Business</dt><dd>{workspace.name}</dd></div>
-          <div><dt>WhatsApp</dt><dd><Pill dot tone={workspace.state === "connected" ? "positive" : "neutral"}>{titleCase(workspace.state)}</Pill></dd></div>
-          <div><dt>Timezone</dt><dd>{workspace.timezone.replaceAll("_", " ")}</dd></div>
-          <div><dt>Message retention</dt><dd>{workspace.retentionDays} days</dd></div>
-        </dl>
-        <div className={styles.details}><p className={styles.helper}>Account details come from your sign-in provider. Manage your connection, follow-up rules, and privacy controls in Settings.</p><div className={styles.actions}><button type="button" className={buttonClass.ghost} disabled={busy} onClick={async () => { if (busy) return; setBusy(true); try { await signOut({ callbackUrl: "/login" }); } catch { setFeedback({ text: "We couldn't sign you out. Please try again.", error: true }); setBusy(false); } }}>{busy ? "Signing out…" : "Sign out"}</button></div></div>
-        <div className={styles.legalLinks}><Link href="/legal/terms">Terms</Link><Link href="/legal/privacy">Privacy</Link><Link href="/legal/dpa">DPA</Link><Link href="/legal/billing">Billing</Link><Link href="/legal/subprocessors">Subprocessors</Link></div>
-        <Notice feedback={feedback} />
-      </section>
+      <div className={styles.stack}>
+        <SettingsCard title="Your account" description="Manage the account and business connected to Pipelixr.">
+          <div className={styles.profileHeader}>
+            <span className={styles.avatar} aria-hidden="true">{initials(name)}</span>
+            <div>
+              <strong className={styles.rowTitle} style={{ fontSize: 16 }}>{name}</strong>
+              <p className={styles.rowDesc}>{session?.user?.email || "No email available"}</p>
+            </div>
+          </div>
+          <div>
+            <SettingsRow title="Business" control={<span className={styles.rowValue}>{workspace.name}</span>} />
+            <SettingsRow title="WhatsApp" control={<SettingsPill dot tone={workspace.state === "connected" ? "positive" : "neutral"}>{titleCase(workspace.state)}</SettingsPill>} />
+            <SettingsRow title="Timezone" control={<span className={styles.rowValue}>{workspace.timezone.replaceAll("_", " ")}</span>} />
+            <SettingsRow title="Message retention" control={<span className={styles.rowValue}>{workspace.retentionDays} days</span>} />
+          </div>
+          <div className={styles.cardFooter}>
+            <button type="button" className={buttonClass.secondary} disabled={busy} onClick={async () => {
+              if (busy) return;
+              setBusy(true);
+              try { await signOut({ callbackUrl: "/login" }); }
+              catch { setFeedback({ text: "We couldn't sign you out. Please try again.", error: true }); setBusy(false); }
+            }}>{busy ? "Signing out…" : "Sign out"}</button>
+            <Link href="/settings" className={buttonClass.ghost}><Settings size={14} aria-hidden="true" />Workspace settings</Link>
+          </div>
+          <SettingsFeedback feedback={feedback} />
+        </SettingsCard>
+        <SettingsCard title="Legal documents" description="How we handle your data and your agreement with us.">
+          <div className={styles.legalLinks}><Link href="/legal/terms">Terms</Link><Link href="/legal/privacy">Privacy</Link><Link href="/legal/dpa">DPA</Link><Link href="/legal/billing">Billing</Link><Link href="/legal/subprocessors">Subprocessors</Link></div>
+        </SettingsCard>
+      </div>
     </div>
   );
 }

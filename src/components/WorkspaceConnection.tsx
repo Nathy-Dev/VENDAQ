@@ -5,13 +5,13 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import Image from "next/image";
 import QRCode from "react-qr-code";
-import { ChevronLeft, ChevronRight, Link2, ShieldCheck, Smartphone } from "lucide-react";
+import { ChevronLeft, ChevronRight, Link2, ShieldAlert, ShieldCheck, Smartphone } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
 import { formatDate, titleCase } from "@/lib/workspace-ui";
-import { buttonClass, Pill } from "./dashboard-ui";
-import { ConfirmDialog, Notice, type Feedback } from "./WorkspaceFeedback";
-import styles from "./FoundationWorkspace.module.css";
+import { buttonClass } from "./dashboard-ui";
+import { ConfirmDialog, type Feedback } from "./WorkspaceFeedback";
+import { SettingsFeedback, SettingsNote, SettingsPanel, SettingsPill, settingsStyles as styles } from "./SettingsUI";
 import MetaWhatsAppConnection from "./MetaWhatsAppConnection";
 
 export default function ConnectionPanel({ workspace, embedded = false }: { workspace: Workspace; embedded?: boolean }) {
@@ -20,8 +20,20 @@ export default function ConnectionPanel({ workspace, embedded = false }: { works
 
 type Provider = NonNullable<Workspace["connectionProvider"]>;
 const providerOptions = [
-  { id: "meta", name: "Meta Cloud API", badge: "Recommended", description: "Meta’s official connection for eligible WhatsApp Business app numbers. Keep using the app while Pipelixr syncs one-to-one chats.", icon: ShieldCheck },
-  { id: "evolution", name: "Evolution Go", badge: "Unofficial", description: "Link by QR code or pairing code, with optional group replies. Using this unofficial connection can put your number at risk of restrictions.", icon: Smartphone },
+  {
+    id: "meta",
+    name: "Meta Cloud API",
+    badge: "Recommended",
+    description: "Meta’s official connection. Keep using the WhatsApp Business app while Pipelixr syncs your one-to-one chats.",
+    icon: ShieldCheck,
+  },
+  {
+    id: "evolution",
+    name: "Evolution Go",
+    badge: "Unofficial",
+    description: "Link by QR code or pairing code, with optional group replies. This unofficial method can put your number at risk.",
+    icon: Smartphone,
+  },
 ] as const;
 
 function ProviderConnection({ workspace, embedded }: { workspace: Workspace; embedded: boolean }) {
@@ -35,7 +47,6 @@ function ProviderConnection({ workspace, embedded }: { workspace: Workspace; emb
     ? { ...workspace, state: "disconnected" as const, lastError: null, lastHealthAt: null }
     : workspace;
   const changeProvider = canChoose && !workspace.readOnly ? () => choose(null) : undefined;
-  const pickerHeading = useId();
 
   useEffect(() => {
     if (!moveFocus.current) return;
@@ -51,24 +62,27 @@ function ProviderConnection({ workspace, embedded }: { workspace: Workspace; emb
   return <div ref={panel}>
     {provider === "meta" ? <MetaWhatsAppConnection key={String(workspace.readOnly)} workspace={setupWorkspace} config={availability?.meta} embedded={embedded} onChangeProvider={changeProvider} /> :
       provider === "evolution" ? <EvolutionConnectionPanel workspace={setupWorkspace} pairingAvailable={availability?.evolution} embedded={embedded} onChangeProvider={changeProvider} /> :
-      workspace.readOnly ? <section className={embedded ? styles.setupPanel : styles.card}><h2>WhatsApp setup is paused</h2><p className={styles.helper}>Restore your subscription to connect a provider.</p></section> :
-      <section className={embedded ? styles.setupPanel : styles.card} aria-labelledby={pickerHeading}>
-        <div className={styles.connectionTop}><span className={styles.connectionIcon}><Link2 size={19} aria-hidden="true" /></span><div><h2 id={pickerHeading} tabIndex={-1}>Choose a WhatsApp provider</h2><p>Use one provider per workspace. Reply permissions are set separately.</p></div></div>
-        {!availability ? <p className={styles.helper} role="status">Checking available providers…</p> : <>
+      workspace.readOnly ? <SettingsPanel embedded={embedded} icon={Link2} title="WhatsApp setup is paused" description="Restore your subscription to connect a WhatsApp provider." /> :
+      <SettingsPanel embedded={embedded} icon={Link2} title="Choose a WhatsApp provider" description="Use one provider per workspace. Reply permissions are set separately.">
+        {!availability ? <p className={styles.muted} role="status">Checking available providers…</p> : <>
           <ul className={styles.providerList}>
             {providerOptions.map((option) => {
               const available = Boolean(availability[option.id]);
               const Icon = option.icon;
-              return <li key={option.id}><button type="button" className={styles.providerOption} disabled={!available} onClick={() => choose(option.id)}>
-                <Icon size={19} aria-hidden="true" />
-                <span><span className={styles.providerTitle}>{option.name}<Pill tone={option.id === "meta" && available ? "positive" : "neutral"}>{option.badge}</Pill></span><span className={styles.providerDescription}>{option.description}</span>{!available && <span className={styles.providerUnavailable}>Unavailable on this workspace</span>}</span>
-                {available && <ChevronRight size={16} aria-hidden="true" />}
+              return <li key={option.id}><button type="button" className={styles.providerOption} data-primary={option.id === "meta" && available} disabled={!available} onClick={() => choose(option.id)}>
+                <span className={styles.providerIcon} aria-hidden="true"><Icon size={18} /></span>
+                <span className={styles.providerBody}>
+                  <span className={styles.providerTitle}>{option.name}<SettingsPill tone={option.id === "meta" && available ? "positive" : "neutral"}>{option.badge}</SettingsPill></span>
+                  <span className={styles.providerDesc}>{option.description}</span>
+                  {!available && <span className={styles.providerUnavailable}>Unavailable on this workspace</span>}
+                </span>
+                {available && <ChevronRight size={16} className={styles.providerChevron} aria-hidden="true" />}
               </button></li>;
             })}
           </ul>
-          {!availability.meta && !availability.evolution && <p className={styles.helper}>No provider is ready yet. You can set up the rest of your workspace or contact support.</p>}
+          {!availability.meta && !availability.evolution && <SettingsNote tone="warning">No provider is ready yet. You can set up the rest of your workspace or contact support.</SettingsNote>}
         </>}
-      </section>}
+      </SettingsPanel>}
   </div>;
 }
 
@@ -197,53 +211,70 @@ function EvolutionConnectionPanel({ workspace, embedded, pairingAvailable, onCha
   }
 
   return (
-    <section className={embedded ? styles.setupPanel : styles.card}>
-      <div className={styles.connectionTop}>
-        <span className={styles.connectionIcon}><Link2 size={19} aria-hidden="true" /></span>
-        <div><h2 tabIndex={-1}>Evolution Go connection</h2><p>Pair a number you are authorized to manage. Reply permissions are configured separately.</p></div>
-        <Pill dot tone={state === "connected" ? "positive" : state === "error" ? "danger" : "neutral"}>{titleCase(state)}</Pill>
-      </div>
+    <SettingsPanel
+      embedded={embedded}
+      icon={Link2}
+      title="Evolution Go connection"
+      description="Pair a number you are authorized to manage. Reply permissions are separate."
+      status={<SettingsPill dot tone={state === "connected" ? "positive" : state === "error" ? "danger" : "neutral"}>{titleCase(state)}</SettingsPill>}
+    >
       {onChangeProvider && <button type="button" className={`${buttonClass.ghost} ${styles.providerBack}`} onClick={onChangeProvider} disabled={busy}><ChevronLeft size={15} aria-hidden="true" />Change provider</button>}
-      <div className={styles.riskDisclosure}>
-        <p><strong>Unofficial integration.</strong> Evolution Go links WhatsApp as a device. WhatsApp may restrict or ban your number for using an unofficial integration.</p>
-        <p>Eligible incoming messages are kept for {workspace.retentionDays} days. Automatic replies are authorized separately.</p>
-      </div>
-      {workspace.readOnly && <p className={styles.helper}>Pairing is paused while the workspace is read-only. You can still revoke an existing connection.</p>}
-      {state !== "connected" && state !== "revoked" && pairingAvailable === false && <p className={styles.helper} role="status">Evolution Go pairing isn’t currently available. Ask your workspace administrator or contact support.</p>}
-      {state === "disconnected" && canRevoke && <p className={styles.helper}>To use another provider, revoke this connection and reset it after the old Evolution Go instance is removed.</p>}
-      {state === "revoked" ? <><div className={styles.infoBanner}><ShieldCheck size={17} aria-hidden="true" /><p>{workspace.readOnly ? "This connection was revoked. It can be reset once your subscription is restored." : "This connection was revoked. Reset it to create fresh credentials and pair again. The reset stays blocked if the old provider instance still exists."}</p></div>{!workspace.readOnly && <div className={styles.actions}><button type="button" className={buttonClass.primary} disabled={busy} onClick={() => void resetConnection()}>{busy ? "Resetting…" : "Reset connection"}</button></div>}</> : (
-        <>
-          {canPair && <>
-            <fieldset className={styles.pairingMethods} disabled={busy}>
-              <legend>Pairing method</legend>
-              <div>
-                <label><input type="radio" name={methodId} checked={method === "qr"} onChange={() => { setSelectedMethod("qr"); setFeedback(null); }} />Scan QR code</label>
-                <label><input type="radio" name={methodId} checked={method === "phone"} onChange={() => { setSelectedMethod("phone"); setFeedback(null); }} />Use pairing code</label>
-              </div>
-            </fieldset>
-            {method === "phone" && <label className={`${styles.field} ${styles.pairingPhone}`}>
-              WhatsApp phone number
-              <input className={styles.input} type="tel" autoComplete="tel" placeholder="+234 800 000 0000" maxLength={32} value={phoneNumber} disabled={busy} onChange={(event) => setPhoneNumber(event.target.value)} aria-describedby={`${methodId}-phone-help`} />
-              <span id={`${methodId}-phone-help`} className={styles.fieldHelp}>Include the country code, for example +234.</span>
-            </label>}
-            <label className={styles.checkLabel}><input type="checkbox" checked={acceptedRisk} disabled={busy} onChange={(event) => setAcceptedRisk(event.target.checked)} /><span>I understand the risks and authorize Pipelixr to process messages for this business.</span></label>
-          </>}
-          <div className={styles.actions}>
-            {canPair && !qr && <button type="button" className={buttonClass.primary} disabled={busy || !acceptedRisk || (method === "phone" && !phoneNumber.trim())} onClick={() => void pair()}>{method === "phone" ? pairingCode ? "Get a new pairing code" : "Get pairing code" : "Show QR code"}</button>}
-            {canRevoke && <button type="button" className={buttonClass.ghost} disabled={busy} onClick={() => setConfirmation(true)}>Revoke connection</button>}
+
+      <SettingsNote tone="warning" icon={ShieldAlert}>
+        <strong>Unofficial integration.</strong> Evolution Go links WhatsApp as a device. WhatsApp may restrict or ban your number for using an unofficial integration.
+      </SettingsNote>
+      <p className={styles.fieldHelp}>Eligible incoming messages are kept for {workspace.retentionDays} days. Automatic replies are authorized separately.</p>
+
+      {workspace.readOnly && <SettingsNote>Pairing is paused while the workspace is read-only. You can still revoke an existing connection.</SettingsNote>}
+      {state !== "connected" && state !== "revoked" && pairingAvailable === false && <SettingsNote>Evolution Go pairing isn’t currently available. Ask your workspace administrator or contact support.</SettingsNote>}
+      {state === "disconnected" && canRevoke && <SettingsNote>To use another provider, revoke this connection and reset it after the old Evolution Go instance is removed.</SettingsNote>}
+
+      {state === "revoked" ? <>
+        <SettingsNote icon={ShieldCheck}>{workspace.readOnly ? "This connection was revoked. It can be reset once your subscription is restored." : "This connection was revoked. Reset it to create fresh credentials and pair again. The reset stays blocked if the old provider instance still exists."}</SettingsNote>
+        {!workspace.readOnly && <div className={styles.cardFooter}>
+          <button type="button" className={buttonClass.primary} disabled={busy} onClick={() => void resetConnection()}>{busy ? "Resetting…" : "Reset connection"}</button>
+        </div>}
+      </> : <>
+        {canPair && <>
+          <div className={styles.methodField} role="group" aria-labelledby={`${methodId}-label`}>
+            <p className={styles.fieldLabel} id={`${methodId}-label`}>Pairing method</p>
+            <div className={styles.methodRow}>
+              <button type="button" className={styles.method} aria-pressed={method === "qr"} disabled={busy} onClick={() => { setSelectedMethod("qr"); setFeedback(null); }}>Scan QR code</button>
+              <button type="button" className={styles.method} aria-pressed={method === "phone"} disabled={busy} onClick={() => { setSelectedMethod("phone"); setFeedback(null); }}>Use pairing code</button>
+            </div>
           </div>
-          {qr && <div className={styles.qr}>{qr.startsWith("data:image/png;base64,") ? <Image src={qr} alt="WhatsApp pairing QR code" width={224} height={224} unoptimized /> : <QRCode value={qr} size={224} title="WhatsApp pairing QR code" />}<p>In WhatsApp, open <strong>Linked devices → Link a device</strong> and scan this code. Keep it private.</p></div>}
-          {pairingCode && <div className={styles.qr} aria-live="polite"><code className={styles.pairingCode}>{pairingCode}</code><p>In WhatsApp, open <strong>Linked devices → Link a device → Link with phone number instead</strong> and enter this code. Keep it private.</p></div>}
-          {busy && !qr && !pairingCode && canPair && <p className={styles.helper} role="status">Working on your connection…</p>}
-          {isPending && !busy && method === activeMethod && !qr && !pairingCode && <p className={styles.helper} role="status">{method === "phone" ? "No active pairing code. Request a new one if needed." : "Waiting for a QR code. The connection status updates automatically."}</p>}
-          {state === "provisioning" && <p className={styles.helper}>The connection is being prepared. Status updates automatically.</p>}
-        </>
-      )}
-      {workspace.lastHealthAt && <p className={styles.helper}>Last checked {formatDate(workspace.lastHealthAt, workspace.timezone)}</p>}
-      {workspace.lastError && <p className={styles.helper}>The provider reported a connection issue. If it persists, ask your administrator to check the setup.</p>}
-      {feedback && <div className={styles.actions}><Notice feedback={feedback} /></div>}
+          {method === "phone" && <label className={styles.field}>
+            WhatsApp phone number
+            <input className={styles.input} type="tel" autoComplete="tel" placeholder="+234 800 000 0000" maxLength={32} value={phoneNumber} disabled={busy} onChange={(event) => setPhoneNumber(event.target.value)} aria-describedby={`${methodId}-phone-help`} />
+            <span id={`${methodId}-phone-help`} className={styles.fieldHelp}>Include the country code, for example +234.</span>
+          </label>}
+          <label className={styles.check}><input type="checkbox" checked={acceptedRisk} disabled={busy} onChange={(event) => setAcceptedRisk(event.target.checked)} /><span>I understand the risks and authorize Pipelixr to process messages for this business.</span></label>
+        </>}
+
+        <div className={styles.cardFooter}>
+          {canPair && !qr && <button type="button" className={buttonClass.primary} disabled={busy || !acceptedRisk || (method === "phone" && !phoneNumber.trim())} onClick={() => void pair()}>{method === "phone" ? pairingCode ? "Get a new pairing code" : "Get pairing code" : "Show QR code"}</button>}
+          {canRevoke && <button type="button" className={buttonClass.danger} disabled={busy} onClick={() => setConfirmation(true)}>Revoke connection</button>}
+          {busy && !qr && !pairingCode && canPair && <span className={styles.fieldHelp} role="status">Working on your connection…</span>}
+        </div>
+
+        {qr && <div className={styles.qrBox}>
+          {qr.startsWith("data:image/png;base64,") ? <Image src={qr} alt="WhatsApp pairing QR code" width={224} height={224} unoptimized /> : <QRCode value={qr} size={224} title="WhatsApp pairing QR code" />}
+          <p>In WhatsApp, open <strong>Linked devices → Link a device</strong> and scan this code. Keep it private.</p>
+        </div>}
+        {pairingCode && <div className={styles.qrBox} aria-live="polite">
+          <code className={styles.pairingCode}>{pairingCode}</code>
+          <p>In WhatsApp, open <strong>Linked devices → Link a device → Link with phone number instead</strong> and enter this code. Keep it private.</p>
+        </div>}
+        {isPending && !busy && method === activeMethod && !qr && !pairingCode && <p className={styles.fieldHelp} role="status">{method === "phone" ? "No active pairing code. Request a new one if needed." : "Waiting for a QR code. The connection status updates automatically."}</p>}
+        {state === "provisioning" && <p className={styles.fieldHelp}>The connection is being prepared. Status updates automatically.</p>}
+      </>}
+
+      <SettingsFeedback feedback={feedback} />
+      {workspace.lastHealthAt && <p className={styles.fieldHelp}>Last checked {formatDate(workspace.lastHealthAt, workspace.timezone)}</p>}
+      {workspace.lastError && <p className={styles.fieldHelp}>The provider reported a connection issue. If it persists, ask your administrator to check the setup.</p>}
+
       <ConfirmDialog open={confirmation} onClose={() => setConfirmation(false)} onConfirm={() => void disconnect()} busy={busy} title="Revoke this connection?" description="This disables the session credentials and stops processing through this connection. Your retained records remain subject to the retention policy. Reconnecting requires an administrator to reset the session." confirmLabel="Revoke connection" />
-    </section>
+    </SettingsPanel>
   );
 }
 

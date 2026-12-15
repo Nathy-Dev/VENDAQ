@@ -4,16 +4,24 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { signOut } from "next-auth/react";
 import { useAction, useMutation, useQuery } from "convex/react";
-import { Download, FileLock2, ShieldAlert } from "lucide-react";
+import { Download, FileLock2, ShieldAlert, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
 import { billingSupportHref, formatDate, titleCase } from "@/lib/workspace-ui";
 import { convexErrorCode } from "@/lib/convex-errors";
-import { buttonClass, Pill } from "./dashboard-ui";
-import { Notice, type Feedback } from "./WorkspaceFeedback";
-import styles from "./FoundationWorkspace.module.css";
+import { buttonClass } from "./dashboard-ui";
+import type { Feedback } from "./WorkspaceFeedback";
+import { SettingsFeedback, SettingsCard, SettingsNote, SettingsPill, settingsStyles as styles } from "./SettingsUI";
 
 type RequestType = "access" | "correction" | "restriction" | "objection" | "erasure";
+
+const requestLabels: Record<RequestType, string> = {
+  access: "Get a copy of my data",
+  correction: "Correct something",
+  restriction: "Limit how my data is used",
+  objection: "Object to how my data is used",
+  erasure: "Delete my data",
+};
 
 export default function PrivacyCenter({ workspace }: { workspace: Workspace }) {
   const requests = useQuery(api.compliance.privacyRequests, { businessId: workspace.businessId });
@@ -48,29 +56,62 @@ export default function PrivacyCenter({ workspace }: { workspace: Workspace }) {
   }
 
   return <div className={styles.stack}>
-    <section className={styles.card}>
-      <div className={styles.sectionHeading}><div><h2>Privacy center</h2><p>Export data, record a rights request, or permanently delete this account.</p></div><FileLock2 size={18} /></div>
-      <div className={styles.infoBanner}><Download size={17} /><p>Your JSON export contains up to 500 customers, 500 orders, and 2,000 messages. The file tells you if a collection was truncated. Store it securely.</p></div>
-      <div className={styles.actions}><button type="button" className={buttonClass.secondary} disabled={!exportJson} onClick={downloadExport}>{exportJson ? "Download workspace JSON" : "Preparing export…"}</button></div>
-    </section>
-    <section className={styles.card}>
-      <div className={styles.sectionHeading}><div><h2>Data-rights requests</h2><p>Requests are recorded with a 30-day target date and reviewed under applicable law.</p></div></div>
-      <form className={styles.form} onSubmit={async (event) => { event.preventDefault(); if (busy) return; setBusy("request"); setFeedback(null); try { await createRequest({ businessId: workspace.businessId, requestType, ...(details.trim() ? { details: details.trim() } : {}) }); setDetails(""); setFeedback({ text: "Privacy request recorded." }); } catch { setFeedback({ text: "The request could not be recorded. Try again.", error: true }); } finally { setBusy(null); } }}>
-        <label className={styles.field}>Request type<select className={styles.input} value={requestType} onChange={(event) => setRequestType(event.target.value as RequestType)}><option value="access">Access</option><option value="correction">Correction</option><option value="restriction">Restriction</option><option value="objection">Objection</option><option value="erasure">Erasure</option></select></label>
-        <label className={styles.field}>Details<textarea className={`${styles.input} ${styles.textarea}`} maxLength={2000} value={details} onChange={(event) => setDetails(event.target.value)} placeholder="Describe the records, correction, or processing involved." /></label>
-        <div className={styles.formFooter}><button className={buttonClass.primary} disabled={busy !== null}>{busy === "request" ? "Submitting…" : "Submit request"}</button></div>
+    <SettingsCard title="Download your data" description="A full copy of what this workspace holds." icon={Download}>
+      <SettingsNote icon={Download}>Your export includes up to 500 customers, 500 orders, and 2,000 messages. It tells you if anything was left out. Keep the file somewhere safe.</SettingsNote>
+      <div className={styles.cardFooter} style={{ marginTop: 14 }}>
+        <button type="button" className={buttonClass.secondary} disabled={!exportJson} onClick={downloadExport}><Download size={14} aria-hidden="true" />{exportJson ? "Download JSON file" : "Preparing your file…"}</button>
+      </div>
+    </SettingsCard>
+
+    <SettingsCard title="Data-rights requests" description="Ask us to show, correct, or remove your data. We aim to respond within 30 days." icon={FileLock2}>
+      <form className={styles.form} onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        setBusy("request"); setFeedback(null);
+        try {
+          await createRequest({ businessId: workspace.businessId, requestType, ...(details.trim() ? { details: details.trim() } : {}) });
+          setDetails("");
+          setFeedback({ text: "Request recorded. You'll see its status below." });
+        } catch {
+          setFeedback({ text: "The request could not be recorded. Try again.", error: true });
+        } finally { setBusy(null); }
+      }}>
+        <div className={styles.field}>
+          <span>What do you need?</span>
+          <div className={styles.chipRow} role="group" aria-label="Request type">
+            {(Object.keys(requestLabels) as RequestType[]).map((value) => (
+              <button key={value} type="button" className={styles.chip} aria-pressed={requestType === value} onClick={() => setRequestType(value)}>
+                {requestLabels[value]}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className={styles.field}>
+          Details <span className={styles.fieldHelp} style={{ fontWeight: 400 }}>(optional)</span>
+          <textarea className={`${styles.input} ${styles.textarea}`} maxLength={2000} value={details} onChange={(event) => setDetails(event.target.value)} placeholder="Tell us which records or conversations this is about." />
+        </label>
+        <div className={styles.cardFooter} style={{ marginTop: 0 }}>
+          <button className={buttonClass.primary} disabled={busy !== null}>{busy === "request" ? "Submitting…" : "Submit request"}</button>
+        </div>
+        <SettingsFeedback feedback={feedback} />
       </form>
-      <Notice feedback={feedback} />
-      {requests === undefined ? <p className={styles.helper}>Loading requests…</p> : requests.length > 0 && <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Request</th><th>Status</th><th>Submitted</th><th>Target date</th></tr></thead><tbody>{requests.map((request) => <tr key={request.requestId}><td>{titleCase(request.requestType)}</td><td><Pill tone={request.status === "completed" ? "positive" : "neutral"}>{titleCase(request.status)}</Pill></td><td>{formatDate(request.requestedAt, workspace.timezone)}</td><td>{formatDate(request.dueAt, workspace.timezone)}</td></tr>)}</tbody></table></div>}
-    </section>
-    <section className={`${styles.card} ${styles.dangerZone}`}>
-      <div className={styles.sectionHeading}><div><h2>Delete account and workspace</h2><p>This begins permanent background deletion and cancels an active subscription before data removal.</p></div><ShieldAlert size={18} /></div>
-      {deletion ? <div className={styles.infoBanner}><ShieldAlert size={17} /><p>Deletion state: <strong>{titleCase(deletion.state)}</strong>. {deletion.deletedRecords} records removed.{deletion.errorCode ? ` Operator attention is required: ${deletion.errorCode}.` : ""}</p></div> : <>
-        <p className={styles.helper}>Download an export first. Deletion disables the workspace immediately, disconnects the provider, removes stored records in batches, and cannot be undone. Type <strong>{workspace.name}</strong> exactly to confirm.</p>
-        <label className={styles.field}>Business name confirmation<input className={styles.input} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="off" /></label>
-        <div className={styles.actions}><button type="button" className={buttonClass.danger} disabled={busy !== null || confirmation !== workspace.name} onClick={() => void deleteAccount()}>{busy === "delete" ? "Starting deletion…" : "Permanently delete account"}</button></div>
-        {deletionFeedback && <><Notice feedback={deletionFeedback} /><div className={styles.actions}><Link className={buttonClass.secondary} href="/billing">Open billing</Link><Link className={buttonClass.secondary} href={billingSupportHref}>Contact billing support</Link></div></>}
+      {requests !== undefined && requests.length > 0 && <div className={styles.tableScroll} style={{ marginTop: 14 }}><table className={styles.table}><thead><tr><th>Request</th><th>Status</th><th>Submitted</th><th>Target date</th></tr></thead><tbody>{requests.map((request) => <tr key={request.requestId}><td>{titleCase(request.requestType)}</td><td><SettingsPill tone={request.status === "completed" ? "positive" : "neutral"}>{titleCase(request.status)}</SettingsPill></td><td>{formatDate(request.requestedAt, workspace.timezone)}</td><td>{formatDate(request.dueAt, workspace.timezone)}</td></tr>)}</tbody></table></div>}
+    </SettingsCard>
+
+    <SettingsCard title="Delete account and workspace" description="This is permanent. Your subscription is cancelled first." icon={ShieldAlert} tone="danger">
+      {deletion ? <SettingsNote tone="warning" icon={ShieldAlert}>Deletion is <strong>{titleCase(deletion.state).toLowerCase()}</strong>. {deletion.deletedRecords} records removed so far.{deletion.errorCode ? ` Our team is reviewing it (${deletion.errorCode}).` : ""}</SettingsNote> : <>
+        <SettingsNote tone="danger" icon={Trash2}>
+          Download a copy first. Deleting immediately closes the workspace, disconnects WhatsApp, and removes stored records in batches. It cannot be undone.
+        </SettingsNote>
+        <label className={styles.field} style={{ marginTop: 14 }}>
+          Type <strong>{workspace.name}</strong> to confirm
+          <input className={styles.input} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="off" aria-label="Business name confirmation" />
+        </label>
+        <div className={styles.cardFooter} style={{ marginTop: 14 }}>
+          <button type="button" className={buttonClass.danger} disabled={busy !== null || confirmation !== workspace.name} onClick={() => void deleteAccount()}>{busy === "delete" ? "Starting deletion…" : "Permanently delete account"}</button>
+        </div>
+        {deletionFeedback && <><SettingsFeedback feedback={deletionFeedback} /><div className={styles.cardFooter} style={{ marginTop: 10 }}><Link className={buttonClass.secondary} href="/billing">Open billing</Link><Link className={buttonClass.secondary} href={billingSupportHref}>Contact billing support</Link></div></>}
       </>}
-    </section>
+    </SettingsCard>
   </div>;
 }

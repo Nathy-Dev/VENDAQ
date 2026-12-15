@@ -3,13 +3,13 @@
 import { useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { CalendarDays, Check, Link2, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { CalendarDays, Check, Clock3, Link2, RefreshCw, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import type { Workspace } from "@/types/workspace";
-import { buttonClass, Pill } from "./dashboard-ui";
-import { LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
-import styles from "./FoundationWorkspace.module.css";
+import { buttonClass } from "./dashboard-ui";
+import { LoadingRows, type Feedback } from "./WorkspaceFeedback";
+import { SettingsFeedback, SettingsCard, SettingsNote, SettingsPill, SettingsRow, Switch, settingsStyles as styles } from "./SettingsUI";
 
 const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -24,6 +24,7 @@ type ServiceDraft = {
 };
 
 type WindowDraft = { enabled: boolean; start: string; end: string };
+type FeedbackScope = (Feedback & { scope: "calendar" | "service" | "hours" | "rules" }) | null;
 type AppointmentSettingsData = FunctionReturnType<typeof api.appointments.settings>;
 
 function emptyService(): ServiceDraft {
@@ -55,7 +56,7 @@ function defaultWindows(): WindowDraft[] {
 
 export default function AppointmentsSettings({ workspace }: { workspace: Workspace }) {
   const settings = useQuery(api.appointments.settings, { businessId: workspace.businessId });
-  if (settings === undefined) return <div className={styles.card}><LoadingRows label="Loading appointment settings" /></div>;
+  if (settings === undefined) return <LoadingRows label="Loading appointment settings" />;
   return <AppointmentsForm workspace={workspace} settings={settings} />;
 }
 
@@ -70,7 +71,8 @@ function AppointmentsForm({ workspace, settings }: { workspace: Workspace; setti
   const listCalendars = useAction(api.appointments.listCalendars);
 
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<Feedback>(null);
+  const [feedback, setFeedback] = useState<FeedbackScope>(null);
+  const [addingService, setAddingService] = useState(false);
   const [rules, setRules] = useState(() => ({
     minNotice: String(settings.rules.minNoticeMinutes),
     horizon: String(settings.rules.horizonDays),
@@ -106,30 +108,34 @@ function AppointmentsForm({ workspace, settings }: { workspace: Workspace; setti
     const endMinute = clockToMinutes(entry.end);
     return startMinute !== null && endMinute !== null && endMinute > startMinute;
   });
+  const openDays = windows.filter((entry) => entry.enabled).length;
 
-  async function run(operation: () => Promise<unknown>, success: string) {
+  async function run(scope: NonNullable<FeedbackScope>["scope"], operation: () => Promise<unknown>, success: string) {
     if (busy || workspace.readOnly) return;
     setBusy(true);
     setFeedback(null);
-    try { await operation(); setFeedback({ text: success }); }
+    try { await operation(); setFeedback({ scope, text: success }); }
     catch (error) {
       const code = typeof error === "object" && error !== null && "data" in error ? String((error.data as { code?: unknown }).code ?? "") : "";
       const messages: Record<string, string> = {
         GOOGLE_CALENDAR_NOT_CONNECTED: "Connect Google Calendar first.",
-        GOOGLE_CALENDAR_NOT_CONFIGURED: "Google Calendar is not configured on this deployment yet.",
-        BOOKING_SETUP_INCOMPLETE: "Add at least one active service and weekly availability before switching on booking.",
-        BILLING_UPGRADE_REQUIRED: "Appointment automation needs an active automation plan.",
-        INVALID_BOOKING_AVAILABILITY: "Check that each open day ends after it starts and windows do not overlap.",
+        GOOGLE_CALENDAR_NOT_CONFIGURED: "Google Calendar isn't set up on this deployment yet.",
+        BOOKING_SETUP_INCOMPLETE: "Add at least one service and your weekly hours before turning on booking.",
+        BILLING_UPGRADE_REQUIRED: "Appointment booking needs an active automation plan.",
+        INVALID_BOOKING_AVAILABILITY: "Check that each open day ends after it starts and windows don't overlap.",
         INVALID_BOOKING_SERVICE: "Check the service name, duration, and buffer.",
       };
-      setFeedback({ text: messages[code] ?? "We couldn't save these appointment settings. Please try again.", error: true });
+      setFeedback({ scope, text: messages[code] ?? "We couldn't save these settings. Please try again.", error: true });
     } finally { setBusy(false); }
   }
+
+  const scoped = (scope: NonNullable<FeedbackScope>["scope"]) => feedback?.scope === scope ? feedback : null;
 
   function chooseService(id: Id<"bookingServices">) {
     const service = settings?.services.find((entry) => entry.id === id);
     if (!service) return;
     setEditingServiceId(id);
+    setAddingService(true);
     setServiceDraft({
       name: service.name,
       durationMinutes: String(service.durationMinutes),
@@ -145,10 +151,10 @@ function AppointmentsForm({ workspace, settings }: { workspace: Workspace; setti
     const durationMinutes = Number(serviceDraft.durationMinutes);
     const bufferMinutes = Number(serviceDraft.bufferMinutes);
     if (serviceDraft.name.trim().length < 2 || !Number.isInteger(durationMinutes) || durationMinutes < 5 || durationMinutes > 480 || !Number.isInteger(bufferMinutes) || bufferMinutes < 0 || bufferMinutes > 120) {
-      setFeedback({ text: "Enter a service name and a duration between 5 and 480 minutes.", error: true });
+      setFeedback({ scope: "service", text: "Enter a service name and a duration between 5 and 480 minutes.", error: true });
       return;
     }
-    await run(() => saveService({
+    await run("service", () => saveService({
       businessId: workspace.businessId,
       ...(editingServiceId ? { serviceId: editingServiceId } : {}),
       name: serviceDraft.name.trim(),
@@ -161,143 +167,171 @@ function AppointmentsForm({ workspace, settings }: { workspace: Workspace; setti
     }), editingServiceId ? "Service updated." : "Service added.");
     setServiceDraft(emptyService());
     setEditingServiceId(null);
+    setAddingService(false);
   }
 
   const google = settings.integration;
   const connected = google?.state === "connected";
+  const setupReady = connected && settings.services.length > 0 && settings.availability.length > 0;
 
-  return (
-    <>
-      <section className={styles.card}>
-        <div className={styles.sectionHeading}><div><h2>Appointment booking</h2><p>Customers book inside WhatsApp. Pipelixr checks the calendar, confirms inside your rules, and sends reminders.</p></div><Pill tone={settings.enabled ? "positive" : "neutral"}>{settings.enabled ? "On" : "Off"}</Pill></div>
-        {googleResult === "connected" && <div className={styles.infoBanner}><Check size={17} /><span>Google Calendar connected. Choose the calendar Pipelixr should read and write.</span></div>}
-        {googleResult === "error" && <div className={styles.infoBanner}><ShieldCheck size={17} /><span>Google Calendar was not connected{googleError ? ` (${googleError.replaceAll("_", " ").toLowerCase()})` : ""}. Try again.</span></div>}
-        <dl className={styles.profileDetails}>
-          <div><dt>Google Calendar</dt><dd>{connected ? `Connected${google?.accountEmail ? ` · ${google.accountEmail}` : ""}` : google?.state === "error" ? "Needs attention" : "Not connected"}</dd></div>
-          <div><dt>Calendar</dt><dd>{connected ? google?.calendarName || google?.calendarId : "None"}</dd></div>
-          <div><dt>Services</dt><dd>{settings.services.length}</dd></div>
-          <div><dt>Weekly windows</dt><dd>{settings.availability.length}</dd></div>
-        </dl>
-        {!settings.googleConfigured && <p className={styles.helper}>Google Calendar is not configured for this deployment. Add the Google OAuth credentials and enable the integration before connecting.</p>}
-        {google?.lastError && <p className={styles.helper}>Last Google error: {google.lastError.replaceAll("_", " ").toLowerCase()}. Reconnect if it persists.</p>}
-        {!workspace.readOnly && <div className={styles.actions}>
-          {!connected && <button className={buttonClass.primary} disabled={busy || !settings.googleConfigured} onClick={() => void run(async () => {
-            const result = await startConnect({ businessId: workspace.businessId });
-            window.location.href = result.url;
-          }, "Redirecting to Google…")}><Link2 size={14} />Connect Google Calendar</button>}
-          {connected && <button className={buttonClass.secondary} disabled={busy} onClick={() => void run(async () => {
-            setCalendars(await listCalendars({ businessId: workspace.businessId }));
-          }, "Calendars refreshed.")}><RefreshCw size={14} />Load calendars</button>}
-          {connected && <button className={buttonClass.danger} disabled={busy} onClick={() => void run(() => disconnect({ businessId: workspace.businessId }), "Google Calendar disconnected. Booking is unavailable until you reconnect.")}>Disconnect</button>}
+  return <div className={styles.stack}>
+    <SettingsCard
+      title="Appointment booking"
+      description="Customers book a time inside WhatsApp. Pipelixr checks your calendar and confirms within your rules."
+      icon={CalendarDays}
+      action={<Switch
+        label="Appointment booking"
+        checked={settings.enabled}
+        disabled={busy || workspace.readOnly || (!settings.enabled && !setupReady)}
+        onChange={(value) => void run("calendar", () => saveSettings({
+          businessId: workspace.businessId,
+          enabled: value,
+          minNoticeMinutes: Number(rules.minNotice),
+          horizonDays: Number(rules.horizon),
+          slotStepMinutes: Number(rules.step),
+          maxPerDay: Number(rules.maxPerDay),
+          autoConfirm: rules.autoConfirm,
+          remindersEnabled: rules.reminders,
+        }), value ? "Booking is on. Customers can book in WhatsApp." : "Booking is off. Existing appointments are kept.")}
+      />}
+    >
+      {googleResult === "connected" && <SettingsNote icon={Check}>Google Calendar connected. Choose the calendar Pipelixr should use.</SettingsNote>}
+      {googleResult === "error" && <SettingsNote tone="warning">Google Calendar wasn&apos;t connected{googleError ? ` (${googleError.replaceAll("_", " ").toLowerCase()})` : ""}. Try again.</SettingsNote>}
+      <div>
+        <SettingsRow
+          title="Google Calendar"
+          description={connected ? (google?.accountEmail ?? undefined) : "Needed to check availability and avoid double-booking."}
+          control={<SettingsPill dot tone={connected ? "positive" : google?.state === "error" ? "danger" : "neutral"}>{connected ? "Connected" : google?.state === "error" ? "Needs attention" : "Not connected"}</SettingsPill>}
+        />
+        {connected && <SettingsRow title="Calendar" control={<span className={styles.rowValue}>{google?.calendarName || google?.calendarId}</span>} />}
+        <SettingsRow title="Services" control={<span className={styles.rowValue}>{settings.services.length}</span>} />
+        <SettingsRow title="Open days each week" control={<span className={styles.rowValue}>{settings.availability.length}</span>} />
+      </div>
+      {!settings.googleConfigured && <SettingsNote tone="warning">Google Calendar isn&apos;t configured for this deployment yet. Ask your administrator to enable it.</SettingsNote>}
+      {google?.lastError && <SettingsNote tone="warning">Google last reported a problem ({google.lastError.replaceAll("_", " ").toLowerCase()}). Reconnect if it continues.</SettingsNote>}
+
+      {!connected && <div className={styles.cardFooter}>
+        <button className={buttonClass.primary} disabled={busy || !settings.googleConfigured || workspace.readOnly} onClick={() => void run("calendar", async () => {
+          const result = await startConnect({ businessId: workspace.businessId });
+          window.location.href = result.url;
+        }, "Redirecting to Google…")}><Link2 size={14} aria-hidden="true" />Connect Google Calendar</button>
+      </div>}
+      {connected && <div className={styles.cardFooter}>
+        <button className={buttonClass.secondary} disabled={busy} onClick={() => void run("calendar", async () => {
+          setCalendars(await listCalendars({ businessId: workspace.businessId }));
+        }, "Calendars refreshed.")}><RefreshCw size={14} aria-hidden="true" />Refresh calendars</button>
+        <button className={buttonClass.danger} disabled={busy || workspace.readOnly} onClick={() => void run("calendar", () => disconnect({ businessId: workspace.businessId }), "Google Calendar disconnected. Booking is off until you reconnect.")}>Disconnect</button>
+      </div>}
+
+      {calendars && connected && (calendars.length === 0 ? <p className={styles.muted}>No writable calendars were returned.</p> : <ul className={styles.detailList} style={{ marginTop: 6 }}>
+        {calendars.map((calendar) => <li key={calendar.id}>
+          <div className={styles.detailMain}><strong>{calendar.summary}{calendar.primary ? " (primary)" : ""}</strong><span>{calendar.accessRole === "owner" ? "You own this calendar" : "Shared with you — invitations may be blocked"}</span></div>
+          <div className={styles.detailActions}><button className={buttonClass.secondary} disabled={busy || calendar.id === google?.calendarId} onClick={() => void run("calendar", () => selectCalendar({ businessId: workspace.businessId, calendarId: calendar.id, calendarName: calendar.summary }), "Calendar selected.")}>{calendar.id === google?.calendarId ? "Selected" : "Use this calendar"}</button></div>
+        </li>)}
+      </ul>)}
+      {connected && calendars && <p className={styles.fieldHelp}>Google only lets a calendar&apos;s owner invite guests. Booking works on a shared calendar, but invites are sent from a calendar you own.</p>}
+      <SettingsFeedback feedback={scoped("calendar")} />
+    </SettingsCard>
+
+    <SettingsCard
+      title="Services"
+      description="Each service has its own length and clean-up time."
+      icon={Sparkles}
+      action={!workspace.readOnly ? <button type="button" className={buttonClass.secondary} onClick={() => { setAddingService((value) => !value); if (addingService) { setEditingServiceId(null); setServiceDraft(emptyService()); } }} disabled={busy}>{addingService ? "Close" : "Add service"}</button> : undefined}
+    >
+      {settings.services.length === 0 ? <p className={styles.muted}>Add your first service to start taking bookings.</p> : <ul className={styles.detailList}>{settings.services.map((service) => <li key={service.id}>
+        <div className={styles.detailMain}><strong>{service.name}</strong><span>{service.durationMinutes} min{service.bufferMinutes ? ` + ${service.bufferMinutes} min buffer` : ""} · {service.locationType.replaceAll("_", " ")}{service.requiresApproval ? " · needs your approval" : ""}{service.isActive ? "" : " · archived"}</span></div>
+        {!workspace.readOnly && <div className={styles.detailActions}>
+          <button className={buttonClass.ghost} disabled={busy} onClick={() => chooseService(service.id)}>Edit</button>
+          <button className={buttonClass.ghost} disabled={busy} onClick={() => void run("service", () => archiveService({ businessId: workspace.businessId, serviceId: service.id }), service.isActive ? "Service archived. Existing appointments are unaffected." : "Service removed.")}><Trash2 size={13} aria-hidden="true" />{service.isActive ? "Archive" : "Remove"}</button>
         </div>}
-        {calendars && connected && <div className={styles.stack}>
-          {calendars.length === 0 ? <p className={styles.helper}>No writable calendars were returned.</p> : <ul className={styles.detailList}>{calendars.map((calendar) => <li key={calendar.id}>
-            <div className={styles.detailItemMain}><strong>{calendar.summary}{calendar.primary ? " (primary)" : ""}</strong><span>{calendar.accessRole === "owner" ? "You own this calendar" : "Shared with you — invitations may be blocked"}</span></div>
-            <div className={styles.detailItemActions}><button className={buttonClass.secondary} disabled={busy || calendar.id === google?.calendarId} onClick={() => void run(() => selectCalendar({ businessId: workspace.businessId, calendarId: calendar.id, calendarName: calendar.summary }), "Calendar selected.")}>{calendar.id === google?.calendarId ? "Selected" : "Use this calendar"}</button></div>
-          </li>)}</ul>}
-          <p className={styles.helper}>Google only lets the calendar&apos;s owner invite guests. Bookings work on a shared calendar, but customer invitations are sent from a calendar you own.</p>
-        </div>}
-        <Notice feedback={feedback} />
-      </section>
-
-      <section className={styles.card}>
-        <div className={styles.sectionHeading}><div><h2>Services</h2><p>Each service has its own duration and clean-up buffer.</p></div></div>
-        {settings.services.length === 0 ? <p className={styles.helper}>Add the first service to start taking bookings.</p> : <ul className={styles.detailList}>{settings.services.map((service) => <li key={service.id}>
-          <div className={styles.detailItemMain}><strong>{service.name}</strong><span>{service.durationMinutes} min{service.bufferMinutes ? ` + ${service.bufferMinutes} min buffer` : ""} · {service.locationType.replaceAll("_", " ")}{service.requiresApproval ? " · owner approval" : ""}{service.isActive ? "" : " · archived"}</span></div>
-          {!workspace.readOnly && <div className={styles.detailItemActions}>
-            <button className={buttonClass.ghost} disabled={busy} onClick={() => chooseService(service.id)}>Edit</button>
-            <button className={buttonClass.ghost} disabled={busy} onClick={() => void run(() => archiveService({ businessId: workspace.businessId, serviceId: service.id }), service.isActive ? "Service archived. Existing appointments are unaffected." : "Service removed.")}><Trash2 size={13} />{service.isActive ? "Archive" : "Remove"}</button>
-          </div>}
-        </li>)}</ul>}
-        {!workspace.readOnly && <form className={styles.form} onSubmit={(event) => { event.preventDefault(); void submitService(); }}>
-          <div className={styles.formGrid}>
-            <label className={styles.field}>Service name<input className={styles.input} value={serviceDraft.name} maxLength={80} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, name: event.target.value })} required /></label>
-            <label className={styles.field}>Duration (minutes)<input className={styles.input} type="number" min="5" max="480" step="5" value={serviceDraft.durationMinutes} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, durationMinutes: event.target.value })} required /></label>
-            <label className={styles.field}>Buffer after (minutes)<input className={styles.input} type="number" min="0" max="120" step="5" value={serviceDraft.bufferMinutes} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, bufferMinutes: event.target.value })} /></label>
-            <label className={styles.field}>Where<select className={styles.input} value={serviceDraft.locationType} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, locationType: event.target.value as ServiceDraft["locationType"] })}><option value="in_person">In person</option><option value="phone">Phone call</option><option value="video">Video call</option></select></label>
-          </div>
-          {serviceDraft.locationType === "in_person" && <label className={styles.field}>Address or instructions<input className={styles.input} value={serviceDraft.locationDetail} maxLength={200} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, locationDetail: event.target.value })} /></label>}
-          <label className={styles.checkLabel}><input type="checkbox" checked={serviceDraft.requiresApproval} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, requiresApproval: event.target.checked })} />Require owner approval before confirming</label>
-          <label className={styles.checkLabel}><input type="checkbox" checked={serviceDraft.isActive} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, isActive: event.target.checked })} />Available for new bookings</label>
-          <div className={styles.formFooter}>
-            {editingServiceId && <button type="button" className={buttonClass.ghost} disabled={busy} onClick={() => { setEditingServiceId(null); setServiceDraft(emptyService()); }}>Cancel edit</button>}
-            <button type="submit" className={buttonClass.primary} disabled={busy}>{editingServiceId ? "Save service" : "Add service"}</button>
-          </div>
-        </form>}
-      </section>
-
-      <section className={styles.card}>
-        <div className={styles.sectionHeading}><div><h2>Weekly availability</h2><p>The local hours Pipelixr may offer. Google Calendar busy times are excluded automatically.</p></div><CalendarDays size={18} /></div>
-        <div className={styles.stack}>
-          {windows.map((entry, weekday) => <div key={weekdayNames[weekday]} className={styles.availabilityRow}>
-            <label className={styles.checkLabel}><input type="checkbox" checked={entry.enabled} disabled={busy || workspace.readOnly} onChange={(event) => setWindows(windows.map((value, index) => index === weekday ? { ...value, enabled: event.target.checked } : value))} />{weekdayNames[weekday]}</label>
-            <input className={styles.input} type="time" value={entry.start} disabled={busy || workspace.readOnly || !entry.enabled} onChange={(event) => setWindows(windows.map((value, index) => index === weekday ? { ...value, start: event.target.value } : value))} />
-            <span>to</span>
-            <input className={styles.input} type="time" value={entry.end} disabled={busy || workspace.readOnly || !entry.enabled} onChange={(event) => setWindows(windows.map((value, index) => index === weekday ? { ...value, end: event.target.value } : value))} />
-          </div>)}
+      </li>)}</ul>}
+      {addingService && !workspace.readOnly && <form className={styles.form} style={{ marginTop: 14 }} onSubmit={(event) => { event.preventDefault(); void submitService(); }}>
+        <div className={styles.fieldGrid}>
+          <label className={styles.field}>Service name<input className={styles.input} value={serviceDraft.name} maxLength={80} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, name: event.target.value })} required /></label>
+          <label className={styles.field}>Where<select className={styles.input} value={serviceDraft.locationType} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, locationType: event.target.value as ServiceDraft["locationType"] })}><option value="in_person">In person</option><option value="phone">Phone call</option><option value="video">Video call</option></select></label>
+          <label className={styles.field}>Length (minutes)<input className={styles.input} type="number" min="5" max="480" step="5" value={serviceDraft.durationMinutes} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, durationMinutes: event.target.value })} required /></label>
+          <label className={styles.field}>Clean-up after (minutes)<input className={styles.input} type="number" min="0" max="120" step="5" value={serviceDraft.bufferMinutes} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, bufferMinutes: event.target.value })} /></label>
+          {serviceDraft.locationType === "in_person" && <label className={`${styles.field} ${styles.fullWidth}`}>Address or directions<input className={styles.input} value={serviceDraft.locationDetail} maxLength={200} disabled={busy} onChange={(event) => setServiceDraft({ ...serviceDraft, locationDetail: event.target.value })} /></label>}
         </div>
-        {!availabilityValid && <p className={styles.helper}>Each open day needs an end time after its start time.</p>}
-        {!workspace.readOnly && <div className={styles.formFooter}><button type="button" className={buttonClass.primary} disabled={busy || !availabilityValid} onClick={() => void run(() => saveAvailability({ businessId: workspace.businessId, windows: availabilityWindows }), "Weekly availability saved.")}>Save availability</button></div>}
-      </section>
+        <SettingsRow title="Approve each booking" description="Confirm only after you review it." control={<Switch label="Approve each booking" checked={serviceDraft.requiresApproval} onChange={(value) => setServiceDraft({ ...serviceDraft, requiresApproval: value })} />} />
+        <SettingsRow title="Available for new bookings" control={<Switch label="Available for new bookings" checked={serviceDraft.isActive} onChange={(value) => setServiceDraft({ ...serviceDraft, isActive: value })} />} />
+        <div className={styles.cardFooter} style={{ marginTop: 0 }}>
+          {editingServiceId && <button type="button" className={buttonClass.ghost} disabled={busy} onClick={() => { setEditingServiceId(null); setServiceDraft(emptyService()); setAddingService(false); }}>Cancel</button>}
+          <button type="submit" className={buttonClass.primary} disabled={busy}>{editingServiceId ? "Save service" : "Add service"}</button>
+        </div>
+      </form>}
+      <SettingsFeedback feedback={scoped("service")} />
+    </SettingsCard>
 
-      <section className={styles.card}>
-        <div className={styles.sectionHeading}><div><h2>Booking rules</h2><p>Booking stays inside these limits. Customers never see a time outside them.</p></div></div>
-        <form className={styles.form} onSubmit={(event) => {
-          event.preventDefault();
-          const minNotice = Number(rules.minNotice);
-          const horizon = Number(rules.horizon);
-          const step = Number(rules.step);
-          const maxPerDay = Number(rules.maxPerDay);
-          if (![minNotice, horizon, step, maxPerDay].every(Number.isInteger) || minNotice < 0 || horizon < 1 || horizon > 180 || step < 0 || step > 240 || maxPerDay < 1 || maxPerDay > 100) {
-            setFeedback({ text: "Check the booking limits and try again.", error: true });
-            return;
-          }
-          void run(() => saveSettings({
+    <SettingsCard title="Weekly hours" description="The local hours customers can book. Busy times in Google Calendar are excluded automatically." icon={Clock3}>
+      <div className={styles.week}>
+        {windows.map((entry, weekday) => <div key={weekdayNames[weekday]} className={styles.dayRow} data-open={entry.enabled}>
+          <label className={styles.dayToggle}>
+            <Switch label={weekdayNames[weekday]} checked={entry.enabled} disabled={busy || workspace.readOnly} onChange={(value) => setWindows(windows.map((item, index) => index === weekday ? { ...item, enabled: value } : item))} />
+            <span>{weekdayNames[weekday]}</span>
+          </label>
+          <div className={styles.dayTimes}>
+            <input className={styles.timeInput} type="time" aria-label={`${weekdayNames[weekday]} start`} value={entry.start} disabled={busy || workspace.readOnly || !entry.enabled} onChange={(event) => setWindows(windows.map((item, index) => index === weekday ? { ...item, start: event.target.value } : item))} />
+            <span className={styles.dayDash}>to</span>
+            <input className={styles.timeInput} type="time" aria-label={`${weekdayNames[weekday]} end`} value={entry.end} disabled={busy || workspace.readOnly || !entry.enabled} onChange={(event) => setWindows(windows.map((item, index) => index === weekday ? { ...item, end: event.target.value } : item))} />
+          </div>
+        </div>)}
+      </div>
+      {!availabilityValid && <SettingsNote tone="warning">Each open day needs an end time after its start time.</SettingsNote>}
+      <div className={styles.cardFooter}>
+        <button type="button" className={buttonClass.primary} disabled={busy || workspace.readOnly || !availabilityValid} onClick={() => void run("hours", () => saveAvailability({ businessId: workspace.businessId, windows: availabilityWindows }), "Weekly hours saved.")}>Save hours</button>
+        <span className={styles.fieldHelp}>{openDays === 0 ? "All days are closed right now." : `${openDays} open ${openDays === 1 ? "day" : "days"} each week.`}</span>
+      </div>
+      <SettingsFeedback feedback={scoped("hours")} />
+    </SettingsCard>
+
+    <SettingsCard title="Booking rules" description="Booking stays inside these limits. Customers never see a time outside them." icon={ShieldCheck}>
+      <form className={styles.form} onSubmit={(event) => {
+        event.preventDefault();
+        const minNotice = Number(rules.minNotice);
+        const horizon = Number(rules.horizon);
+        const step = Number(rules.step);
+        const maxPerDay = Number(rules.maxPerDay);
+        if (![minNotice, horizon, step, maxPerDay].every(Number.isInteger) || minNotice < 0 || horizon < 1 || horizon > 180 || step < 0 || step > 240 || maxPerDay < 1 || maxPerDay > 100) {
+          setFeedback({ scope: "rules", text: "Check the booking limits and try again.", error: true });
+          return;
+        }
+        void run("rules", () => saveSettings({
+          businessId: workspace.businessId,
+          enabled: settings.enabled,
+          minNoticeMinutes: minNotice,
+          horizonDays: horizon,
+          slotStepMinutes: step,
+          maxPerDay,
+          autoConfirm: rules.autoConfirm,
+          remindersEnabled: rules.reminders,
+        }), "Booking rules saved.");
+      }}>
+        <div className={styles.fieldGrid}>
+          <label className={styles.field}>Shortest notice (minutes)<input className={styles.input} type="number" min="0" max="10080" step="15" value={rules.minNotice} disabled={busy || workspace.readOnly} onChange={(event) => setRules({ ...rules, minNotice: event.target.value })} /></label>
+          <label className={styles.field}>Book up to (days ahead)<input className={styles.input} type="number" min="1" max="180" step="1" value={rules.horizon} disabled={busy || workspace.readOnly} onChange={(event) => setRules({ ...rules, horizon: event.target.value })} /></label>
+          <label className={styles.field}>Slot interval (0 = service length)<input className={styles.input} type="number" min="0" max="240" step="5" value={rules.step} disabled={busy || workspace.readOnly} onChange={(event) => setRules({ ...rules, step: event.target.value })} /></label>
+          <label className={styles.field}>Most appointments per day<input className={styles.input} type="number" min="1" max="100" step="1" value={rules.maxPerDay} disabled={busy || workspace.readOnly} onChange={(event) => setRules({ ...rules, maxPerDay: event.target.value })} /></label>
+        </div>
+        <SettingsRow title="Confirm automatically" description="When the slot is free and inside these rules." control={<Switch label="Confirm automatically" checked={rules.autoConfirm} disabled={busy || workspace.readOnly} onChange={(value) => setRules({ ...rules, autoConfirm: value })} />} />
+        <SettingsRow title="Send reminders" description="2 hours, 1 hour, 30 minutes, and 10 minutes before." control={<Switch label="Send reminders" checked={rules.reminders} disabled={busy || workspace.readOnly} onChange={(value) => setRules({ ...rules, reminders: value })} />} />
+        <SettingsNote icon={ShieldCheck}>Pipelixr sends every confirmation and reminder through WhatsApp, so customers see them even if Google notifications are off.</SettingsNote>
+        <div className={styles.cardFooter} style={{ marginTop: 0 }}>
+          <button type="submit" className={buttonClass.primary} disabled={busy || workspace.readOnly}>Save rules</button>
+          {settings.enabled && <button type="button" className={buttonClass.ghost} disabled={busy || workspace.readOnly} onClick={() => void run("rules", () => saveSettings({
             businessId: workspace.businessId,
-            enabled: settings.enabled,
-            minNoticeMinutes: minNotice,
-            horizonDays: horizon,
-            slotStepMinutes: step,
-            maxPerDay,
+            enabled: false,
+            minNoticeMinutes: Number(rules.minNotice),
+            horizonDays: Number(rules.horizon),
+            slotStepMinutes: Number(rules.step),
+            maxPerDay: Number(rules.maxPerDay),
             autoConfirm: rules.autoConfirm,
             remindersEnabled: rules.reminders,
-          }), "Booking rules saved.");
-        }}>
-          <div className={styles.formGrid}>
-            <label className={styles.field}>Minimum notice (minutes)<input className={styles.input} type="number" min="0" max="10080" step="15" value={rules.minNotice} disabled={busy || workspace.readOnly} onChange={(event) => setRules({ ...rules, minNotice: event.target.value })} /></label>
-            <label className={styles.field}>Book up to (days ahead)<input className={styles.input} type="number" min="1" max="180" step="1" value={rules.horizon} disabled={busy || workspace.readOnly} onChange={(event) => setRules({ ...rules, horizon: event.target.value })} /></label>
-            <label className={styles.field}>Slot interval (0 = service length)<input className={styles.input} type="number" min="0" max="240" step="5" value={rules.step} disabled={busy || workspace.readOnly} onChange={(event) => setRules({ ...rules, step: event.target.value })} /></label>
-            <label className={styles.field}>Maximum appointments per day<input className={styles.input} type="number" min="1" max="100" step="1" value={rules.maxPerDay} disabled={busy || workspace.readOnly} onChange={(event) => setRules({ ...rules, maxPerDay: event.target.value })} /></label>
-          </div>
-          <label className={styles.checkLabel}><input type="checkbox" checked={rules.autoConfirm} disabled={busy || workspace.readOnly} onChange={(event) => setRules({ ...rules, autoConfirm: event.target.checked })} />Confirm automatically when the slot is free and inside these rules</label>
-          <label className={styles.checkLabel}><input type="checkbox" checked={rules.reminders} disabled={busy || workspace.readOnly} onChange={(event) => setRules({ ...rules, reminders: event.target.checked })} />Send WhatsApp reminders at 2 hours, 1 hour, 30 minutes, and 10 minutes</label>
-          <div className={styles.infoBanner}><ShieldCheck size={17} /><span>Pipelixr sends every booking reply itself, so reminders and confirmations reach the customer on WhatsApp even when Google device notifications depend on their own settings.</span></div>
-          {!workspace.readOnly && <div className={styles.formFooter}>
-            <button type="button" className={buttonClass.ghost} disabled={busy || !settings.enabled} onClick={() => void run(() => saveSettings({
-              businessId: workspace.businessId,
-              enabled: false,
-              minNoticeMinutes: Number(rules.minNotice),
-              horizonDays: Number(rules.horizon),
-              slotStepMinutes: Number(rules.step),
-              maxPerDay: Number(rules.maxPerDay),
-              autoConfirm: rules.autoConfirm,
-              remindersEnabled: rules.reminders,
-            }), "Appointment booking switched off. Existing appointments are kept.")}>Turn booking off</button>
-            <button type="button" className={buttonClass.secondary} disabled={busy || settings.enabled || !connected || settings.services.length === 0 || settings.availability.length === 0} onClick={() => void run(() => saveSettings({
-              businessId: workspace.businessId,
-              enabled: true,
-              minNoticeMinutes: Number(rules.minNotice),
-              horizonDays: Number(rules.horizon),
-              slotStepMinutes: Number(rules.step),
-              maxPerDay: Number(rules.maxPerDay),
-              autoConfirm: rules.autoConfirm,
-              remindersEnabled: rules.reminders,
-            }), "Appointment booking is on.")}>Turn booking on</button>
-            <button type="submit" className={buttonClass.primary} disabled={busy}>Save rules</button>
-          </div>}
-        </form>
-        <Notice feedback={feedback} />
-      </section>
-    </>
-  );
+          }), "Booking is off. Existing appointments are kept.")}>Turn booking off</button>}
+        </div>
+        <SettingsFeedback feedback={scoped("rules")} />
+      </form>
+    </SettingsCard>
+  </div>;
 }

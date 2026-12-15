@@ -6,8 +6,8 @@ import { AudioLines, Bot, Check, Mic, Pencil, ShieldCheck, Sparkles, Square } fr
 import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
 import { buttonClass } from "./dashboard-ui";
-import { Notice, type Feedback } from "./WorkspaceFeedback";
-import styles from "./FoundationWorkspace.module.css";
+import type { Feedback } from "./WorkspaceFeedback";
+import { SettingsFeedback, SettingsCard, SettingsNote, SettingsPanel, SettingsRow, Switch, settingsStyles as styles } from "./SettingsUI";
 
 type FeedbackScope = "voice" | "generate" | "save";
 type ScopedFeedback = Exclude<Feedback, null> & { scope: FeedbackScope };
@@ -18,7 +18,7 @@ export default function BusinessAssistantSettings({ workspace, compact = false }
   return <div className={styles.stack}>
     <AiAssistantControl workspace={workspace} embedded={compact} />
     {!profile || !qualificationPolicy
-      ? <div className={styles.loading} role="status">Loading the reply playbook...</div>
+      ? <div className={styles.loading} role="status"><span className={styles.spinner} aria-hidden="true" />Loading your playbook…</div>
       : <BusinessAssistantForm key={`${profile.updatedAt ?? 0}:${profile.customerAutoReplyEnabled}:${profile.groupAutoReplyEnabled}`} workspace={workspace} compact={compact} profile={profile} qualificationPolicy={qualificationPolicy} />}
   </div>;
 }
@@ -34,7 +34,7 @@ function AiAssistantControl({ workspace, embedded }: { workspace: Workspace; emb
     setFeedback(null);
     try {
       await setEnabled({ businessId: workspace.businessId, enabled });
-      setFeedback({ text: enabled ? "AI Assistant turned on for new messages." : "AI Assistant turned off. Your inbox stays connected." });
+      setFeedback({ text: enabled ? "AI Assistant is on for new messages." : "AI Assistant is off. Your inbox stays connected." });
     } catch (error) {
       const needsPlan = error instanceof Error && error.message.includes("BILLING_UPGRADE_REQUIRED");
       setFeedback({ text: needsPlan ? "Check your plan and usage limits before turning on AI Assistant." : "We couldn't change the AI setting. Please try again.", error: true });
@@ -43,14 +43,20 @@ function AiAssistantControl({ workspace, embedded }: { workspace: Workspace; emb
     }
   }
 
-  return <section className={embedded ? styles.setupPanel : styles.card}>
-    <div className={styles.sectionHeading}><div><h2>AI Assistant</h2><p>{workspace.aiEnabled ? "On · New messages can be processed by AI" : "Off · Human-only inbox"}</p></div><Bot size={18} aria-hidden="true" /></div>
-    <label className={styles.checkLabel}>
-      <input type="checkbox" role="switch" aria-label="AI Assistant" aria-describedby={descriptionId} checked={workspace.aiEnabled} disabled={busy} onChange={(event) => void change(event.target.checked)} />
-      <span><strong>Process new WhatsApp messages</strong><p id={descriptionId}>When off, Pipelixr won’t analyze text or attachments, transcribe voice notes, or draft and send replies. Messages still arrive; you can view attachments and reply in WhatsApp. Messages received while off stay out of AI processing when you turn it back on.</p></span>
-    </label>
-    <Notice feedback={feedback} />
-  </section>;
+  return <SettingsPanel
+    embedded={embedded}
+    title="AI Assistant"
+    description="Lets Pipelixr read new messages, understand voice notes, and prepare replies."
+    icon={Bot}
+    status={<Switch label="AI Assistant" describedBy={descriptionId} checked={workspace.aiEnabled} disabled={busy} onChange={(value) => void change(value)} />}
+  >
+    <p id={descriptionId} className={styles.muted}>
+      {workspace.aiEnabled
+        ? "On. New messages can be read and answered by Pipelixr, within the permissions you set below."
+        : "Off. Messages still arrive and you can reply in WhatsApp. Pipelixr won't analyze, transcribe, or draft anything."}
+    </p>
+    <SettingsFeedback feedback={feedback} />
+  </SettingsPanel>;
 }
 
 function BusinessAssistantForm({ workspace, compact, profile, qualificationPolicy }: { workspace: Workspace; compact: boolean; profile: NonNullable<ReturnType<typeof useQuery<typeof api.businessProfile.get>>>; qualificationPolicy: NonNullable<ReturnType<typeof useQuery<typeof api.leadQualification.policy>>> }) {
@@ -219,10 +225,10 @@ function BusinessAssistantForm({ workspace, compact, profile, qualificationPolic
       const complete = generated.replaceAll("\u0000", "").trim().slice(0, 8_000);
       if (complete.length < 120) throw new Error("AI_GENERATION_FAILED");
       setSystemPrompt(complete);
-      setFeedback({ scope: "generate", text: "Your Pipelixr playbook is ready. Review it, use Edit if anything needs changing, then save." });
+      setFeedback({ scope: "generate", text: "Your playbook is ready. Review it, make any changes, then save." });
     } catch (error) {
       setSystemPrompt(previousPrompt);
-      setFeedback({ scope: "generate", text: error instanceof Error && error.message === "BUSINESS_AI_RATE_LIMITED" ? "You've generated several prompts this hour. Please try again later. Your existing prompt has not been changed." : "We couldn't generate the prompt right now. Your existing prompt has not been changed.", error: true });
+      setFeedback({ scope: "generate", text: error instanceof Error && error.message === "BUSINESS_AI_RATE_LIMITED" ? "You've generated several playbooks this hour. Please try again later. Your existing playbook has not changed." : "We couldn't generate the playbook right now. Your existing playbook has not changed.", error: true });
     } finally {
       setBusy(null); setStreamingPrompt(false);
     }
@@ -230,69 +236,110 @@ function BusinessAssistantForm({ workspace, compact, profile, qualificationPolic
 
   async function saveProfile() {
     if (systemPrompt.trim().length < 120) {
-      setFeedback({ scope: "save", text: "The reply playbook needs more detail before Pipelixr can reply accurately.", error: true });
+      setFeedback({ scope: "save", text: "The playbook needs a little more detail before Pipelixr can reply accurately.", error: true });
       return;
     }
     setBusy("save"); setFeedback(null);
     try {
       await save({ businessId: workspace.businessId, systemPrompt: systemPrompt.trim(), customerAutoReplyEnabled: customerReplies, groupAutoReplyEnabled: groupReplies, assistantSettingsVersion: 2, leadQualificationEnabled: qualificationEnabled, leadQualificationCriteria: qualificationCriteria.trim(), leadQualificationRequiredFields: qualificationFields });
       setEditingPrompt(false);
-      setFeedback({ scope: "save", text: !workspace.aiEnabled ? "Settings saved. AI Assistant remains off." : customerReplies || groupReplies ? "Business knowledge and reply authorization saved." : "Business knowledge saved. Auto-replies remain off." });
+      setFeedback({ scope: "save", text: !workspace.aiEnabled ? "Saved. AI Assistant is still off." : customerReplies || groupReplies ? "Saved. Pipelixr can now reply where you allowed it." : "Saved. Pipelixr won't reply automatically until you allow it." });
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       const needsAutomationPlan = code.includes("BILLING_UPGRADE_REQUIRED") || code.includes("BILLING_READ_ONLY");
       setFeedback({
         scope: "save",
         text: needsAutomationPlan
-          ? "Your business knowledge is ready, but automated replies need an active automation plan. Turn off reply authorization to save the knowledge now, or activate a plan."
+          ? "Your knowledge is ready, but automatic replies need an active automation plan. Turn off reply permissions to save now, or activate a plan."
           : "We couldn't save these assistant settings. Please try again.",
         error: true,
       });
     } finally { setBusy(null); }
   }
 
+  const replyCount = Number(customerReplies) + Number(groupReplies);
+
   return <div className={styles.stack}>
-    <section className={compact ? styles.setupPanel : styles.card}>
-      <div className={styles.sectionHeading}><div><h2>Teach Pipelixr</h2><p>Prepare a business playbook and choose where Pipelixr may send replies when AI Assistant is on.</p></div><Bot size={18} aria-hidden="true" /></div>
-      <div className={styles.infoBanner}><ShieldCheck size={17} aria-hidden="true" /><p>Only include business information you are comfortable using in customer conversations. Do not paste passwords, private keys, card details, or customer data.</p></div>
+    <SettingsCard title="Teach Pipelixr" description="Describe your business in your own words. Pipelixr turns it into a playbook it follows in every conversation." icon={Bot}>
       <div className={styles.form}>
-        <label className={styles.field}>Describe your business in your own words
-          <textarea className={`${styles.input} ${styles.textarea}`} rows={compact ? 5 : 7} maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What do you sell? Who do you serve? What are your prices or price rules? Where do you deliver? How do customers order and pay? What should Pipelixr never promise?" />
-          <span className={styles.fieldHelp}>Type, record, or combine both. This source material is only used to create the reply playbook below.</span>
+        <label className={styles.field}>
+          About your business
+          <textarea className={`${styles.input} ${styles.textarea}`} rows={compact ? 5 : 6} maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What do you sell? Who do you serve? How do customers order and pay? What should Pipelixr never promise?" />
+          <span className={styles.fieldHelp}>Type, record, or combine both. This is only used to build the playbook below.</span>
         </label>
+
         <div className={styles.voiceComposer} data-recording={recording}>
           <div className={styles.voiceComposerMain}>
             <span className={styles.voiceIcon} aria-hidden="true">{recording ? <AudioLines size={19} /> : <Mic size={19} />}</span>
-            <div><strong>{recording ? "Listening to your business story" : busy === "transcribe" ? "Turning your voice into text" : "Prefer to explain it by voice?"}</strong><p>{recording ? `Recording ${formatRecordingTime(recordingSeconds)} of 03:00` : busy === "transcribe" ? "This usually takes a few seconds." : "Speak naturally in English, Nigerian Pidgin, or a mix. Pipelixr will add the transcript above."}</p></div>
+            <div><strong>{recording ? "Listening…" : busy === "transcribe" ? "Turning your voice into text…" : "Prefer to talk it through?"}</strong><p>{recording ? `Recording ${formatRecordingTime(recordingSeconds)} of 03:00` : busy === "transcribe" ? "This usually takes a few seconds." : "Speak naturally. The transcript is added above, and you can edit it."}</p></div>
           </div>
           {recording && <div className={styles.voiceWave} aria-hidden="true">{Array.from({ length: 16 }, (_, index) => <span key={index} style={{ animationDelay: `${index * -70}ms` }} />)}</div>}
-          <button type="button" className={recording ? buttonClass.danger : buttonClass.secondary} disabled={busy !== null} onClick={recording ? stopRecording : () => void startRecording()}>{recording ? <><Square size={13} fill="currentColor" />Stop recording</> : <><Mic size={14} />Record description</>}</button>
+          <button type="button" className={recording ? buttonClass.danger : buttonClass.secondary} disabled={busy !== null} onClick={recording ? stopRecording : () => void startRecording()}>{recording ? <><Square size={13} fill="currentColor" />Stop</> : <><Mic size={14} />Record</>}</button>
         </div>
-        <Notice feedback={feedback?.scope === "voice" ? feedback : null} />
-        <div className={styles.generatorRow}><button type="button" className={buttonClass.secondary} disabled={busy !== null || recording || description.trim().length < 40} onClick={() => void generatePrompt()}><Sparkles size={14} />{busy === "generate" ? "Creating your Pipelixr playbook..." : "Create my Pipelixr playbook"}</button><span>Uses everything in your description above.</span></div>
-        <Notice feedback={feedback?.scope === "generate" ? feedback : null} />
+        <SettingsFeedback feedback={feedback?.scope === "voice" ? feedback : null} />
+
+        <div className={styles.cardFooter} style={{ marginTop: 0, paddingTop: 0, borderTop: 0 }}>
+          <button type="button" className={buttonClass.secondary} disabled={busy !== null || recording || description.trim().length < 40} onClick={() => void generatePrompt()}><Sparkles size={14} />{busy === "generate" ? "Writing your playbook…" : "Create playbook"}</button>
+          <span className={styles.fieldHelp}>Uses the description above.</span>
+        </div>
+        <SettingsFeedback feedback={feedback?.scope === "generate" ? feedback : null} />
+
         <div className={styles.promptField}>
-          <div className={styles.promptHeader}><div><span>Reply playbook used for every response</span><small>{editingPrompt ? "Editing is on. Save when your changes are ready." : "Locked to prevent accidental changes."}</small></div><button type="button" className={buttonClass.ghost} disabled={streamingPrompt || busy === "save"} onClick={() => setEditingPrompt((value) => !value)}>{editingPrompt ? <><Check size={14} />Done editing</> : <><Pencil size={14} />Edit playbook</>}</button></div>
-          {editingPrompt ? <textarea autoFocus className={`${styles.input} ${styles.textarea} ${styles.promptTextarea}`} rows={compact ? 12 : 18} minLength={120} maxLength={8000} required value={systemPrompt} onChange={(event) => setSystemPrompt(event.target.value)} placeholder="Define the business, products, sales process, policies, tone, escalation rules, and what Pipelixr must never invent." /> : <div className={styles.promptViewer} data-streaming={streamingPrompt} data-empty={!systemPrompt}><pre>{systemPrompt || "Your Pipelixr reply playbook will appear here."}{streamingPrompt && <span className={styles.streamingCursor} aria-hidden="true" />}</pre></div>}
-          <div className={styles.promptMeta}><span>{systemPrompt.trim().length.toLocaleString()} / 8,000 characters</span><span>{streamingPrompt ? "Generating live" : editingPrompt ? "Editable" : "Protected"}</span></div>
+          <div className={styles.promptHeader}>
+            <div><span>Playbook Pipelixr follows</span><small>{editingPrompt ? "Editing is on. Save when you're happy with it." : "Locked to prevent accidental changes."}</small></div>
+            <button type="button" className={buttonClass.ghost} disabled={streamingPrompt || busy === "save"} onClick={() => setEditingPrompt((value) => !value)}>{editingPrompt ? <><Check size={14} />Done</> : <><Pencil size={14} />Edit</>}</button>
+          </div>
+          {editingPrompt ? <textarea autoFocus className={`${styles.input} ${styles.textarea} ${styles.promptTextarea}`} rows={compact ? 12 : 16} minLength={120} maxLength={8000} required value={systemPrompt} onChange={(event) => setSystemPrompt(event.target.value)} placeholder="Describe your business, products, sales process, policies, tone, and what Pipelixr must never invent." /> : <div className={styles.promptViewer} data-streaming={streamingPrompt} data-empty={!systemPrompt}><pre>{systemPrompt || "Your playbook will appear here once it's created."}{streamingPrompt && <span className={styles.streamingCursor} aria-hidden="true" />}</pre></div>}
+          <div className={styles.promptMeta}><span>{systemPrompt.trim().length.toLocaleString()} / 8,000 characters</span><span>{streamingPrompt ? "Writing live" : editingPrompt ? "Editable" : "Protected"}</span></div>
         </div>
-        <fieldset className={styles.fieldset}>
-          <legend>Auto-reply</legend>
-          <p className={styles.helper}>These settings only control automatic sending. Use AI Assistant above to stop analysis and drafts as well.</p>
-          <label className={styles.checkLabel}><input type="checkbox" role="switch" checked={customerReplies} onChange={(event) => setCustomerReplies(event.target.checked)} /><span><strong>Auto-reply in one-to-one chats</strong><p>Generate and send replies to eligible customers when AI Assistant is on.</p></span></label>
-          <label className={styles.checkLabel}><input type="checkbox" role="switch" checked={groupReplies} onChange={(event) => setGroupReplies(event.target.checked)} /><span><strong>Allow replies in individually enabled groups</strong><p>This is only global permission. Every group or community stays off until you enable it separately.</p></span></label>
-        </fieldset>
-        <fieldset className={styles.fieldset}>
-          <legend>Automatic lead qualification</legend>
-          <label className={styles.checkLabel}><input type="checkbox" role="switch" checked={qualificationEnabled} onChange={(event) => setQualificationEnabled(event.target.checked)} /><span><strong>Automatically qualify one-to-one leads</strong><p>Pipelixr gathers only missing details during normal conversation and marks a lead qualified when your requirements are met.</p></span></label>
-          {qualificationEnabled && <>
-            <label className={styles.field}>What makes someone a good lead for your business?<textarea className={`${styles.input} ${styles.textarea}`} rows={5} minLength={30} maxLength={2000} value={qualificationCriteria} onChange={(event) => setQualificationCriteria(event.target.value)} placeholder="Describe who is a good fit, where you serve, workable budgets, timing, and what ready to proceed means for your business." /><span className={styles.fieldHelp}>Use simple words. Pipelixr uses this together with your reply playbook and never tells customers an internal score.</span></label>
-            <div className={styles.field}><span>Details Pipelixr should confirm</span><div className={styles.qualificationFields}>{qualificationPolicy.availableFields.map((entry) => <label className={styles.checkLabel} key={entry.field}><input type="checkbox" checked={qualificationFields.includes(entry.field)} onChange={(event) => setQualificationFields((current) => event.target.checked ? [...new Set([...current, entry.field])] : current.filter((field) => field !== entry.field))} /><span><strong>{entry.label}</strong><p>{entry.question}</p></span></label>)}</div><span className={styles.fieldHelp}>Pipelixr asks at most one missing qualification question in a reply and does not keep repeating the same question.</span></div>
-          </>}
-        </fieldset>
-        <div className={styles.formFooter}><button type="button" className={buttonClass.primary} disabled={busy !== null || recording || systemPrompt.trim().length < 120} onClick={() => void saveProfile()}>{busy === "save" ? "Saving..." : compact ? "Save and continue" : "Save business knowledge & authorization"}</button></div>
-        <Notice feedback={feedback?.scope === "save" ? feedback : null} />
+
+        <div className={styles.divider} />
+
+        <div>
+          <SettingsRow
+            title="Reply to one-to-one chats"
+            description="Answer customers directly when AI Assistant is on."
+            control={<Switch label="Reply to one-to-one chats" checked={customerReplies} onChange={setCustomerReplies} />}
+          />
+          <SettingsRow
+            title="Reply in enabled groups"
+            description="A global permission. Each group stays off until you switch it on in Groups & communities."
+            control={<Switch label="Reply in enabled groups" checked={groupReplies} onChange={setGroupReplies} />}
+          />
+        </div>
+
+        <div className={styles.divider} />
+
+        <SettingsRow
+          title="Qualify leads automatically"
+          description="Pipelixr asks for missing details during normal conversation and marks a lead ready when your criteria are met."
+          control={<Switch label="Qualify leads automatically" checked={qualificationEnabled} onChange={setQualificationEnabled} />}
+        />
+        {qualificationEnabled && <div className={styles.form}>
+          <label className={styles.field}>
+            What makes a good lead?
+            <textarea className={`${styles.input} ${styles.textarea}`} rows={4} minLength={30} maxLength={2000} value={qualificationCriteria} onChange={(event) => setQualificationCriteria(event.target.value)} placeholder="Who is a good fit, where you serve, workable budgets, timing, and what ready to proceed means for your business." />
+            <span className={styles.fieldHelp}>Pipelixr uses this alongside your playbook and never shows customers an internal score.</span>
+          </label>
+          <div className={styles.field}>
+            <span>Details Pipelixr should confirm</span>
+            <div className={styles.checkGrid}>
+              {qualificationPolicy.availableFields.map((entry) => <label className={styles.check} key={entry.field}>
+                <input type="checkbox" checked={qualificationFields.includes(entry.field)} onChange={(event) => setQualificationFields((current) => event.target.checked ? [...new Set([...current, entry.field])] : current.filter((field) => field !== entry.field))} />
+                <span><strong>{entry.label}</strong><p>{entry.question}</p></span>
+              </label>)}
+            </div>
+            <span className={styles.fieldHelp}>Pipelixr asks at most one missing question per reply and doesn&apos;t repeat itself.</span>
+          </div>
+        </div>}
+
+        <div className={styles.cardFooter} style={{ marginTop: 0 }}>
+          <button type="button" className={buttonClass.primary} disabled={busy !== null || recording || systemPrompt.trim().length < 120} onClick={() => void saveProfile()}>{busy === "save" ? "Saving…" : compact ? "Save and continue" : "Save changes"}</button>
+          <span className={styles.fieldHelp}>{replyCount > 0 ? `Replies allowed in ${replyCount === 2 ? "chats and enabled groups" : customerReplies ? "chats" : "enabled groups"}.` : "Nothing will be sent automatically."}</span>
+        </div>
+        <SettingsFeedback feedback={feedback?.scope === "save" ? feedback : null} />
       </div>
-    </section>
+      <SettingsNote icon={ShieldCheck}>Only include business details you are happy to use in customer conversations. Never paste passwords, private keys, card details, or customer data.</SettingsNote>
+    </SettingsCard>
   </div>;
 }
