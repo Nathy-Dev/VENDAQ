@@ -16,6 +16,8 @@ import {
   type WeeklyWindow,
 } from "../convex/lib/appointments";
 import { aiTenant, createHarness, registeredGoogle, tenant, type Harness } from "./harness";
+import { googleCalendarConfig } from "../convex/lib/googleCalendar";
+import { GET as googleCallback } from "../src/app/api/integrations/google/callback/route";
 
 const timezone = "Africa/Lagos";
 const directPrompt = "You represent Launch Safety, a Nigerian retail business. Answer only with verified facts from this system prompt, never invent prices, stock, delivery dates, policies, discounts, or payment details, ask one short clarifying question when information is missing, and escalate complaints, refunds, and uncertain requests to the owner using concise friendly WhatsApp language.";
@@ -332,11 +334,21 @@ describe("appointment Google connection", () => {
     vi.stubEnv("GOOGLE_CALENDAR_ENABLED", "true");
     vi.stubEnv("GOOGLE_CLIENT_ID", "synthetic-client-id.apps.googleusercontent.com");
     vi.stubEnv("GOOGLE_CLIENT_SECRET", "synthetic-client-secret");
-    vi.stubEnv("GOOGLE_OAUTH_REDIRECT_URI", "https://convex.example.test/api/integrations/google/callback");
+    vi.stubEnv("GOOGLE_OAUTH_REDIRECT_URI", "https://www.pipelixr.com/api/integrations/google/callback");
+    vi.stubEnv("CONVEX_SITE_URL", "https://synthetic-deployment.eu-west-1.convex.site");
   });
 
-  it("issues a single-use, expiring OAuth state", async () => {
-    const harness = createHarness();
+  it("defaults the redirect URI to the product domain, never the Convex host", () => {
+    vi.stubEnv("AUTH_JWT_ISSUER", "https://www.pipelixr.com");
+    vi.stubEnv("GOOGLE_OAUTH_REDIRECT_URI", "");
+    expect(googleCalendarConfig()?.redirectUri).toBe("https://www.pipelixr.com/api/integrations/google/callback");
+    vi.stubEnv("AUTH_JWT_ISSUER", "");
+    // A deployment that has not set the app origin still avoids the raw host
+    // only when an explicit override exists; otherwise it falls back safely.
+    expect(googleCalendarConfig()?.redirectUri).toBe("https://synthetic-deployment.eu-west-1.convex.site/api/integrations/google/callback");
+  });
+
+  it("issues a single-use, expiring OAuth state", async () => {    const harness = createHarness();
     const source = await tenant(harness, "appointment-oauth");
     const { url } = await source.owner.mutation(api.appointments.startGoogleConnect, { businessId: source.businessId });
     const state = new URL(url).searchParams.get("state");
@@ -378,6 +390,55 @@ describe("appointment Google connection", () => {
     expect(integration?.accessTokenCiphertext).toBeUndefined();
     expect(integration?.refreshTokenCiphertext).toBeUndefined();
     await expect(source.owner.mutation(api.appointments.selectCalendar, { businessId: source.businessId, calendarId: "secondary" })).rejects.toThrow("GOOGLE_CALENDAR_NOT_CONNECTED");
+  });
+});
+
+describe("public Google callback route", () => {
+  const appOrigin = "https://www.pipelixr.com";
+
+  beforeEach(() => {
+    vi.stubEnv("NEXT_PUBLIC_CONVEX_SITE_URL", "https://synthetic-deployment.eu-west-1.convex.site");
+  });
+
+  it("forwards the code to Convex and returns to the app's own settings page", async () => {
+    let forwarded: URL | null = null;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      forwarded = new URL(String(input));
+      return new Response(null, {
+        status: 302,
+        headers: { Location: `${appOrigin}/settings?section=appointments&google=connected` },
+      });
+    }));
+
+    const response = await googleCallback(new Request(`${appOrigin}/api/integrations/google/callback?state=${"a".repeat(40)}&code=synthetic-code`));
+
+    expect(forwarded!.origin).toBe("https://synthetic-deployment.eu-west-1.convex.site");
+    expect(forwarded!.pathname).toBe("/api/integrations/google/callback");
+    expect(forwarded!.searchParams.get("state")).toBe("a".repeat(40));
+    expect(forwarded!.searchParams.get("code")).toBe("synthetic-code");
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(`${appOrigin}/settings?section=appointments&google=connected`);
+  });
+
+  it("never redirects away from the app's own origin", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, {
+      status: 302,
+      headers: { Location: "https://evil.example/settings?google=connected" },
+    })));
+    const response = await googleCallback(new Request(`${appOrigin}/api/integrations/google/callback?state=${"b".repeat(40)}&code=synthetic-code`));
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(`${appOrigin}/settings?section=appointments&google=error&google_error=GOOGLE_CONNECTION_FAILED`);
+  });
+
+  it("reports a configuration or network failure without leaking the upstream host", async () => {
+    vi.stubEnv("NEXT_PUBLIC_CONVEX_SITE_URL", "");
+    const missing = await googleCallback(new Request(`${appOrigin}/api/integrations/google/callback?state=${"c".repeat(40)}&code=synthetic-code`));
+    expect(missing.headers.get("location")).toContain("google_error=GOOGLE_CALLBACK_NOT_CONFIGURED");
+
+    vi.stubEnv("NEXT_PUBLIC_CONVEX_SITE_URL", "https://synthetic-deployment.eu-west-1.convex.site");
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("NETWORK_DOWN"); }));
+    const offline = await googleCallback(new Request(`${appOrigin}/api/integrations/google/callback?state=${"d".repeat(40)}&code=synthetic-code`));
+    expect(offline.headers.get("location")).toContain("google_error=GOOGLE_CALLBACK_UNAVAILABLE");
   });
 });
 

@@ -57,8 +57,14 @@ export function googleCalendarConfig(): GoogleConfig | null {
   const clientId = process.env.GOOGLE_CLIENT_ID?.trim() ?? "";
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() ?? "";
   const configuredRedirect = process.env.GOOGLE_OAUTH_REDIRECT_URI?.trim();
+  // Google shows the redirect host on the consent screen, so default to the
+  // app's own canonical origin. The Next.js route at this path proxies the
+  // code to the Convex HTTP route. The raw Convex host is only a last resort.
+  const appOrigin = process.env.AUTH_JWT_ISSUER?.trim();
   const siteUrl = process.env.CONVEX_SITE_URL?.trim();
-  const redirectUri = configuredRedirect || (siteUrl ? `${siteUrl.replace(/\/$/, "")}/api/integrations/google/callback` : "");
+  const redirectUri = configuredRedirect
+    || (appOrigin ? `${appOrigin.replace(/\/$/, "")}/api/integrations/google/callback` : "")
+    || (siteUrl ? `${siteUrl.replace(/\/$/, "")}/api/integrations/google/callback` : "");
   if (!clientId || clientId.length > 256 || !clientSecret || clientSecret.length > 256 || !redirectUri) return null;
   let redirect: URL;
   try { redirect = new URL(redirectUri); }
