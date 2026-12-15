@@ -53,6 +53,7 @@ import {
   googleAuthorizationUrl,
   googleCalendarConfig,
   googleErrorCode,
+  googleErrorDetail,
   googleEventBody,
   googleFreeBusy,
   listGoogleCalendars,
@@ -1621,13 +1622,17 @@ export const googleSyncCandidate = internalQuery({
 
 export const syncAppointment = internalAction({
   args: { appointmentId: v.id("appointments") },
-  returns: v.null(),
-  handler: async (ctx, args) => {
+  returns: v.object({
+    state: v.union(v.literal("synced"), v.literal("failed"), v.literal("skipped")),
+    errorCode: v.union(v.string(), v.null()),
+    invited: v.boolean(),
+  }),
+  handler: async (ctx, args): Promise<{ state: "synced" | "failed" | "skipped"; errorCode: string | null; invited: boolean }> => {
     const candidate = await ctx.runQuery(internal.appointments.googleSyncCandidate, { appointmentId: args.appointmentId });
-    if (!candidate) return null;
+    if (!candidate) return { state: "skipped", errorCode: "APPOINTMENT_NOT_FOUND", invited: false };
     if (!candidate.integration || candidate.integration.state !== "connected") {
       await ctx.runMutation(internal.appointments.markGoogleSkipped, { appointmentId: args.appointmentId, reason: "GOOGLE_CALENDAR_NOT_CONNECTED" });
-      return null;
+      return { state: "skipped", errorCode: "GOOGLE_CALENDAR_NOT_CONNECTED", invited: false };
     }
     const { appointment } = candidate;
     try {
@@ -1636,21 +1641,27 @@ export const syncAppointment = internalAction({
       if (appointment.state === "cancelled_by_customer" || appointment.state === "cancelled_by_owner") {
         if (appointment.googleEventId) await deleteGoogleEvent(accessToken, calendarId, appointment.googleEventId);
         await ctx.runMutation(internal.appointments.markGoogleSynced, { appointmentId: appointment.id, clearEvent: true });
-        return null;
+        return { state: "synced", errorCode: null, invited: false };
       }
       if (appointment.state !== "confirmed") {
         await ctx.runMutation(internal.appointments.markGoogleSkipped, { appointmentId: appointment.id, reason: "APPOINTMENT_NOT_CONFIRMED" });
-        return null;
+        return { state: "skipped", errorCode: "APPOINTMENT_NOT_CONFIRMED", invited: false };
       }
+      // Google refuses to add the calendar's own account as a guest of its own
+      // event, so the owner testing with their own address is stored without an
+      // attendee rather than failing the whole sync.
+      const attendeeEmail = appointment.customerEmail && appointment.customerEmail !== candidate.integration.accountEmail
+        ? appointment.customerEmail
+        : null;
       const eventInput = {
         summary: `${candidate.serviceName} — ${appointment.customerName}`,
-        description: `Booked through Pipelixr.${appointment.customerEmail ? `\nGuest: ${appointment.customerEmail}` : ""}`,
+        description: `Booked through Pipelixr.${attendeeEmail ? `\nGuest: ${attendeeEmail}` : ""}`,
         startAt: appointment.startAt,
         endAt: appointment.endAt,
         timeZone: appointment.timezone,
         calendarId,
         location: candidate.locationType === "in_person" ? candidate.locationDetail : candidate.locationType === "phone" ? "Phone call" : "Video call",
-        customerEmail: appointment.customerEmail,
+        customerEmail: attendeeEmail,
         customerName: appointment.customerName,
         appointmentId: appointment.id,
         businessName: candidate.businessName,
@@ -1659,18 +1670,23 @@ export const syncAppointment = internalAction({
         const patched = await patchGoogleEvent(accessToken, calendarId, appointment.googleEventId, googleEventBody(eventInput));
         if (patched) {
           await ctx.runMutation(internal.appointments.markGoogleSynced, { appointmentId: appointment.id, eventId: patched.id, calendarId });
-          return null;
+          return { state: "synced", errorCode: null, invited: Boolean(attendeeEmail) };
         }
       }
       const created = await createGoogleEvent(accessToken, eventInput);
       await ctx.runMutation(internal.appointments.markGoogleSynced, { appointmentId: appointment.id, eventId: created.id, calendarId });
+      return { state: "synced", errorCode: null, invited: Boolean(attendeeEmail) };
     } catch (error) {
       const code = googleErrorCode(error);
       if (code === "GOOGLE_AUTH_EXPIRED") await ctx.runMutation(internal.appointments.markIntegrationError, { businessId: candidate.appointment.businessId, errorCode: code });
-      await ctx.runMutation(internal.appointments.markGoogleFailed, { appointmentId: candidate.appointment.id, errorCode: code });
-      console.error("appointment_google_sync_failed", code);
+      // Record Google's own reason alongside the code so the owner sees why a
+      // write was rejected (for example a calendar that cannot invite guests)
+      // and can act on it from the appointments panel.
+      const detail = googleErrorDetail(error);
+      await ctx.runMutation(internal.appointments.markGoogleFailed, { appointmentId: candidate.appointment.id, errorCode: detail });
+      console.error("appointment_google_sync_failed", detail);
+      return { state: "failed", errorCode: detail, invited: false };
     }
-    return null;
   },
 });
 
@@ -1690,7 +1706,7 @@ export const removeDeletedCustomerEvent = internalAction({
       // Erasure must not email the deleted customer, so suppress invitations.
       await deleteGoogleEvent(accessToken, args.calendarId || integration.calendarId, args.eventId, "none");
     } catch (error) {
-      console.error("appointment_event_erasure_failed", googleErrorCode(error));
+      console.error("appointment_event_erasure_failed", googleErrorDetail(error));
     }
     return null;
   },
@@ -2075,7 +2091,26 @@ export const handleAssistantTurn = internalAction({
     if (interpreted.email && session?.appointmentId) {
       const saved = await ctx.runMutation(internal.appointments.saveBookingEmail, { interactionId: candidate.interactionId, email: interpreted.email });
       if (saved.appointmentId) {
-        if (saved.confirmed) await ctx.scheduler.runAfter(0, internal.appointments.syncAppointment, { appointmentId: saved.appointmentId });
+        if (saved.confirmed) {
+          // Sync before replying so the acknowledgment is true: if Google
+          // refuses the attendee, the customer is told the team will follow up
+          // instead of being promised an invitation that was never created.
+          const sync = await ctx.runAction(internal.appointments.syncAppointment, { appointmentId: saved.appointmentId });
+          if (sync.state !== "synced") {
+            return {
+              handled: true,
+              reply: `Thanks — I've saved ${interpreted.email}. I couldn't update the calendar just now, so the team will send the invitation directly.`,
+              appointmentId: saved.appointmentId,
+            };
+          }
+          if (!sync.invited) {
+            return {
+              handled: true,
+              reply: `Thanks — I've saved ${interpreted.email}. That address already has access to this calendar, so no separate invitation is needed.`,
+              appointmentId: saved.appointmentId,
+            };
+          }
+        }
         return {
           handled: true,
           reply: saved.confirmed

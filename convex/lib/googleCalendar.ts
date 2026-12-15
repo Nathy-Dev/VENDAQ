@@ -24,7 +24,7 @@ const SCOPES = ["openid", "email", ...CALENDAR_SCOPES] as const;
 export const GOOGLE_CALENDAR_SCOPE = SCOPES.join(" ");
 
 export class GoogleCalendarError extends Error {
-  constructor(readonly code: string, readonly rejected = true) {
+  constructor(readonly code: string, readonly rejected = true, readonly status?: number, readonly detail = "") {
     super(code);
   }
 }
@@ -125,17 +125,42 @@ async function readJson(response: Response): Promise<Record<string, unknown>> {
   }
 }
 
-function providerError(status: number, body: Record<string, unknown>): GoogleCalendarError {
+/**
+ * Google's error bodies carry the actionable sentence in `error.message` (and
+ * a coarse `errors[].reason`). Keeping it lets the owner see why a write was
+ * rejected instead of an opaque code. Values are control-character stripped
+ * and bounded before they reach logs or the database.
+ */
+function providerDetail(body: Record<string, unknown>): string {
   const error = body.error;
-  const reason = typeof error === "string" ? error : error && typeof error === "object" && typeof (error as Record<string, unknown>).message === "string"
-    ? String((error as Record<string, unknown>).message).slice(0, 80)
-    : "";
-  if (status === 401 || /invalid_grant|invalid_token|unauthorized/i.test(reason)) return new GoogleCalendarError("GOOGLE_AUTH_EXPIRED");
-  if (status === 403) return new GoogleCalendarError(/quota|rate/i.test(reason) ? "GOOGLE_RATE_LIMITED" : "GOOGLE_FORBIDDEN");
-  if (status === 404 || status === 410) return new GoogleCalendarError("GOOGLE_EVENT_GONE");
-  if (status === 429) return new GoogleCalendarError("GOOGLE_RATE_LIMITED", false);
-  if (status >= 500 || status === 408) return new GoogleCalendarError("GOOGLE_UNAVAILABLE", false);
-  return new GoogleCalendarError("GOOGLE_REQUEST_REJECTED");
+  let detail = "";
+  if (typeof error === "string") detail = error;
+  else if (error && typeof error === "object") {
+    const record = error as Record<string, unknown>;
+    const message = typeof record.message === "string" ? record.message : "";
+    const errors = Array.isArray(record.errors) ? record.errors : [];
+    const reason = errors.flatMap((value) => value && typeof value === "object" && typeof (value as Record<string, unknown>).reason === "string"
+      ? [String((value as Record<string, unknown>).reason)]
+      : [])[0] ?? "";
+    detail = reason && !message.toLowerCase().includes(reason.toLowerCase()) ? `${reason}: ${message}` : message;
+  }
+  return detail.replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+}
+
+function providerError(status: number, body: Record<string, unknown>): GoogleCalendarError {
+  const detail = providerDetail(body);
+  const error = body.error;
+  const reason = typeof error === "string"
+    ? error
+    : error && typeof error === "object" && typeof (error as Record<string, unknown>).message === "string"
+      ? String((error as Record<string, unknown>).message).slice(0, 80)
+      : "";
+  if (status === 401 || /invalid_grant|invalid_token|unauthorized/i.test(reason)) return new GoogleCalendarError("GOOGLE_AUTH_EXPIRED", true, status, detail);
+  if (status === 403) return new GoogleCalendarError(/quota|rate/i.test(reason) ? "GOOGLE_RATE_LIMITED" : "GOOGLE_FORBIDDEN", true, status, detail);
+  if (status === 404 || status === 410) return new GoogleCalendarError("GOOGLE_EVENT_GONE", true, status, detail);
+  if (status === 429) return new GoogleCalendarError("GOOGLE_RATE_LIMITED", false, status, detail);
+  if (status >= 500 || status === 408) return new GoogleCalendarError("GOOGLE_UNAVAILABLE", false, status, detail);
+  return new GoogleCalendarError("GOOGLE_REQUEST_REJECTED", true, status, detail);
 }
 
 async function tokenRequest(params: Record<string, string>): Promise<Record<string, unknown>> {
@@ -371,4 +396,11 @@ export async function googleFreeBusy(args: {
 export function googleErrorCode(error: unknown): string {
   if (error instanceof GoogleCalendarError) return error.code;
   return "GOOGLE_UNAVAILABLE";
+}
+
+/** Code, status, and Google's own message, bounded for logs and the UI. */
+export function googleErrorDetail(error: unknown): string {
+  if (!(error instanceof GoogleCalendarError)) return "GOOGLE_UNAVAILABLE";
+  const status = error.status ? ` (${error.status})` : "";
+  return (error.detail ? `${error.code}${status}: ${error.detail}` : `${error.code}${status}`).slice(0, 120);
 }

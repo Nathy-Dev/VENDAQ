@@ -192,9 +192,10 @@ function AppointmentsForm({ workspace, settings }: { workspace: Workspace; setti
         </div>}
         {calendars && connected && <div className={styles.stack}>
           {calendars.length === 0 ? <p className={styles.helper}>No writable calendars were returned.</p> : <ul className={styles.detailList}>{calendars.map((calendar) => <li key={calendar.id}>
-            <div className={styles.detailItemMain}><strong>{calendar.summary}{calendar.primary ? " (primary)" : ""}</strong><span>{calendar.accessRole}</span></div>
+            <div className={styles.detailItemMain}><strong>{calendar.summary}{calendar.primary ? " (primary)" : ""}</strong><span>{calendar.accessRole === "owner" ? "You own this calendar" : "Shared with you — invitations may be blocked"}</span></div>
             <div className={styles.detailItemActions}><button className={buttonClass.secondary} disabled={busy || calendar.id === google?.calendarId} onClick={() => void run(() => selectCalendar({ businessId: workspace.businessId, calendarId: calendar.id, calendarName: calendar.summary }), "Calendar selected.")}>{calendar.id === google?.calendarId ? "Selected" : "Use this calendar"}</button></div>
           </li>)}</ul>}
+          <p className={styles.helper}>Google only lets the calendar&apos;s owner invite guests. Bookings work on a shared calendar, but customer invitations are sent from a calendar you own.</p>
         </div>}
         <Notice feedback={feedback} />
       </section>

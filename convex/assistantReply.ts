@@ -216,9 +216,13 @@ export const reserve = internalMutation({
     const since = now - 86_400_000;
     const daily = await ctx.db.query("assistantDispatches").withIndex("by_business_time", (builder) => builder.eq("businessId", business._id).gte("createdAt", since)).take(foundationPolicy().assistantDailySendCap);
     if (daily.length >= foundationPolicy().assistantDailySendCap) return null;
-    const targetCooldownAt = now - foundationPolicy().assistantTargetCooldownSeconds * 1_000;
-    const recentTarget = await ctx.db.query("assistantDispatches").withIndex("by_business_target_time", (builder) => builder.eq("businessId", business._id).eq("target", customer.phone).gte("createdAt", targetCooldownAt)).take(1);
-    if (recentTarget.length) return null;
+    // Every eligible inbound message gets an answer. A blanket per-target
+    // cooldown used to drop any reply within 30 seconds of the previous one,
+    // which silently discarded real follow-ups (for example a customer sending
+    // the email address a few seconds after confirming a booking). Duplicate
+    // deliveries cannot reach here twice: the provider event key deduplicates
+    // ingestion, and the per-interaction check above allows one reply per
+    // message.
     return await ctx.db.insert("assistantDispatches", {
       businessId: business._id,
       interactionId: interaction._id,

@@ -382,6 +382,23 @@ describe("Launch 1 assistant authorization", () => {
     expect(await harness.run((ctx) => ctx.db.query("assistantDispatches").collect())).toHaveLength(1);
   });
 
+  it("answers a follow-up message sent seconds after the previous reply", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "dispatch-follow-up");
+    await source.owner.mutation(api.businessProfile.save, {
+      businessId: source.businessId,
+      systemPrompt: directPrompt,
+      customerAutoReplyEnabled: true,
+      groupAutoReplyEnabled: false,
+    });
+    const confirmation = await inboundInteraction(harness, source, { content: "2:30" });
+    const followUp = await inboundInteraction(harness, source, { content: "nathydev01@gmail.com" });
+    expect(await harness.mutation(internal.assistantReply.reserve, { interactionId: confirmation, content: "You're booked for Tuesday at 2:30 pm. Reply with your email address for the invitation." })).not.toBeNull();
+    // A booking follow-up lands seconds later on the same phone number; it must
+    // still be answered instead of being dropped by a per-target cooldown.
+    expect(await harness.mutation(internal.assistantReply.reserve, { interactionId: followUp, content: "Thanks — I've added nathydev01@gmail.com to the calendar invitation." })).not.toBeNull();
+  });
+
   it("cancels a reserved reply when consent is revoked before submission", async () => {
     const harness = createHarness();
     const source = await aiTenant(harness, "consent-revocation");

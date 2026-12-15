@@ -53,7 +53,6 @@ export function foundationPolicy() {
     riskWindowHours: setting("PHASE6_RISK_WINDOW_HOURS", 24, 1, 168),
     riskWarningCount: setting("PHASE6_RISK_WARNING_COUNT", 5, 1, 1000),
     assistantDailySendCap: setting("ASSISTANT_DAILY_SEND_CAP", 50, 1, 5000),
-    assistantTargetCooldownSeconds: setting("ASSISTANT_TARGET_COOLDOWN_SECONDS", 30, 0, 300),
   };
 }
 
