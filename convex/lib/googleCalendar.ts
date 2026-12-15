@@ -313,7 +313,9 @@ export function googleEventBody(input: GoogleEventInput) {
       ],
     },
     extendedProperties: { private: { pipelixrAppointmentId: input.appointmentId } },
-    source: { title: "Pipelixr" },
+    // No `source` field: Google only accepts it from the event's creator, and
+    // the creator is not known until the event exists. The private extended
+    // property above already marks Pipelixr as the origin.
   };
 }
 

@@ -1004,7 +1004,7 @@ export const saveBookingSession = internalMutation({
 });
 
 export const saveBookingEmail = internalMutation({
-  args: { interactionId: v.id("interactions"), email: v.string() },
+  args: { interactionId: v.id("interactions"), email: v.string(), appointmentId: v.optional(v.id("appointments")) },
   returns: v.object({ appointmentId: v.union(v.id("appointments"), v.null()), confirmed: v.boolean() }),
   handler: async (ctx, args) => {
     const gate = await bookingGate(ctx, args.interactionId);
@@ -1016,8 +1016,12 @@ export const saveBookingEmail = internalMutation({
     if (gate.session) {
       await ctx.db.patch(gate.session._id, { customerEmail: email, updatedAt: now });
     }
-    if (gate.session?.appointmentId) {
-      const appointment = await ctx.db.get(gate.session.appointmentId);
+    // The session keeps the booking for two days, but a customer may answer an
+    // invitation question after that window. In that case the caller passes the
+    // appointment it already resolved for this chat.
+    const targetId = args.appointmentId ?? gate.session?.appointmentId;
+    if (targetId) {
+      const appointment = await ctx.db.get(targetId);
       if (appointment && appointment.businessId === gate.business._id && appointment.customerId === gate.customer._id) {
         await ctx.db.patch(appointment._id, { customerEmail: email, updatedAt: now });
         return { appointmentId: appointment._id, confirmed: appointment.state === "confirmed" };
@@ -1635,10 +1639,13 @@ export const syncAppointment = internalAction({
       return { state: "skipped", errorCode: "GOOGLE_CALENDAR_NOT_CONNECTED", invited: false };
     }
     const { appointment } = candidate;
+    // Which Google call failed, so a stored sync error says more than "400".
+    let stage = "token";
     try {
       const accessToken = await googleAccessToken(ctx, candidate.integration);
       const calendarId = appointment.googleCalendarId ?? candidate.integration.calendarId;
       if (appointment.state === "cancelled_by_customer" || appointment.state === "cancelled_by_owner") {
+        stage = "delete";
         if (appointment.googleEventId) await deleteGoogleEvent(accessToken, calendarId, appointment.googleEventId);
         await ctx.runMutation(internal.appointments.markGoogleSynced, { appointmentId: appointment.id, clearEvent: true });
         return { state: "synced", errorCode: null, invited: false };
@@ -1667,12 +1674,14 @@ export const syncAppointment = internalAction({
         businessName: candidate.businessName,
       };
       if (appointment.googleEventId) {
+        stage = "patch";
         const patched = await patchGoogleEvent(accessToken, calendarId, appointment.googleEventId, googleEventBody(eventInput));
         if (patched) {
           await ctx.runMutation(internal.appointments.markGoogleSynced, { appointmentId: appointment.id, eventId: patched.id, calendarId });
           return { state: "synced", errorCode: null, invited: Boolean(attendeeEmail) };
         }
       }
+      stage = "create";
       const created = await createGoogleEvent(accessToken, eventInput);
       await ctx.runMutation(internal.appointments.markGoogleSynced, { appointmentId: appointment.id, eventId: created.id, calendarId });
       return { state: "synced", errorCode: null, invited: Boolean(attendeeEmail) };
@@ -1682,7 +1691,7 @@ export const syncAppointment = internalAction({
       // Record Google's own reason alongside the code so the owner sees why a
       // write was rejected (for example a calendar that cannot invite guests)
       // and can act on it from the appointments panel.
-      const detail = googleErrorDetail(error);
+      const detail = `${stage}: ${googleErrorDetail(error)}`.slice(0, 180);
       await ctx.runMutation(internal.appointments.markGoogleFailed, { appointmentId: candidate.appointment.id, errorCode: detail });
       console.error("appointment_google_sync_failed", detail);
       return { state: "failed", errorCode: detail, invited: false };
@@ -1738,7 +1747,7 @@ export const markGoogleFailed = internalMutation({
   handler: async (ctx, args) => {
     const appointment = await ctx.db.get(args.appointmentId);
     if (!appointment) return null;
-    await ctx.db.patch(appointment._id, { googleSyncState: "failed", googleSyncError: args.errorCode.slice(0, 120), updatedAt: Date.now() });
+    await ctx.db.patch(appointment._id, { googleSyncState: "failed", googleSyncError: args.errorCode.slice(0, 180), updatedAt: Date.now() });
     return null;
   },
 });
@@ -1952,6 +1961,18 @@ async function interpretTurn(ctx: ActionCtx, candidate: Candidate, today: string
   }
 }
 
+/**
+ * True when the message is about the calendar invitation for a booking the
+ * customer already has ("You didn't send me a calendar invite", "where is my
+ * invitation?", "I never got the email"). Such a message is answered from the
+ * existing appointment instead of being treated as a new booking request.
+ */
+function chaseInvitation(content: string): boolean {
+  const text = content.toLowerCase();
+  if (/\b(invite|invitation|calendar (?:event|entry|booking))\b/.test(text)) return true;
+  return /\b(?:didn'?t|did not|haven'?t|have not|never|not)\b[^.!?\n]{0,40}\b(?:send|sent|receive|received|get|got|come through)\b[^.!?\n]{0,40}\b(?:email|invite|invitation|calendar)\b/.test(text);
+}
+
 function matchService(candidate: Candidate, name: string | null, content: string): { service: Candidate["services"][number] | null; ambiguous: boolean } {
   const text = content.toLowerCase();
   const phrase = candidate.services.find((service) => text.includes(service.name.toLowerCase()));
@@ -2071,6 +2092,10 @@ export const handleAssistantTurn = internalAction({
     const today = localDate(now, candidate.timezone);
     const session = candidate.session && candidate.session.expiresAt > now ? candidate.session : null;
     const interpreted = await interpretTurn(ctx, candidate, today);
+    // The booking this conversation already produced, while it is still ahead.
+    const upcomingBooking = candidate.upcoming && (candidate.upcoming.state === "confirmed" || candidate.upcoming.state === "pending_approval")
+      ? candidate.upcoming
+      : null;
 
     if (candidate.services.length === 0 || candidate.availabilityCount === 0) {
       if (interpreted.intent === "book" || interpreted.intent === "reschedule" || session) {
@@ -2087,9 +2112,13 @@ export const handleAssistantTurn = internalAction({
 
     // Email after a confirmed booking is the only follow-up we accept for a
     // customer who did not ask for anything else. It upgrades the Google event
-    // with an attendee so the customer receives the invitation.
-    if (interpreted.email && session?.appointmentId) {
-      const saved = await ctx.runMutation(internal.appointments.saveBookingEmail, { interactionId: candidate.interactionId, email: interpreted.email });
+    // with an attendee so the customer receives the invitation. The target is
+    // the session's appointment, or the booking already on this chat when the
+    // booking session has been cleared.
+    const emailTarget = session?.appointmentId
+      ?? (!session || session.state === "booked" || session.state === "awaiting_approval" ? upcomingBooking?.id ?? null : null);
+    if (interpreted.email && emailTarget) {
+      const saved = await ctx.runMutation(internal.appointments.saveBookingEmail, { interactionId: candidate.interactionId, appointmentId: emailTarget, email: interpreted.email });
       if (saved.appointmentId) {
         if (saved.confirmed) {
           // Sync before replying so the acknowledgment is true: if Google
@@ -2125,6 +2154,50 @@ export const handleAssistantTurn = internalAction({
       if (session.state === "slots_offered" && session.offeredSlots.length) {
         return { handled: true, reply: slotsReply(session.offeredSlots, candidate.timezone, `Thanks — I'll add ${interpreted.email} to the calendar invitation.`), appointmentId: null };
       }
+    }
+
+    // Customers chase the invitation by asking about "the calendar invite" or
+    // saying it never arrived. That is a question about the booking they
+    // already have, so it is answered from that appointment. Treating it as a
+    // booking request used to re-offer slots and even create a duplicate
+    // appointment while the customer was asking where the first one went.
+    if (upcomingBooking && chaseInvitation(candidate.content) && interpreted.intent !== "cancel" && interpreted.intent !== "reschedule") {
+      const service = candidate.services.find((entry) => entry.id === upcomingBooking.serviceId);
+      const label = `${service?.name ?? "appointment"} on ${formatAppointment(upcomingBooking.startAt, candidate.timezone)}`;
+      if (upcomingBooking.customerEmail) {
+        // Retrying the sync is safe: it patches the same Google event, so the
+        // answer reflects what the calendar actually holds right now.
+        const sync = await ctx.runAction(internal.appointments.syncAppointment, { appointmentId: upcomingBooking.id });
+        if (sync.state === "synced" && sync.invited) {
+          return { handled: true, reply: `You are confirmed for your ${label}. I've sent the calendar invitation to ${upcomingBooking.customerEmail} — if it isn't in your inbox, check the spam or promotions folder.`, appointmentId: upcomingBooking.id };
+        }
+        if (sync.state === "synced") {
+          return { handled: true, reply: `You are confirmed for your ${label}, and it is on ${candidate.businessName}'s calendar. That address already has access to it, so no separate invitation goes out.`, appointmentId: upcomingBooking.id };
+        }
+        return { handled: true, reply: `You are confirmed for your ${label}. I couldn't get the calendar invitation out just now, so the team will send it to ${upcomingBooking.customerEmail} directly.`, appointmentId: upcomingBooking.id };
+      }
+      // Without an email there is nothing to invite, so keep the booking as the
+      // active context and ask for the address the invitation should go to.
+      await ctx.runMutation(internal.appointments.saveBookingSession, {
+        interactionId: candidate.interactionId,
+        state: "booked",
+        serviceId: upcomingBooking.serviceId,
+        offeredSlots: [],
+        appointmentId: upcomingBooking.id,
+        expiresAt: now + 2 * DAY_MS,
+      });
+      return { handled: true, reply: `You are confirmed for your ${label}. I don't have an email address for the invitation yet — reply with your email and I'll send it there.`, appointmentId: upcomingBooking.id };
+    }
+
+    // A confirmed booking is already in place, so unrelated chatter must not
+    // start a second one. Only a day, a time, or explicit booking wording
+    // begins another booking; everything else is left to the general assistant.
+    const explicitBookingSignal = interpreted.date !== null
+      || interpreted.timeMinutes !== null
+      || /\b(book|booking|schedule|reserve|another|new (?:appointment|booking))\b/i.test(candidate.content);
+    if (upcomingBooking && session?.state === "booked" && !explicitBookingSignal
+      && interpreted.intent !== "cancel" && interpreted.intent !== "reschedule" && interpreted.intent !== "select") {
+      return empty;
     }
 
     if (interpreted.intent === "cancel") {
@@ -2199,11 +2272,17 @@ export const handleAssistantTurn = internalAction({
       selectedService = candidate.services[Number(menuIndex) - 1] ?? selectedService;
     }
 
-    const hasTimeRequest = interpreted.date !== null || interpreted.timeMinutes !== null || interpreted.intent === "book" || interpreted.intent === "select";
-    if (!hasTimeRequest && !session) return empty;
+    const hasTimeRequest = interpreted.date !== null
+      || interpreted.timeMinutes !== null
+      // The interpretation model labels almost any appointment talk as "book";
+      // with a booking already in place, trust only wording that asks for one.
+      || (interpreted.intent === "book" && (!upcomingBooking || explicitBookingSignal))
+      || (interpreted.intent === "select" && session?.state === "slots_offered");
+    // A live request with the owner answers any follow-up without re-booking.
     if (!hasTimeRequest && session?.state === "awaiting_approval") {
-      return { handled: true, reply: "Your request is with the team. I'll message you as soon as they confirm.", appointmentId: null };
+      return { handled: true, reply: "Your request is with the team. I'll message you as soon as they confirm.", appointmentId: session.appointmentId ?? null };
     }
+    if (!hasTimeRequest && (!session || session.state === "booked")) return empty;
 
     const requestedDate = interpreted.date ?? today;
     const load = await loadSlots(ctx, candidate, selectedService, requestedDate, rescheduleFrom ?? undefined, interpreted.timeMinutes);
@@ -2260,6 +2339,20 @@ async function confirmSlot(
   rescheduleFrom?: Id<"appointments">,
   preferredDate?: string,
 ): Promise<{ handled: boolean; reply: string | null; appointmentId: Id<"appointments"> | null }> {
+  // Choosing a different time for the same service on a day the customer
+  // already has a confirmed booking is a time change, not a second booking.
+  // Without this, picking a new time after a follow-up duplicated the
+  // appointment and left the customer with two.
+  const sameDayBooking = candidate.upcoming
+    && candidate.upcoming.state === "confirmed"
+    && candidate.upcoming.serviceId === service.id
+    && localDate(candidate.upcoming.startAt, candidate.timezone) === localDate(startAt, candidate.timezone);
+  const rescheduleTarget = rescheduleFrom ?? (sameDayBooking ? candidate.upcoming?.id : undefined);
+  if (sameDayBooking && candidate.upcoming && startAt === candidate.upcoming.startAt) {
+    const label = formatAppointment(candidate.upcoming.startAt, candidate.timezone);
+    return { handled: true, reply: `You're already booked for ${service.name} on ${label}. Reply RESCHEDULE if you'd like a different time, or CANCEL to free it up.`, appointmentId: candidate.upcoming.id };
+  }
+
   // Re-check Google immediately before the write. Internal conflicts are
   // re-checked inside the mutation, which is serializable.
   const integration = await ctx.runQuery(internal.appointments.integrationTokens, { businessId: candidate.businessId });
@@ -2277,12 +2370,12 @@ async function confirmSlot(
       timeMax: endAt + buffer,
       timeZone: candidate.timezone,
     });
-    const previous = rescheduleFrom ? candidate.upcoming : null;
+    const previous = rescheduleTarget ? candidate.upcoming : null;
     const relevantBusy = previous?.googleEventId
       ? busy.filter((interval) => !(interval.startAt === previous.startAt && interval.endAt === previous.endAt))
       : busy;
     if (conflictsWithBusy(startAt, endAt, service.bufferMinutes, relevantBusy)) {
-      const fallback = await loadSlots(ctx, candidate, service, preferredDate ?? localDate(startAt, candidate.timezone), rescheduleFrom);
+      const fallback = await loadSlots(ctx, candidate, service, preferredDate ?? localDate(startAt, candidate.timezone), rescheduleTarget);
       if (fallback.error || fallback.slots.length === 0) {
         return { handled: true, reply: "That time was just taken. Tell me another day and time and I'll check again.", appointmentId: null };
       }
@@ -2291,7 +2384,7 @@ async function confirmSlot(
         state: "slots_offered",
         serviceId: service.id,
         offeredSlots: fallback.slots.map((slot) => ({ startAt: slot.startAt, endAt: slot.endAt, serviceId: service.id })),
-        ...(rescheduleFrom ? { rescheduleFromAppointmentId: rescheduleFrom } : {}),
+        ...(rescheduleTarget ? { rescheduleFromAppointmentId: rescheduleTarget } : {}),
         customerEmail: candidate.customerEmail ?? undefined,
         expiresAt: Date.now() + 30 * 60_000,
       });
@@ -2310,18 +2403,18 @@ async function confirmSlot(
       serviceId: service.id,
       startAt,
       ...(candidate.customerEmail ? { customerEmail: candidate.customerEmail } : {}),
-      ...(rescheduleFrom ? { rescheduleFromAppointmentId: rescheduleFrom } : {}),
+      ...(rescheduleTarget ? { rescheduleFromAppointmentId: rescheduleTarget } : {}),
     });
   } catch (error) {
     if (error instanceof ConvexError && typeof error.data === "object" && error.data !== null && "code" in error.data && (error.data as { code: unknown }).code === "SLOT_UNAVAILABLE") {
-      const fallback = await loadSlots(ctx, candidate, service, localDate(startAt, candidate.timezone), rescheduleFrom);
+      const fallback = await loadSlots(ctx, candidate, service, localDate(startAt, candidate.timezone), rescheduleTarget);
       if (!fallback.error && fallback.slots.length) {
         await ctx.runMutation(internal.appointments.saveBookingSession, {
           interactionId: candidate.interactionId,
           state: "slots_offered",
           serviceId: service.id,
           offeredSlots: fallback.slots.map((slot) => ({ startAt: slot.startAt, endAt: slot.endAt, serviceId: service.id })),
-          ...(rescheduleFrom ? { rescheduleFromAppointmentId: rescheduleFrom } : {}),
+          ...(rescheduleTarget ? { rescheduleFromAppointmentId: rescheduleTarget } : {}),
           customerEmail: candidate.customerEmail ?? undefined,
           expiresAt: Date.now() + 30 * 60_000,
         });
@@ -2331,7 +2424,6 @@ async function confirmSlot(
     }
     throw error;
   }
-  if (confirmed.state === "confirmed") await ctx.scheduler.runAfter(0, internal.appointments.syncAppointment, { appointmentId: confirmed.appointmentId });
   const when = formatAppointment(confirmed.startAt, confirmed.timezone);
   if (confirmed.state === "pending_approval") {
     return {
@@ -2340,11 +2432,25 @@ async function confirmSlot(
       appointmentId: confirmed.appointmentId,
     };
   }
-  return {
-    handled: true,
-    reply: `${confirmed.rescheduled ? "You're moved" : "You're booked"} for ${confirmed.serviceName} on ${when} with ${confirmed.businessName}.${confirmed.customerEmail ? " The calendar invitation is on its way to your email." : " If you'd like a calendar invitation, reply with your email address."} Reply CANCEL if you can't make it.`,
-    appointmentId: confirmed.appointmentId,
-  };
+  // Run the calendar write before answering so the reply states what actually
+  // happened. Promising an invitation before the Google call used to leave the
+  // customer waiting for an email that a rejected write never sent.
+  const sync = await ctx.runAction(internal.appointments.syncAppointment, { appointmentId: confirmed.appointmentId });
+  const booked = `${confirmed.rescheduled ? "You're moved" : "You're booked"} for ${confirmed.serviceName} on ${when} with ${confirmed.businessName}.`;
+  const closing = " Reply CANCEL if you can't make it.";
+  if (!confirmed.customerEmail) {
+    return { handled: true, reply: `${booked} If you'd like a calendar invitation, reply with your email address.${closing}`, appointmentId: confirmed.appointmentId };
+  }
+  if (sync.state === "failed") {
+    return { handled: true, reply: `${booked} I couldn't add it to the calendar just now, so the team will send the invitation to ${confirmed.customerEmail} directly.${closing}`, appointmentId: confirmed.appointmentId };
+  }
+  if (sync.state !== "synced") {
+    return { handled: true, reply: `${booked}${closing}`, appointmentId: confirmed.appointmentId };
+  }
+  if (!sync.invited) {
+    return { handled: true, reply: `${booked} That email address already has access to the calendar, so no separate invitation is needed.${closing}`, appointmentId: confirmed.appointmentId };
+  }
+  return { handled: true, reply: `${booked} The calendar invitation is on its way to ${confirmed.customerEmail}.${closing}`, appointmentId: confirmed.appointmentId };
 }
 
 /* ── OAuth callback completion (HTTP action helper) ─────────── */

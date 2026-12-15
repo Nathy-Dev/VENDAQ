@@ -677,7 +677,7 @@ describe("appointment assistant turn", () => {
     });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).endsWith("/freeBusy")) return Response.json({ calendars: { primary: { busy: [] } } });
-      return new Response(null, { status: 404 });
+      return Response.json({ id: "google-event-1", start: {}, end: {} });
     }));
     const chat = await newChat(harness, source, { content: "Can I book a haircut tomorrow at 3pm?" });
 
@@ -687,7 +687,9 @@ describe("appointment assistant turn", () => {
     expect(result.reply).toContain("You're booked for Haircut on Wed, 28 Oct 2026 at 3:00 pm");
 
     const appointment = await harness.run((ctx) => ctx.db.get(result.appointmentId!));
-    expect(appointment).toMatchObject({ state: "confirmed", startAt: zonedMinutesToUtc("2026-10-28", 15 * 60, timezone), googleSyncState: "pending" });
+    // The calendar write runs before the reply so the confirmation reports the
+    // real outcome instead of a "pending" that may never succeed.
+    expect(appointment).toMatchObject({ state: "confirmed", startAt: zonedMinutesToUtc("2026-10-28", 15 * 60, timezone), googleSyncState: "synced", googleEventId: "google-event-1" });
   });
 
   it("answers booking intent safely when Google is not connected", async () => {
@@ -720,7 +722,6 @@ describe("appointment assistant turn", () => {
     const chat = await newChat(harness, source, { content: "Can I book a haircut tomorrow at 3pm?" });
     const booked = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: chat.interactionId });
     expect(booked.appointmentId).not.toBeNull();
-    await harness.action(internal.appointments.syncAppointment, { appointmentId: booked.appointmentId! });
 
     const emailTurn = await newTurn(harness, source, chat, "nathydev01@gmail.com");
     const reply = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: emailTurn });
@@ -729,7 +730,7 @@ describe("appointment assistant turn", () => {
     expect(reply.reply).toContain("added nathydev01@gmail.com to the calendar invitation");
     const appointment = await harness.run((ctx) => ctx.db.get(booked.appointmentId!));
     expect(appointment).toMatchObject({ customerEmail: "nathydev01@gmail.com", googleSyncState: "synced" });
-    const patch = calls.find((call) => call.method === "PATCH" && call.url.includes("/events/google-event-1"));
+    const patch = calls.filter((call) => call.method === "PATCH" && call.url.includes("/events/google-event-1")).at(-1);
     expect(patch).toBeTruthy();
     expect(JSON.parse(patch!.body).attendees).toEqual([{ email: "nathydev01@gmail.com", displayName: "Booking Buyer" }]);
   });
@@ -797,6 +798,129 @@ describe("appointment assistant turn", () => {
     const appointment = await harness.run((ctx) => ctx.db.get(booked.appointmentId!));
     expect(appointment?.googleSyncState).toBe("failed");
     expect(appointment?.googleSyncError).toContain("The user must be the organizer");
+  });
+
+  it("answers an invitation complaint from the existing booking instead of offering new slots", async () => {
+    const harness = createHarness();
+    const source = await bookingSetup(harness, "appointment-assistant-invite-chase");
+    const ciphertext = await encryptSecret("synthetic-access-token", `business:${source.businessId}:google-access-token`);
+    await harness.mutation(internal.appointments.saveGoogleIntegration, {
+      businessId: source.businessId,
+      accountEmail: "owner@example.test",
+      refreshTokenCiphertext: null,
+      accessTokenCiphertext: ciphertext,
+      accessTokenExpiresAt: Date.now() + 60 * 60_000,
+      scope: "calendar",
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/freeBusy")) return Response.json({ calendars: { primary: { busy: [] } } });
+      return Response.json({ id: "google-event-chase", start: {}, end: {} });
+    }));
+    const chat = await newChat(harness, source, { content: "Can I book a haircut tomorrow at 3pm?" });
+    const booked = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: chat.interactionId });
+    const emailTurn = await newTurn(harness, source, chat, "nathydev01@gmail.com");
+    await harness.action(internal.appointments.handleAssistantTurn, { interactionId: emailTurn });
+
+    const complaint = await newTurn(harness, source, chat, "You didn't send me a calendar invite");
+    const reply = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: complaint });
+
+    expect(reply.handled).toBe(true);
+    expect(reply.reply).toContain("You are confirmed for your Haircut");
+    expect(reply.reply).toContain("I've sent the calendar invitation to nathydev01@gmail.com");
+    // The complaint is about the existing booking, so no slot offer and no
+    // second appointment appear.
+    expect(reply.reply).not.toContain("I can offer");
+    expect(await harness.run((ctx) => ctx.db.query("appointments").collect())).toHaveLength(1);
+    expect((await harness.run((ctx) => ctx.db.get(booked.appointmentId!)))?.state).toBe("confirmed");
+  });
+
+  it("asks for an email when the invitation question arrives without one", async () => {
+    const harness = createHarness();
+    const source = await bookingSetup(harness, "appointment-assistant-invite-no-email");
+    const ciphertext = await encryptSecret("synthetic-access-token", `business:${source.businessId}:google-access-token`);
+    await harness.mutation(internal.appointments.saveGoogleIntegration, {
+      businessId: source.businessId,
+      accountEmail: "owner@example.test",
+      refreshTokenCiphertext: null,
+      accessTokenCiphertext: ciphertext,
+      accessTokenExpiresAt: Date.now() + 60 * 60_000,
+      scope: "calendar",
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/freeBusy")) return Response.json({ calendars: { primary: { busy: [] } } });
+      return Response.json({ id: "google-event-no-email", start: {}, end: {} });
+    }));
+    const chat = await newChat(harness, source, { content: "Can I book a haircut tomorrow at 3pm?" });
+    await harness.action(internal.appointments.handleAssistantTurn, { interactionId: chat.interactionId });
+
+    const complaint = await newTurn(harness, source, chat, "You have not sent the calendar invite");
+    const reply = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: complaint });
+    expect(reply.handled).toBe(true);
+    expect(reply.reply).toContain("I don't have an email address for the invitation yet");
+    expect(reply.reply).not.toContain("I can offer");
+
+    // The follow-up email now lands on the existing booking.
+    const emailTurn = await newTurn(harness, source, chat, "buyer@example.test");
+    const confirmation = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: emailTurn });
+    expect(confirmation.reply).toContain("added buyer@example.test to the calendar invitation");
+    expect(await harness.run((ctx) => ctx.db.query("appointments").collect())).toHaveLength(1);
+  });
+
+  it("moves the existing booking when the customer picks a different time the same day", async () => {
+    const harness = createHarness();
+    const source = await bookingSetup(harness, "appointment-assistant-move");
+    const ciphertext = await encryptSecret("synthetic-access-token", `business:${source.businessId}:google-access-token`);
+    await harness.mutation(internal.appointments.saveGoogleIntegration, {
+      businessId: source.businessId,
+      accountEmail: "owner@example.test",
+      refreshTokenCiphertext: null,
+      accessTokenCiphertext: ciphertext,
+      accessTokenExpiresAt: Date.now() + 60 * 60_000,
+      scope: "calendar",
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/freeBusy")) return Response.json({ calendars: { primary: { busy: [] } } });
+      return Response.json({ id: "google-event-move", start: {}, end: {} });
+    }));
+    const chat = await newChat(harness, source, { content: "Can I book a haircut tomorrow at 3pm?" });
+    const booked = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: chat.interactionId });
+
+    const change = await newTurn(harness, source, chat, "Actually make it 4pm tomorrow");
+    const moved = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: change });
+
+    expect(moved.reply).toContain("You're moved for Haircut on Wed, 28 Oct 2026 at 4:00 pm");
+    const appointments = await harness.run((ctx) => ctx.db.query("appointments").collect());
+    expect(appointments).toHaveLength(2);
+    expect(appointments.find((appointment) => appointment._id === booked.appointmentId)?.state).toBe("cancelled_by_customer");
+    const active = appointments.filter((appointment) => appointment.state === "confirmed");
+    expect(active).toHaveLength(1);
+    expect(active[0].startAt).toBe(slotAt(16 * 60, "2026-10-28"));
+  });
+
+  it("leaves ordinary follow-ups to the assistant once a booking exists", async () => {
+    const harness = createHarness();
+    const source = await bookingSetup(harness, "appointment-assistant-follow-up");
+    const ciphertext = await encryptSecret("synthetic-access-token", `business:${source.businessId}:google-access-token`);
+    await harness.mutation(internal.appointments.saveGoogleIntegration, {
+      businessId: source.businessId,
+      accountEmail: "owner@example.test",
+      refreshTokenCiphertext: null,
+      accessTokenCiphertext: ciphertext,
+      accessTokenExpiresAt: Date.now() + 60 * 60_000,
+      scope: "calendar",
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/freeBusy")) return Response.json({ calendars: { primary: { busy: [] } } });
+      return Response.json({ id: "google-event-follow-up", start: {}, end: {} });
+    }));
+    const chat = await newChat(harness, source, { content: "Can I book a haircut tomorrow at 3pm?" });
+    await harness.action(internal.appointments.handleAssistantTurn, { interactionId: chat.interactionId });
+
+    // The live "booked" session must not turn chatter into a fresh slot offer.
+    const thanks = await newTurn(harness, source, chat, "Thanks, appreciated");
+    const reply = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: thanks });
+    expect(reply.handled).toBe(false);
+    expect(await harness.run((ctx) => ctx.db.query("appointments").collect())).toHaveLength(1);
   });
 });
 
