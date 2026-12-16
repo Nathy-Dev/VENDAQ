@@ -188,7 +188,7 @@ export const recentConversation = internalQuery({
  * gate, so this cannot be used as a general bypass.
  */
 async function catalogQuoteApproved(
-  ctx: MutationCtx,
+  ctx: MutationCtx | QueryCtx,
   business: Doc<"businesses"> | null,
   itemId: Id<"catalogItems"> | undefined,
   content: string,
@@ -835,7 +835,13 @@ export const dispatchForSubmit = internalQuery({
       return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: session.tokenCiphertext, providerInstanceId: session.providerInstanceId, meta, automated: true, ...(meta ? { binding: { sessionId: session._id, generation: session.generation } } : {}) };
     }
     const isGroup = interaction.isGroup ?? customer.isGroup ?? false;
-    if (requiresCommercialReview(dispatch.content) || (requiresCommercialReview(interaction.content) && dispatch.content !== reviewReply)) return null;
+    // A reply reserved with a catalogue item was already authorized against the
+    // saved price when it was created. Re-checking the customer's inbound text
+    // here cancelled every legitimate quote whose question mentioned a price
+    // ("Can you tell me the cost"), so the saved item stands in for that check.
+    const catalogApproved = await catalogQuoteApproved(ctx, business, dispatch.catalogItemId, dispatch.content);
+    if (!catalogApproved && requiresCommercialReview(dispatch.content)) return null;
+    if (!catalogApproved && requiresCommercialReview(interaction.content) && dispatch.content !== reviewReply) return null;
     if (isGroup !== dispatch.isGroup) return null;
     if (isGroup) {
       if (!(business.groupAutoReplyEnabled ?? false)) return null;

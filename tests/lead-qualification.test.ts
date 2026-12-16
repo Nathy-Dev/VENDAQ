@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import { aiTenant, createHarness, tenant, type Harness } from "./harness";
 
@@ -73,6 +73,30 @@ describe("automatic lead qualification", () => {
     const second = await interaction(harness, source, first, "Can you tell me the price first?");
     const next = await harness.mutation(internal.leadQualification.applyAssessment, { interactionId: second.interactionId, salesIntent: true, optOut: false, answers: [], fit: "uncertain", fitConfidence: 0.3, fitReason: "The customer has not answered yet." });
     expect(next?.nextQuestionField).toBe("timeline");
+  });
+
+  it("budgets enough completion tokens for a reasoning model to finish its JSON", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "qualification-token-budget");
+    const first = await interaction(harness, source, undefined, "I want a website and I am in Lagos.");
+    vi.stubEnv("GROQ_API_KEY", "synthetic-groq-key");
+    vi.stubEnv("GROQ_LLM_MODEL", "openai/gpt-oss-120b");
+    let requestBody: { max_completion_tokens?: number; reasoning_effort?: string } | undefined;
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input, init?: RequestInit) => {
+      if (String(input) !== "https://api.groq.com/openai/v1/chat/completions") return new Response(null, { status: 404 });
+      requestBody = JSON.parse(String(init?.body));
+      return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ salesIntent: true, optOut: false, answers: [{ field: "location", value: "Lagos", confidence: 0.9 }], fit: "uncertain", fitConfidence: 0.4, fitReason: "Need confirmed, budget and timing still unknown." }) } }] });
+    }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await harness.action(internal.leadQualification.analyzeInteraction, { interactionId: first.interactionId });
+
+    expect(requestBody?.max_completion_tokens).toBe(2_500);
+    expect(requestBody?.reasoning_effort).toBe("low");
+    expect(logged.mock.calls.some(([tag]) => tag === "lead_qualification_assessment_failed")).toBe(false);
+    expect(await harness.run((ctx) => ctx.db.query("leadQualifications").collect())).toHaveLength(1);
+    logged.mockRestore();
+    vi.unstubAllEnvs();
   });
 
   it("honors a customer opting out and asks no further question", async () => {

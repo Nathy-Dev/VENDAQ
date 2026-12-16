@@ -422,6 +422,59 @@ describe("Launch 1 assistant authorization", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("sends a catalogue quote whose customer question also mentioned price", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "catalog-quote-submit");
+    await source.owner.mutation(api.businessProfile.save, {
+      businessId: source.businessId,
+      systemPrompt: directPrompt,
+      customerAutoReplyEnabled: true,
+      groupAutoReplyEnabled: false,
+    });
+    const itemId = await source.owner.mutation(api.catalog.saveItem, {
+      businessId: source.businessId,
+      kind: "service",
+      name: "WhatsApp Automation",
+      aliases: ["whatsapp automation"],
+      priceKobo: 20_000_000,
+      quoteMode: "auto",
+      availability: "in_stock",
+      variants: [],
+      media: [],
+    });
+    const interactionId = await inboundInteraction(harness, source, { content: "Can you tell me the cost of whatsapp automation?" });
+    const content = "Yes, we have whatsapp Automation. It's ₦200,000.";
+    const dispatchId = await harness.mutation(internal.assistantReply.reserve, { interactionId, content, catalogItemId: itemId });
+    expect(dispatchId).not.toBeNull();
+    vi.stubEnv("FOUNDATION_PROVIDER_ENABLED", "true");
+    vi.stubEnv("EVOLUTION_GO_URL", "https://provider.example.test");
+    vi.stubEnv("EVOLUTION_GO_API_KEY", "synthetic-provider-key");
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input) => {
+      if (String(input).endsWith("/message/presence")) return Response.json({ message: "success" });
+      return Response.json({ data: { Info: { ID: `synthetic-${sent.push("sent")}` } } });
+    }));
+
+    await harness.action(internal.assistantReply.submit, { dispatchId: dispatchId! });
+
+    expect(await harness.run((ctx) => ctx.db.get(dispatchId!))).toMatchObject({ state: "accepted", catalogItemId: itemId });
+  });
+
+  it("still cancels an unpriced reply when the customer asked about cost", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "catalog-quote-unapproved");
+    await source.owner.mutation(api.businessProfile.save, {
+      businessId: source.businessId,
+      systemPrompt: directPrompt,
+      customerAutoReplyEnabled: true,
+      groupAutoReplyEnabled: false,
+    });
+    const interactionId = await inboundInteraction(harness, source, { content: "Can you tell me the cost of whatsapp automation?" });
+    // No catalogue item is attached, so the amount was never authorized.
+    const dispatchId = await harness.mutation(internal.assistantReply.reserve, { interactionId, content: "Yes, we have whatsapp Automation. It's ₦200,000." });
+    expect(dispatchId).toBeNull();
+  });
+
   it("marks an ambiguous provider outcome unknown and never retries it", async () => {
     const harness = createHarness();
     const source = await aiTenant(harness, "ambiguous-provider");
