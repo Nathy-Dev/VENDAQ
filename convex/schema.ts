@@ -3,6 +3,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { eventFields, sessionFields, supportCategory, supportSeverity, supportStatus } from "./lib/validators";
 import { billingBenefits, billingCouponMode, billingDiscountKind, billingInterval, billingPlan, billingPolicy, refundState } from "./lib/billingValidators";
+import { catalogAvailability, catalogItemKind, catalogMedia, catalogQuoteMode, catalogVariant } from "./lib/catalog";
 
 export default defineSchema({
   businesses: defineTable({
@@ -561,6 +562,9 @@ export default defineSchema({
     isGroup: v.boolean(),
     content: v.string(),
     kind: v.optional(v.union(v.literal("assistant_reply"), v.literal("owner_rescue"), v.literal("seller_reply"), v.literal("follow_up"))),
+    // Set when the reply quoted a catalogue item's price. The dispatch gate
+    // revalidates this before the generated amount is allowed out.
+    catalogItemId: v.optional(v.id("catalogItems")),
     ownerRescueId: v.optional(v.id("ownerRescueRequests")),
     followUpTaskId: v.optional(v.id("followUpTasks")),
     qualificationQuestionField: v.optional(v.union(
@@ -1102,6 +1106,48 @@ export default defineSchema({
     .index("by_business", ["businessId"])
     .index("by_business_kind_status", ["businessId", "kind", "status"])
     .index("by_business_source", ["businessId", "sourceType", "sourceRef"]),
+
+  catalogItems: defineTable({
+    businessId: v.id("businesses"),
+    kind: catalogItemKind,
+    name: v.string(),
+    // Alternate names, pidgin spellings, and common misspellings customers use.
+    aliases: v.array(v.string()),
+    category: v.optional(v.string()),
+    description: v.optional(v.string()),
+    priceKobo: v.optional(v.number()),
+    priceNote: v.optional(v.string()),
+    variants: v.array(catalogVariant),
+    availability: catalogAvailability,
+    stockCount: v.optional(v.number()),
+    // "auto" lets the assistant quote `priceKobo` without asking the owner.
+    // "owner_only" answers product questions but routes the amount to the owner.
+    quoteMode: catalogQuoteMode,
+    media: v.array(catalogMedia),
+    isActive: v.boolean(),
+    sortOrder: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_business_sort", ["businessId", "sortOrder"])
+    .index("by_business_active_sort", ["businessId", "isActive", "sortOrder"])
+    .index("by_business", ["businessId"]),
+
+  // Questions the catalogue could not answer. Kept per wording so the owner can
+  // see demand for a missing product instead of each rescue disappearing.
+  catalogGaps: defineTable({
+    businessId: v.id("businesses"),
+    queryKey: v.string(),
+    query: v.string(),
+    status: v.union(v.literal("open"), v.literal("converted"), v.literal("dismissed")),
+    count: v.number(),
+    lastCustomerId: v.optional(v.id("customers")),
+    lastConversationId: v.optional(v.id("conversations")),
+    lastInteractionId: v.optional(v.id("interactions")),
+    firstSeenAt: v.number(),
+    lastSeenAt: v.number(),
+  }).index("by_business_status_seen", ["businessId", "status", "lastSeenAt"])
+    .index("by_business_key", ["businessId", "queryKey"])
+    .index("by_business", ["businessId"]),
 
   customerMemories: defineTable({
     businessId: v.id("businesses"),

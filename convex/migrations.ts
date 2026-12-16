@@ -185,3 +185,45 @@ export const scrubOldSecurityData = internalMutation({
     return { scanned: page.page.length, affected, complete: page.isDone, cursor: page.isDone ? null : page.continueCursor };
   },
 });
+
+// The early `inventory` table was never wired to a screen. Copy any rows an
+// operator still has into the structured catalogue, keeping prices in kobo and
+// defaulting to owner-approved quoting. Legacy image URLs are not copied: the
+// catalogue only accepts Cloudinary assets for this business.
+export const catalogFromLegacyInventory = internalMutation({
+  args: { dryRun: v.boolean(), cursor: v.optional(v.string()) },
+  returns: v.object({ scanned: v.number(), imported: v.number(), complete: v.boolean(), cursor: v.union(v.string(), v.null()) }),
+  handler: async (ctx, args) => {
+    const page = await ctx.db.query("inventory").paginate({ cursor: args.cursor ?? null, numItems: 50 });
+    let imported = 0;
+    for (const row of page.page) {
+      const items = await ctx.db.query("catalogItems").withIndex("by_business_sort", (builder) => builder.eq("businessId", row.businessId)).take(200);
+      const name = row.name.replaceAll("\u0000", "").trim().slice(0, 120);
+      if (!name || items.some((item) => item.name.trim().toLowerCase() === name.toLowerCase())) continue;
+      imported++;
+      if (args.dryRun) continue;
+      const now = Date.now();
+      const priceKobo = Number.isFinite(row.price) ? Math.max(0, Math.round(row.price * 100)) : undefined;
+      const stockCount = Number.isFinite(row.stockCount) ? Math.max(0, Math.round(row.stockCount)) : undefined;
+      await ctx.db.insert("catalogItems", {
+        businessId: row.businessId,
+        kind: "product",
+        name,
+        aliases: [],
+        category: row.category?.replaceAll("\u0000", "").trim().slice(0, 60) || undefined,
+        description: row.description?.replaceAll("\u0000", "").trim().slice(0, 600) || undefined,
+        ...(priceKobo !== undefined ? { priceKobo } : {}),
+        variants: [],
+        availability: (stockCount ?? 0) > 0 ? "in_stock" : "out_of_stock",
+        ...(stockCount !== undefined ? { stockCount } : {}),
+        quoteMode: "owner_only",
+        media: [],
+        isActive: true,
+        sortOrder: items.reduce((max, item) => Math.max(max, item.sortOrder), 0) + 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return { scanned: page.page.length, imported, complete: page.isDone, cursor: page.isDone ? null : page.continueCursor };
+  },
+});

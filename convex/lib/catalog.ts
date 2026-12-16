@@ -1,0 +1,296 @@
+import { v } from "convex/values";
+
+/**
+ * Product/service catalogue primitives.
+ *
+ * Prices are stored as integer kobo (like billing amounts) so quoting is exact.
+ * Matching is deterministic and runs before the general assistant; the model is
+ * never asked to invent or copy a price from free text.
+ */
+
+export const catalogItemKind = v.union(v.literal("product"), v.literal("service"));
+export const catalogAvailability = v.union(v.literal("in_stock"), v.literal("made_to_order"), v.literal("out_of_stock"));
+export const catalogQuoteMode = v.union(v.literal("auto"), v.literal("owner_only"));
+export const catalogMediaResourceType = v.union(v.literal("image"), v.literal("video"));
+
+export const catalogVariant = v.object({
+  label: v.string(),
+  options: v.array(v.string()),
+});
+
+export const catalogMedia = v.object({
+  publicId: v.string(),
+  url: v.string(),
+  resourceType: catalogMediaResourceType,
+  format: v.optional(v.string()),
+  bytes: v.optional(v.number()),
+  width: v.optional(v.number()),
+  height: v.optional(v.number()),
+  durationMs: v.optional(v.number()),
+  thumbnailUrl: v.optional(v.string()),
+});
+
+export const MAX_CATALOG_ITEMS_PER_BUSINESS = 200;
+export const MAX_CATALOG_MEDIA_PER_ITEM = 6;
+export const MAX_CATALOG_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_CATALOG_VIDEO_BYTES = 50 * 1024 * 1024;
+
+export type CatalogKind = "product" | "service";
+export type CatalogAvailability = "in_stock" | "made_to_order" | "out_of_stock";
+export type CatalogQuoteMode = "auto" | "owner_only";
+export type CatalogMediaResourceType = "image" | "video";
+
+export type CatalogMediaInput = {
+  publicId: string;
+  url: string;
+  resourceType: CatalogMediaResourceType;
+  format?: string;
+  bytes?: number;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  thumbnailUrl?: string;
+};
+
+export type CatalogMatcherItem = {
+  id: string;
+  kind: CatalogKind;
+  name: string;
+  aliases: string[];
+  category?: string;
+};
+
+// Words that describe the question rather than the product. Keeping them out of
+// the token set stops "how much is it" from matching every item.
+const STOPWORDS = new Set([
+  "a", "abeg", "about", "after", "all", "am", "an", "and", "any", "are", "as", "at", "be", "been",
+  "before", "be", "biko", "but", "buy", "can", "catalog", "catalogue", "cost", "costs", "could",
+  "did", "do", "does", "for", "from", "get", "give", "got", "have", "has", "hello", "hi", "how",
+  "i", "if", "in", "is", "it", "its", "just", "kind", "kinds", "let", "like", "list", "make",
+  "me", "money", "much", "my", "naira", "need", "not", "of", "on", "one", "or", "order", "our",
+  "pls", "please", "price", "prices", "send", "she", "show", "so", "some", "still", "tell", "than",
+  "thank", "thanks", "that", "the", "their", "them", "there", "these", "they", "this", "those",
+  "to", "u", "una", "us", "want", "was", "we", "were", "wetin", "what", "whats", "when", "where",
+  "which", "who", "why", "will", "with", "would", "you", "your", "colour", "colours", "color",
+  "colors", "size", "sizes", "picture", "pictures", "photo", "photos", "video", "videos", "sample",
+  "samples", "available", "availability", "stock", "shop", "store", "sell", "selling", "dey", "na",
+]);
+
+const PRODUCT_INTENT = /\b(?:price|prices|pricing|cost|costs|how much|how mush|wetin be|wetin dey|do you (?:have|sell|stock|get)|did you have|you get|una get|available|availability|in stock|out of stock|send (?:me )?(?:the )?(?:picture|pictures|photo|photos|video|videos|sample|samples)|pictures|photos|videos|what sizes|which sizes|sizes|colours|colors|price list|catalogue|catalog|show me)\b/i;
+const PRICE_INTENT = /\b(?:price|prices|pricing|cost|costs|how much|how mush|wetin be|how many naira|naira|amount)\b/i;
+const MEDIA_INTENT = /\b(?:picture|pictures|photo|photos|video|videos|sample|samples)\b/i;
+const BARGAIN_INTENT = /\b(?:last price|best price|final price|reduce|discount|negotiate|cheaper|lower the|abeg|manage|beat (?:the )?price|price drop|whats? your last)\b/i;
+const BOOKING_INTENT = /\b(?:book|booking|appointment|appointments|schedule|reschedule|slot|slots|cancel my)\b/i;
+// When the customer states an amount they are usually negotiating, not asking a
+// catalogue question. Leave those to the commercial-review gate and the owner.
+const STATED_AMOUNT = /[₦$€£¥]|\b(?:ngn|naira|kobo)\b|\b\d[\d,.]*\s*(?:k|m|thousand|million)\b/i;
+
+export function normalizeCatalogText(value: string): string {
+  return value
+    .normalize("NFKC")
+    .replace(/[​-‍﻿]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function stemCatalogToken(token: string): string {
+  if (token.length <= 3) return token;
+  if (token.endsWith("ies") && token.length > 4) return `${token.slice(0, -3)}y`;
+  if (/(?:ses|xes|zes|ches|shes)$/.test(token)) return token.slice(0, -2);
+  if (token.endsWith("s") && !token.endsWith("ss")) return token.slice(0, -1);
+  return token;
+}
+
+export function catalogTokens(value: string): string[] {
+  return [...new Set(
+    normalizeCatalogText(value)
+      .split(" ")
+      .filter((token) => token.length > 1 && !STOPWORDS.has(token))
+      .map(stemCatalogToken),
+  )];
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function containsPhrase(haystack: string, phrase: string) {
+  if (!phrase) return false;
+  return new RegExp(`(?:^| )${escapeRegExp(phrase)}(?: |$)`).test(haystack);
+}
+
+function coverageScore(phrase: string, query: string, queryTokens: Set<string>) {
+  const phraseTokens = catalogTokens(phrase);
+  if (phraseTokens.length === 0) return 0;
+  const overlap = phraseTokens.filter((token) => queryTokens.has(token)).length;
+  if (overlap === 0) return 0;
+  if (containsPhrase(query, normalizeCatalogText(phrase))) return 18;
+  const ratio = overlap / phraseTokens.length;
+  if (ratio === 1) return 10;
+  if (ratio >= 0.5) return 8;
+  return overlap * 2;
+}
+
+export type CatalogMatch<T extends CatalogMatcherItem = CatalogMatcherItem> =
+  | { kind: "none"; gapKey: string | null }
+  | { kind: "single"; item: T; score: number }
+  | { kind: "ambiguous"; items: T[]; score: number };
+
+export function matchCatalogItems<T extends CatalogMatcherItem>(query: string, items: T[]): CatalogMatch<T> {
+  const normalizedQuery = normalizeCatalogText(query);
+  const queryTokens = new Set(catalogTokens(query));
+  const scored = items
+    .map((item) => {
+      let score = coverageScore(item.name, normalizedQuery, queryTokens);
+      for (const alias of item.aliases) score = Math.max(score, coverageScore(alias, normalizedQuery, queryTokens));
+      if (item.category) {
+        const categoryTokens = catalogTokens(item.category);
+        if (categoryTokens.length && categoryTokens.every((token) => queryTokens.has(token))) score += 4;
+      }
+      return { item, score };
+    })
+    .filter((entry) => entry.score >= 6)
+    .sort((a, b) => b.score - a.score);
+
+  const gapKey = catalogGapKey(query);
+  const best = scored[0];
+  if (!best) return { kind: "none", gapKey };
+  const second = scored.find((entry) => entry.item.id !== best.item.id);
+  if (second && second.score >= 8 && second.score >= best.score - 2) {
+    return { kind: "ambiguous", items: scored.slice(0, 3).map((entry) => entry.item), score: best.score };
+  }
+  if (best.score < 8) return { kind: "none", gapKey };
+  return { kind: "single", item: best.item, score: best.score };
+}
+
+export function catalogGapKey(value: string): string | null {
+  const tokens = catalogTokens(value);
+  if (tokens.length === 0) return null;
+  return tokens.slice(0, 6).join(" ").slice(0, 80);
+}
+
+export function significantCatalogTokenCount(value: string): number {
+  return catalogTokens(value).length;
+}
+
+export function isCatalogInfoIntent(value: string): boolean {
+  return PRODUCT_INTENT.test(normalizeCatalogText(value)) || PRODUCT_INTENT.test(value);
+}
+
+export function asksCatalogPrice(value: string): boolean {
+  return PRICE_INTENT.test(value);
+}
+
+export function asksCatalogMedia(value: string): boolean {
+  return MEDIA_INTENT.test(value);
+}
+
+export function isBargainingTurn(value: string): boolean {
+  return BARGAIN_INTENT.test(normalizeCatalogText(value)) || BARGAIN_INTENT.test(value);
+}
+
+export function isBookingTurn(value: string): boolean {
+  return BOOKING_INTENT.test(normalizeCatalogText(value)) || BOOKING_INTENT.test(value);
+}
+
+export function containsStatedAmount(value: string): boolean {
+  return STATED_AMOUNT.test(value);
+}
+
+export function formatNaira(kobo: number): string {
+  const whole = Math.floor(Math.abs(kobo) / 100);
+  const remainder = Math.abs(kobo) % 100;
+  const grouped = String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const sign = kobo < 0 ? "-" : "";
+  return remainder === 0 ? `${sign}₦${grouped}` : `${sign}₦${grouped}.${String(remainder).padStart(2, "0")}`;
+}
+
+export type CatalogReplyItem = CatalogMatcherItem & {
+  availability: CatalogAvailability;
+  priceKobo?: number;
+  priceNote?: string;
+  quoteMode: CatalogQuoteMode;
+  variants: Array<{ label: string; options: string[] }>;
+  mediaCount: number;
+};
+
+export type CatalogReplyTone = "friendly" | "professional" | "playful" | null;
+
+export type CatalogReplyOptions = {
+  quotePrice: boolean;
+  asksPrice: boolean;
+  asksMedia: boolean;
+  tone: CatalogReplyTone;
+};
+
+/**
+ * Builds the WhatsApp reply from catalogue fields only. No model is involved, so
+ * the price in the message is exactly the saved price. The wording avoids
+ * commercial-review trigger words ("price", "payment", "discount") so the reply
+ * can pass the dispatch gate; `quotePrice` is what authorizes the amount.
+ */
+export function composeCatalogReply(item: CatalogReplyItem, options: CatalogReplyOptions): string {
+  const availability = item.availability;
+  let reply: string;
+  if (availability === "out_of_stock") {
+    reply = `${item.name} is out of stock right now.`;
+    if (options.asksPrice) reply += " The team will confirm the next options with you shortly.";
+    return reply;
+  }
+  reply = options.tone === "professional"
+    ? `Yes, ${item.name} is available.`
+    : options.tone === "playful"
+      ? `Good news — we have ${item.name}.`
+      : `Yes — we have ${item.name}.`;
+  if (availability === "made_to_order") reply += " It's made to order.";
+  if (options.quotePrice && item.priceKobo !== undefined) {
+    const note = item.priceNote && !/price|payment|discount|percent|%/i.test(item.priceNote) ? ` ${item.priceNote}` : "";
+    reply += ` It's ${formatNaira(item.priceKobo)}${note}.`;
+  } else if (options.asksPrice) {
+    reply += " The team will confirm the details with you shortly.";
+  }
+  const variant = item.variants.find((entry) => entry.options.length > 0);
+  if (variant) {
+    const options = variant.options.slice(0, 5).join(", ");
+    const label = variant.label.toLowerCase();
+    reply += ` Available in ${label}s: ${options}.`;
+    reply += ` Which ${label} would you like?`;
+  }
+  if (options.asksMedia && item.mediaCount > 0) {
+    reply += " The team will send the photos or video here shortly.";
+  }
+  return reply;
+}
+
+/**
+ * Media may only be attached from this business's Cloudinary folder. The UI
+ * posts the file to Cloudinary directly, so the metadata is checked again when
+ * it is saved to Convex.
+ */
+export function normalizeCatalogMediaInput(value: CatalogMediaInput, businessId: string): CatalogMediaInput {
+  const publicId = value.publicId.trim().slice(0, 200);
+  const url = value.url.trim().slice(0, 500);
+  const prefix = `businesses/${businessId}/`;
+  if (!publicId.startsWith(prefix) || publicId.length <= prefix.length) throw new Error("INVALID_CATALOG_MEDIA");
+  if (!/^https:\/\/res\.cloudinary\.com\//.test(url)) throw new Error("INVALID_CATALOG_MEDIA");
+  if (value.resourceType !== "image" && value.resourceType !== "video") throw new Error("INVALID_CATALOG_MEDIA");
+  const bytes = value.bytes;
+  if (bytes !== undefined && (!Number.isFinite(bytes) || bytes < 0 || bytes > MAX_CATALOG_VIDEO_BYTES)) throw new Error("INVALID_CATALOG_MEDIA");
+  if (value.resourceType === "image" && bytes !== undefined && bytes > MAX_CATALOG_IMAGE_BYTES) throw new Error("INVALID_CATALOG_MEDIA");
+  const format = value.format?.trim().slice(0, 12) || undefined;
+  const thumbnailUrl = value.thumbnailUrl?.trim().slice(0, 500) || undefined;
+  if (thumbnailUrl && !/^https:\/\/res\.cloudinary\.com\//.test(thumbnailUrl)) throw new Error("INVALID_CATALOG_MEDIA");
+  return {
+    publicId,
+    url,
+    resourceType: value.resourceType,
+    ...(format ? { format } : {}),
+    ...(bytes !== undefined ? { bytes } : {}),
+    ...(value.width !== undefined && value.width >= 0 ? { width: Math.round(value.width) } : {}),
+    ...(value.height !== undefined && value.height >= 0 ? { height: Math.round(value.height) } : {}),
+    ...(value.durationMs !== undefined && value.durationMs >= 0 ? { durationMs: Math.round(value.durationMs) } : {}),
+    ...(thumbnailUrl ? { thumbnailUrl } : {}),
+  };
+}

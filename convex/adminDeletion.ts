@@ -99,7 +99,7 @@ export const beginAccountDeletion = internalMutation({
 
 const deletionTables = [
   "billingRefunds", "billingDisputes", "billingAdminHistory",
-  "customers", "contactAliases", "orders", "inventory", "interactions", "statuses", "statusViews", "automations", "followUpTasks", "messageTemplates", "automationRuns", "actionOutcomes", "sellerActionEvents", "revenueAttributions", "aiActivityLog", "managedGroups", "assistantDispatches", "dailySnapshots", "disconnectionAlerts", "inboundEvents", "communityOpportunities", "handoffEvents", "knowledgeSuggestions", "privacySuppressions", "legalAcceptances", "communicationConsents", "privacyRequests", "complianceAudit", "deletionJobs", "deliveryReceipts", "statusObservations", "foundationAudit", "businessAiUsage", "billingCheckoutIntents", "billingWebhookEvents", "billingPayments", "billingUsagePeriods", "billingUsageConversations", "missedRevenueOpportunities", "messageLabels", "businessKnowledge", "customerMemories", "conversationCommitments", "paymentProofs", "commerceExceptions", "ownerRescueRequests", "negotiationPolicies", "leadQualifications", "conversationOutcomes", "businessProductMetrics", "businessActivityWeeks", "responseTimeSamples", "assistantReplyFeedback", "connectionIncidents", "supportRequests",
+  "customers", "contactAliases", "orders", "inventory", "interactions", "statuses", "statusViews", "automations", "followUpTasks", "messageTemplates", "automationRuns", "actionOutcomes", "sellerActionEvents", "revenueAttributions", "aiActivityLog", "managedGroups", "assistantDispatches", "dailySnapshots", "disconnectionAlerts", "inboundEvents", "communityOpportunities", "handoffEvents", "knowledgeSuggestions", "privacySuppressions", "legalAcceptances", "communicationConsents", "privacyRequests", "complianceAudit", "deletionJobs", "deliveryReceipts", "statusObservations", "foundationAudit", "businessAiUsage", "billingCheckoutIntents", "billingWebhookEvents", "billingPayments", "billingUsagePeriods", "billingUsageConversations", "missedRevenueOpportunities", "messageLabels", "businessKnowledge", "catalogGaps", "catalogItems", "customerMemories", "conversationCommitments", "paymentProofs", "commerceExceptions", "ownerRescueRequests", "negotiationPolicies", "leadQualifications", "conversationOutcomes", "businessProductMetrics", "businessActivityWeeks", "responseTimeSamples", "assistantReplyFeedback", "connectionIncidents", "supportRequests",
   "billingCouponClaims", "appointmentReminders", "bookingSessions", "appointments", "bookingOAuthStates", "bookingAvailability", "bookingServices", "bookingIntegrations",
 ] as const;
 
@@ -116,6 +116,11 @@ export const deleteAccountBatch = internalMutation({
         const table = deletionTables[phase];
         const records = await ctx.db.query(table).withIndex("by_business", (builder) => builder.eq("businessId", job.businessId)).take(25);
         for (const record of records) {
+          if (table === "catalogItems" && "media" in record) {
+            for (const asset of record.media) {
+              await ctx.scheduler.runAfter(0, internal.catalog.destroyMedia, { publicId: asset.publicId, resourceType: asset.resourceType });
+            }
+          }
           if (table === "billingCheckoutIntents" && "couponClaimId" in record && record.couponClaimId && "reference" in record && "billingInterval" in record) {
             await settleCoupon(ctx, record, false);
           }

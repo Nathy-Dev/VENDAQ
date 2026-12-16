@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { useMutation } from "convex/react";
 import {
   Activity, ArrowLeft, BookOpenCheck, Bot, Building2, CalendarDays, ChevronRight, Clock3,
-  LifeBuoy, Link2, Search, ShieldCheck, SlidersHorizontal, UsersRound, type LucideIcon,
+  LifeBuoy, Link2, Package, Search, ShieldCheck, SlidersHorizontal, UsersRound, type LucideIcon,
 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
@@ -21,6 +21,7 @@ import WorkspaceSupport from "./WorkspaceSupport";
 import BusinessAssistantSettings from "./BusinessAssistantSettings";
 import WorkspaceGroups from "./WorkspaceGroups";
 import BusinessKnowledgeSettings from "./BusinessKnowledgeSettings";
+import CatalogSettings from "./CatalogSettings";
 import AppointmentsSettings from "./AppointmentsSettings";
 import PrivacyCenter from "./PrivacyCenter";
 import { SettingsCard, SettingsFeedback, SettingsPill, SettingsRow, SettingsNote, settingsStyles as styles } from "./SettingsUI";
@@ -29,7 +30,7 @@ export { default as ConnectionPanel } from "./WorkspaceConnection";
 export { ViewersPanel, ProfilePanel } from "./WorkspaceAccount";
 
 type SectionValue =
-  | "general" | "connection" | "assistant" | "knowledge" | "appointments"
+  | "general" | "connection" | "assistant" | "knowledge" | "catalog" | "appointments"
   | "groups" | "rules" | "preferences" | "privacy" | "health" | "support";
 
 const sections: Array<{
@@ -44,6 +45,7 @@ const sections: Array<{
   { value: "connection", label: "WhatsApp connection", icon: Link2, group: "Business", blurb: "The number Pipelixr reads and replies from.", keywords: "provider meta evolution qr pairing number" },
   { value: "assistant", label: "AI Assistant", icon: Bot, group: "Business", blurb: "What Pipelixr knows about your business, and where it may reply.", keywords: "playbook auto reply prompt voice" },
   { value: "knowledge", label: "Business knowledge", icon: BookOpenCheck, group: "Business", blurb: "Facts, prices and policies Pipelixr can rely on.", keywords: "facts prices policies discount" },
+  { value: "catalog", label: "Products & services", icon: Package, group: "Business", blurb: "What you sell, and the amounts Pipelixr may quote automatically.", keywords: "catalogue product service item price quote inventory photos videos" },
   { value: "appointments", label: "Appointments", icon: CalendarDays, group: "Business", blurb: "Let customers book a time inside WhatsApp.", keywords: "calendar google booking services availability" },
   { value: "groups", label: "Groups & communities", icon: UsersRound, group: "Business", blurb: "Choose the groups Pipelixr may help in, one by one.", keywords: "group community admin" },
   { value: "rules", label: "Follow-up rules", icon: Clock3, group: "Business", blurb: "How Pipelixr follows up when a conversation goes quiet.", keywords: "reminder quiet hours working hours template automatic" },
@@ -153,6 +155,7 @@ export default function WorkspaceSettings({ workspace }: { workspace: Workspace 
             {active.value === "connection" && <ConnectionPanel workspace={workspace} />}
             {active.value === "assistant" && <BusinessAssistantSettings workspace={workspace} />}
             {active.value === "knowledge" && <BusinessKnowledgeSettings workspace={workspace} />}
+            {active.value === "catalog" && <CatalogSettings workspace={workspace} />}
             {active.value === "appointments" && <AppointmentsSettings workspace={workspace} />}
             {active.value === "groups" && <WorkspaceGroups workspace={workspace} />}
             {active.value === "rules" && <FollowUpRules workspace={workspace} />}

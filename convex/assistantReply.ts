@@ -11,6 +11,8 @@ import { canSendServiceMessage } from "./lib/compliance";
 import { providerSendResult, sendAuthorizedAssistantText, showAuthorizedAssistantTyping } from "./lib/evolution";
 import { groupMayAutoReply } from "./lib/groupGovernance";
 import { CUSTOMER_SPEECH_STYLE_RULES, normalizeAssistantReply, WHATSAPP_CHANNEL_RULES } from "./lib/assistantStyle";
+import { containsCommercialClaim } from "./lib/suggestions";
+import { formatNaira } from "./lib/catalog";
 import { GROQ_CHAT_URL, groqChatOptions, groqFailureCode } from "./lib/groq";
 import { reserveAssistedConversation } from "./lib/billingAccess";
 import { billingAccess } from "./lib/billingAccess";
@@ -180,20 +182,47 @@ export const recentConversation = internalQuery({
   },
 });
 
+/**
+ * The catalogue may quote exactly one saved price without owner review. Every
+ * other commercial-looking phrase in the reply still has to pass the normal
+ * gate, so this cannot be used as a general bypass.
+ */
+async function catalogQuoteApproved(
+  ctx: MutationCtx,
+  business: Doc<"businesses"> | null,
+  itemId: Id<"catalogItems"> | undefined,
+  content: string,
+): Promise<boolean> {
+  if (!itemId || !business || business.aiNeverQuotePrice === true) return false;
+  const item = await ctx.db.get(itemId);
+  if (!item || item.businessId !== business._id || !item.isActive || item.quoteMode !== "auto") return false;
+  if (item.priceKobo === undefined || item.availability === "out_of_stock") return false;
+  const amount = formatNaira(item.priceKobo);
+  if (!content.includes(amount)) return false;
+  return !requiresCommercialReview(content.replaceAll(amount, ""));
+}
+
 export const reserve = internalMutation({
-  args: { interactionId: v.id("interactions"), content: v.string(), qualificationQuestionField: v.optional(v.union(v.literal("need"), v.literal("budget"), v.literal("location"), v.literal("timeline"), v.literal("readiness"))) },
+  args: {
+    interactionId: v.id("interactions"),
+    content: v.string(),
+    qualificationQuestionField: v.optional(v.union(v.literal("need"), v.literal("budget"), v.literal("location"), v.literal("timeline"), v.literal("readiness"))),
+    catalogItemId: v.optional(v.id("catalogItems")),
+  },
   returns: v.union(v.null(), v.id("assistantDispatches")),
   handler: async (ctx, args) => {
     const content = normalizeAssistantReply(args.content);
     if (content.length < 2 || content.length > 1_000) return null;
-    if (requiresCommercialReview(content)) return null;
     const interaction = await ctx.db.get(args.interactionId);
-    if (!interaction || interaction.role !== "customer" || interaction.manualReviewRequired || !["text", "audio", "image"].includes(interaction.messageType ?? "") || !interaction.sessionId) return null;
+    if (!interaction) return null;
+    const business = await ctx.db.get(interaction.businessId);
+    const catalogApproved = await catalogQuoteApproved(ctx, business, args.catalogItemId, content);
+    if (!catalogApproved && requiresCommercialReview(content)) return null;
+    if (interaction.role !== "customer" || interaction.manualReviewRequired || !["text", "audio", "image"].includes(interaction.messageType ?? "") || !interaction.sessionId) return null;
     if (interaction.messageType === "image" && (interaction.imageAnalysisState !== "completed" || !interaction.imageAnalysis?.trim())) return null;
     const existing = await ctx.db.query("assistantDispatches").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).take(20);
     if (existing.some((dispatch) => (dispatch.kind ?? "assistant_reply") === "assistant_reply")) return null;
     const customer = await ctx.db.get(interaction.customerId);
-    const business = await ctx.db.get(interaction.businessId);
     const session = await ctx.db.get(interaction.sessionId);
     if (!canProcessInboxMessage(business, interaction) || !customer || customer.businessId !== interaction.businessId || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || (business.killSwitch ?? true)) return null;
     if ((business.businessSystemPrompt?.trim().length ?? 0) < BUSINESS_SYSTEM_PROMPT_MIN_LENGTH) return null;
@@ -235,6 +264,7 @@ export const reserve = internalMutation({
       ...(session.provider === "meta" ? { metaGeneration: session.generation, metaCheckAt: now + metaDispatchDeadline } : {}),
       kind: "assistant_reply",
       qualificationQuestionField: args.qualificationQuestionField,
+      ...(catalogApproved && args.catalogItemId ? { catalogItemId: args.catalogItemId } : {}),
       state: "reserved",
       attempts: 0,
       createdAt: now,
@@ -380,10 +410,7 @@ type AssistantContext = {
 
 const reviewReply = "Thanks for your message. I’ll pass this to the team to review.";
 
-function requiresCommercialReview(value: string): boolean {
-  const text = value.normalize("NFKC").replace(/[\u200B-\u200D\uFEFF]/g, "").toLowerCase();
-  return /[₦$€£¥%]|\b(?:ngn|usd|gbp|eur|naira|kobo|dollars?|percent|prices?|pricing|pricelist|quote|costs?|discounts?|promo(?:tion)?|negotiat\w*|markups?|margin|wholesale|free (?:delivery|shipping)|last price|best price|how much|payment|pay(?:s|ing|stack)?|paid|unpaid|settled|transfers?|transactions?|credited|credit alert|deposits?|refunds?|bank|account number|receipts?|invoice|funds|cash|received (?:the|your) money|confirmed (?:the|your) order)\b|\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\s*[km]\b|\b\d{8,}\b|(?:https?:\/\/|www\.)/u.test(text);
-}
+const requiresCommercialReview = containsCommercialClaim;
 
 function intelligencePrompt(context: AssistantContext): string {
   const knowledge = context.knowledge.filter((item) => !requiresCommercialReview(`${item.title} ${item.content}`)).map((item) => `- [${item.kind}] ${item.title}: ${item.content}`).join("\n") || "- No separately approved business facts are available.";
@@ -616,6 +643,29 @@ export const prepareForInteraction = internalAction({
         const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content: reviewReply });
         if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
         return null;
+      }
+      // Catalogue turns are answered from the saved items. The deterministic
+      // matcher runs before the commercial gate so an item the owner marked
+      // "quote automatically" can state its exact saved price. Everything else
+      // about prices, discounts, or payments still reaches the owner.
+      if (!current.isGroup) {
+        let catalogue: { handled: boolean; reply: string | null; catalogItemId: Id<"catalogItems"> | null } | null = null;
+        try {
+          catalogue = await ctx.runAction(internal.catalog.handleAssistantTurn, { interactionId: current.interactionId });
+        } catch (error) {
+          console.error("catalog_turn_failed", error instanceof Error ? error.message : "UNKNOWN");
+        }
+        if (catalogue?.handled) {
+          if (!catalogue.reply) return null;
+          if (!(await authorize())) return null;
+          const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, {
+            interactionId: current.interactionId,
+            content: catalogue.reply,
+            ...(catalogue.catalogItemId ? { catalogItemId: catalogue.catalogItemId } : {}),
+          });
+          if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
+          return null;
+        }
       }
       if (requiresCommercialReview(current.inboundContent)) {
         if (current.isGroup) return null;

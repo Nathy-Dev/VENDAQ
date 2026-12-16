@@ -23,6 +23,27 @@ Onboarding and **Settings → Connection** offer **Meta Cloud API** (recommended
 
 Deploy the Convex functions before releasing the matching frontend. Test each option with a separate pilot workspace and number. To switch an existing Evolution Go workspace, revoke it and reset it after the remote instance is removed. To switch an existing Meta workspace, disconnect the official link in the WhatsApp Business app and wait for Meta’s offboarding webhook to release the binding.
 
+## Products and services catalogue
+
+**Settings → Products & services** stores what the business sells, one item at a time: name, customer aliases, category, description, options, availability, photos/videos, and an amount in naira. Each item has its own quote setting, so owners choose per item whether Pipelixr may state the saved amount.
+
+- **Quote this amount automatically** answers product and amount questions with the exact saved figure, using a deterministic matcher rather than the language model. The reply can only use fields stored on that item.
+- **Off (the default)** still answers availability and product questions, but sends the amount request to the owner before anything about the amount is sent.
+- Bargaining, discounts, payment details, delivery fees, and stated customer amounts always go through the existing commercial-review gate. A workspace-level **never quote prices** setting overrides every item.
+- Requests that match no saved item are counted in **Customers asked for**, where the owner can add the missing item or dismiss it. Adding the item marks the request converted.
+
+Catalogue media is uploaded directly from the browser to Cloudinary with a short-lived signature minted by Convex. Configure these on the **Convex deployment** (not as `NEXT_PUBLIC` variables):
+
+```bash
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
+```
+
+Uploads are restricted to `businesses/<businessId>/catalog` and re-validated when an item is saved: images up to 10 MB, videos up to 50 MB, six assets per item. The API secret never reaches the browser. Without these variables the catalogue still works and the media controls stay hidden. Pipelixr holds media requests for the owner; it does not yet send images or video from WhatsApp.
+
+Legacy `inventory` rows can be imported once with `internal.migrations.catalogFromLegacyInventory` (`{ dryRun: true }` first). The import keeps names and naira amounts, defaults each item to owner-confirmed quoting, and does not copy legacy images.
+
 ## Local Development
 
 Use Node.js 24. The public pages can run without a real provider. For signed-in work, configure a separate development or preview deployment using `.env.example` and the [security runbook](planning/security-production-runbook.md); don't copy live credentials into local test runs.
