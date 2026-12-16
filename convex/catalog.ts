@@ -23,6 +23,7 @@ import {
   isBargainingTurn,
   isBookingTurn,
   isCatalogInfoIntent,
+  isGenericCatalogReference,
   matchCatalogItems,
   normalizeCatalogMediaInput,
   significantCatalogTokenCount,
@@ -343,6 +344,8 @@ const candidateItemValue = v.object({
   mediaCount: v.number(),
 });
 
+const RECENT_CATALOG_TURN_MS = 7 * 86_400_000;
+
 export const turnCandidate = internalQuery({
   args: { interactionId: v.id("interactions") },
   returns: v.union(v.null(), v.object({
@@ -353,6 +356,7 @@ export const turnCandidate = internalQuery({
     content: v.string(),
     aiNeverQuotePrice: v.boolean(),
     tone: v.union(v.literal("friendly"), v.literal("professional"), v.literal("playful"), v.null()),
+    recentCatalogItemId: v.union(v.id("catalogItems"), v.null()),
     items: v.array(candidateItemValue),
   })),
   handler: async (ctx, args) => {
@@ -375,6 +379,26 @@ export const turnCandidate = internalQuery({
       .order("asc")
       .take(MAX_CATALOG_ITEMS_PER_BUSINESS);
     if (items.length === 0) return null;
+    // Follow-ups like "Can I see the product" or "Can I see pictures" name no
+    // item, so resolve them against the last item this conversation quoted or
+    // shared media for.
+    const recentDispatches = await ctx.db.query("assistantDispatches")
+      .withIndex("by_customer_kind", (builder) => builder.eq("customerId", customer._id).eq("kind", "assistant_reply"))
+      .order("desc")
+      .take(20);
+    let recentCatalogItemId: Id<"catalogItems"> | null = null;
+    for (const dispatch of recentDispatches) {
+      if (dispatch.state !== "accepted" || dispatch.businessId !== business._id) continue;
+      if (Date.now() - dispatch.createdAt > RECENT_CATALOG_TURN_MS) break;
+      const itemId = dispatch.catalogContextItemId ?? dispatch.catalogMediaItemId ?? dispatch.catalogItemId;
+      if (!itemId) continue;
+      const turn = await ctx.db.get(dispatch.interactionId);
+      if (turn?.conversationId !== conversation._id) continue;
+      if (items.some((item) => item._id === itemId)) {
+        recentCatalogItemId = itemId;
+        break;
+      }
+    }
     return {
       interactionId: interaction._id,
       businessId: business._id,
@@ -383,6 +407,7 @@ export const turnCandidate = internalQuery({
       content: interaction.content,
       aiNeverQuotePrice: business.aiNeverQuotePrice === true,
       tone: business.aiTone ?? null,
+      recentCatalogItemId,
       items: items.map((item) => ({
         id: item._id,
         kind: item.kind,
@@ -440,9 +465,31 @@ export const recordGap = internalMutation({
   },
 });
 
-type TurnResult = { handled: boolean; reply: string | null; catalogItemId: Id<"catalogItems"> | null };
+type TurnMedia = { publicId: string; url: string; resourceType: "image" | "video"; format?: string; bytes?: number; width?: number; height?: number; durationMs?: number; thumbnailUrl?: string };
+type TurnResult = { handled: boolean; reply: string | null; catalogItemId: Id<"catalogItems"> | null; catalogMediaItemId: Id<"catalogItems"> | null; catalogContextItemId: Id<"catalogItems"> | null; media: TurnMedia[] };
 
-const emptyTurn: TurnResult = { handled: false, reply: null, catalogItemId: null };
+const emptyTurn: TurnResult = { handled: false, reply: null, catalogItemId: null, catalogMediaItemId: null, catalogContextItemId: null, media: [] };
+
+export const itemMedia = internalQuery({
+  args: { interactionId: v.id("interactions"), itemId: v.id("catalogItems") },
+  returns: v.union(v.null(), v.object({ itemId: v.id("catalogItems"), media: v.array(catalogMedia) })),
+  handler: async (ctx, args) => {
+    const interaction = await ctx.db.get(args.interactionId);
+    if (!interaction || interaction.role !== "customer" || interaction.isGroup || interaction.manualReviewRequired) return null;
+    const item = await ctx.db.get(args.itemId);
+    if (!item || item.businessId !== interaction.businessId || !item.isActive) return null;
+    return { itemId: item._id, media: item.media };
+  },
+});
+
+const turnResultValidator = v.object({
+  handled: v.boolean(),
+  reply: v.union(v.string(), v.null()),
+  catalogItemId: v.union(v.id("catalogItems"), v.null()),
+  catalogMediaItemId: v.union(v.id("catalogItems"), v.null()),
+  catalogContextItemId: v.union(v.id("catalogItems"), v.null()),
+  media: v.array(catalogMedia),
+});
 
 function ambiguousReply(items: CatalogMatcherItem[]): string {
   const names = items.slice(0, 3).map((item) => item.name);
@@ -452,37 +499,46 @@ function ambiguousReply(items: CatalogMatcherItem[]): string {
 
 export const handleAssistantTurn = internalAction({
   args: { interactionId: v.id("interactions") },
-  returns: v.object({
-    handled: v.boolean(),
-    reply: v.union(v.string(), v.null()),
-    catalogItemId: v.union(v.id("catalogItems"), v.null()),
-  }),
+  returns: turnResultValidator,
   handler: async (ctx, args): Promise<TurnResult> => {
     const candidate = await ctx.runQuery(internal.catalog.turnCandidate, args);
     if (!candidate) return emptyTurn;
     const content = candidate.content;
     // Booking, bargaining, and stated amounts stay with the existing flows.
     if (isBookingTurn(content) || isBargainingTurn(content) || containsStatedAmount(content)) return emptyTurn;
+    const mediaAsked = asksCatalogMedia(content);
     const match = matchCatalogItems(content, candidate.items);
     const intent = isCatalogInfoIntent(content);
-    if (match.kind === "none") {
-      if (intent && match.gapKey) {
-        await ctx.runMutation(internal.catalog.recordGap, { interactionId: args.interactionId, query: content });
+    let item: (typeof candidate.items)[number] | null = null;
+    if (match.kind === "single") {
+      const shortQuery = significantCatalogTokenCount(content) > 0 && significantCatalogTokenCount(content) <= 4;
+      if (!intent && !(shortQuery && match.score >= 10)) return emptyTurn;
+      item = match.item;
+    } else if (match.kind === "none" && mediaAsked && isGenericCatalogReference(content)) {
+      // "Can I see it", "Can I see the product", "Can I see pictures" refer to
+      // the last catalogue item this conversation quoted or showed, or the only
+      // item in a single-item catalogue. A request that names some other item
+      // is not resolved to an unrelated one.
+      const fallbackId = candidate.recentCatalogItemId ?? (candidate.items.length === 1 ? candidate.items[0].id : null);
+      if (fallbackId) item = candidate.items.find((entry) => entry.id === fallbackId) ?? null;
+    }
+    if (!item) {
+      if (match.kind === "none") {
+        if (intent && match.gapKey && !isGenericCatalogReference(content)) {
+          await ctx.runMutation(internal.catalog.recordGap, { interactionId: args.interactionId, query: content });
+        }
+        return emptyTurn;
       }
-      return emptyTurn;
+      if (match.kind === "ambiguous") {
+        if (!intent) return emptyTurn;
+        const reply = ambiguousReply(match.items);
+        if (containsCommercialClaim(reply)) return emptyTurn;
+        return { handled: true, reply, catalogItemId: null, catalogMediaItemId: null, catalogContextItemId: null, media: [] };
+      }
     }
-    if (match.kind === "ambiguous") {
-      if (!intent) return emptyTurn;
-      const reply = ambiguousReply(match.items);
-      if (containsCommercialClaim(reply)) return emptyTurn;
-      return { handled: true, reply, catalogItemId: null };
-    }
-    const item = match.item;
-    const shortQuery = significantCatalogTokenCount(content) > 0 && significantCatalogTokenCount(content) <= 4;
-    if (!intent && !(shortQuery && match.score >= 10)) return emptyTurn;
+    if (!item) return emptyTurn;
 
     const priceAsked = asksCatalogPrice(content);
-    const mediaAsked = asksCatalogMedia(content);
     const quotePrice = item.quoteMode === "auto"
       && item.priceKobo !== undefined
       && !candidate.aiNeverQuotePrice
@@ -495,9 +551,15 @@ export const handleAssistantTurn = internalAction({
     const remainder = quotedPrice ? reply.replaceAll(quotedPrice, "") : reply;
     if (containsCommercialClaim(remainder)) return emptyTurn;
 
+    let media: TurnMedia[] = [];
+    if (mediaAsked && item.mediaCount > 0 && item.availability !== "out_of_stock") {
+      const assets = await ctx.runQuery(internal.catalog.itemMedia, { interactionId: args.interactionId, itemId: item.id });
+      if (!assets || assets.itemId !== item.id) return emptyTurn;
+      media = assets.media;
+    }
+
     let rescueQuestion: string | null = null;
     if (priceAsked && !quotePrice) rescueQuestion = `Confirm the current details for "${item.name}" for this customer.`;
-    if (mediaAsked && item.mediaCount > 0) rescueQuestion = `Send the saved photos or video for "${item.name}" to this customer.`;
     if (rescueQuestion) {
       await ctx.runMutation(internal.commerceIntelligence.createGenerationRescue, {
         interactionId: args.interactionId,
@@ -510,6 +572,9 @@ export const handleAssistantTurn = internalAction({
       handled: true,
       reply,
       catalogItemId: quotePrice && item.priceKobo !== undefined ? item.id : null,
+      catalogMediaItemId: media.length > 0 ? item.id : null,
+      catalogContextItemId: item.id,
+      media,
     };
   },
 });

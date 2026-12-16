@@ -143,7 +143,10 @@ function CatalogForm({ workspace, data }: {
 
   async function uploadMedia(file: File): Promise<MediaDraft> {
     const isVideo = file.type.startsWith("video/") || /\.(mp4|m4v|mov|webm|avi|mkv|3gp)$/i.test(file.name);
-    const limit = isVideo ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
+    const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+    const supported = isVideo ? extension === "mp4" : ["jpg", "jpeg", "png", "webp"].includes(extension);
+    if (!supported) throw new Error("UNSUPPORTED_MEDIA_FORMAT");
+    const limit = isVideo ? 16 * 1024 * 1024 : 5 * 1024 * 1024;
     if (file.size > limit) throw new Error("FILE_TOO_LARGE");
     const signature = await signMedia({ businessId: workspace.businessId });
     const resource = isVideo ? "video" : "image";
@@ -186,7 +189,8 @@ function CatalogForm({ workspace, data }: {
 
   function uploadErrorMessage(error: unknown): string {
     const message = error instanceof Error ? error.message : "";
-    if (message === "FILE_TOO_LARGE") return "That file is too large. Use images under 10 MB or videos under 50 MB.";
+    if (message === "UNSUPPORTED_MEDIA_FORMAT") return "WhatsApp can show JPG, PNG or WebP images and MP4 videos. Please upload one of those formats.";
+    if (message === "FILE_TOO_LARGE") return "That file is too large for WhatsApp. Use images under 5 MB or MP4 videos under 16 MB.";
     if (message === "UPLOAD_NETWORK") return "This browser blocked the upload to Cloudinary. Turn off any ad-blocker or strict privacy extension, reload the page, and try again.";
     if (message.startsWith("UPLOAD_REJECTED")) return `Cloudinary rejected that file. ${message.slice("UPLOAD_REJECTED".length).trim()}`;
     if (!data.mediaConfigured || message.includes("MEDIA_NOT_CONFIGURED")) return "Media uploads are not configured on this deployment yet.";
@@ -272,7 +276,7 @@ function CatalogForm({ workspace, data }: {
 
         <div style={{ marginTop: 12 }}>
           <p className={styles.rowTitle}>Photos and videos</p>
-          <p className={styles.rowDesc}>Up to 6. Images under 10 MB, videos under 50 MB. Pipelixr still asks you to send media in chat.</p>
+          <p className={styles.rowDesc}>Up to 6. JPG, PNG or WebP images under 5 MB; MP4 videos under 16 MB. When customers ask to see this item, Pipelixr sends these photos and videos automatically.</p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 8 }}>
             {form.media.map((asset) => <div key={asset.publicId} style={{ position: "relative" }}>
               <div
@@ -286,7 +290,7 @@ function CatalogForm({ workspace, data }: {
               <button type="button" className={buttonClass.secondary} disabled={uploading || busy || !data.mediaConfigured} onClick={() => fileInput.current?.click()}>
                 <ImagePlus size={14} aria-hidden="true" />{uploading ? "Uploading…" : "Add media"}
               </button>
-              <input ref={fileInput} type="file" accept="image/*,video/*" multiple hidden onChange={(event) => { void chooseFiles(event.target.files); event.target.value = ""; }} />
+              <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,.jpg,.jpeg,.png,.webp,.mp4" multiple hidden onChange={(event) => { void chooseFiles(event.target.files); event.target.value = ""; }} />
             </>}
           </div>
           {!data.mediaConfigured && <p className={styles.fieldHelp}>Media uploads are not configured on this deployment.</p>}

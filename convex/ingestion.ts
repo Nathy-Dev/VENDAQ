@@ -210,7 +210,17 @@ export const applyEvent = internalMutation({
         return null;
       }
       const messageKey = session.provider === "meta" ? `meta:${session.providerInstanceId}:${payload.messageId}` : `${session._id}:${event.eventKey}`;
-      const existingMessage = await ctx.db.query("interactions").withIndex("by_business_event", (builder) => builder.eq("businessId", business._id).eq("providerEventKey", messageKey)).unique();
+      let existingMessage = await ctx.db.query("interactions").withIndex("by_business_event", (builder) => builder.eq("businessId", business._id).eq("providerEventKey", messageKey)).unique();
+      // Evolution Go emits a SendMessage webhook echo for every message the
+      // instance sends, including assistant replies and catalogue media. Those
+      // rows are mirrored synchronously by the dispatch ledger with the same
+      // provider message ID, so attach the echo to the existing owner row
+      // instead of showing the message twice in the inbox.
+      if (!existingMessage && session.provider !== "meta" && payload.fromMe) {
+        const providerMatches = await ctx.db.query("interactions").withIndex("by_whatsapp_id", (builder) => builder.eq("whatsappMessageId", payload.messageId)).take(10);
+        existingMessage = providerMatches.find((entry) => entry.businessId === business._id && entry.role === "owner" && (entry.sessionId === undefined || entry.sessionId === session._id)) ?? null;
+        if (existingMessage) await ctx.db.patch(existingMessage._id, { providerEventKey: messageKey });
+      }
       const liveMetaInbound = session.provider === "meta" && !payload.fromMe && !payload.historical;
       const metaInboundAt = Math.min(payload.eventAt, event.receivedAt);
       // A message can be imported from initial history and then delivered again

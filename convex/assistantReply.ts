@@ -8,7 +8,7 @@ import { decryptSecret } from "./lib/crypto";
 import { assistantReplyDelayMs, BUSINESS_SYSTEM_PROMPT_MIN_LENGTH } from "./lib/launch";
 import { foundationPolicy } from "./lib/policy";
 import { canSendServiceMessage } from "./lib/compliance";
-import { providerSendResult, sendAuthorizedAssistantText, showAuthorizedAssistantTyping } from "./lib/evolution";
+import { providerSendResult, sendAuthorizedAssistantMedia, sendAuthorizedAssistantText, showAuthorizedAssistantTyping } from "./lib/evolution";
 import { groupMayAutoReply } from "./lib/groupGovernance";
 import { CUSTOMER_SPEECH_STYLE_RULES, normalizeAssistantReply, WHATSAPP_CHANNEL_RULES } from "./lib/assistantStyle";
 import { containsCommercialClaim } from "./lib/suggestions";
@@ -21,7 +21,7 @@ import { canProcessInboxMessage } from "./lib/inboxAi";
 import type { ActionCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import type { Doc } from "./_generated/dataModel";
-import { metaRecipient, MetaError, sendMetaText, META_SERVICE_WINDOW_MS } from "./lib/meta";
+import { metaRecipient, MetaError, sendMetaMedia, sendMetaText, META_SERVICE_WINDOW_MS } from "./lib/meta";
 import { requireBusiness } from "./lib/authorization";
 import { automaticDeliveryCheck, closeAutomaticDispatch } from "./followUps";
 
@@ -202,12 +202,32 @@ async function catalogQuoteApproved(
   return !requiresCommercialReview(content.replaceAll(amount, ""));
 }
 
+export type DispatchMedia = { publicId: string; url: string; resourceType: "image" | "video" };
+const dispatchMediaValidator = v.array(v.object({ publicId: v.string(), url: v.string(), resourceType: v.union(v.literal("image"), v.literal("video")) }));
+
+async function catalogMediaForSend(
+  ctx: MutationCtx | QueryCtx,
+  business: Doc<"businesses"> | null,
+  itemId: Id<"catalogItems"> | undefined,
+): Promise<DispatchMedia[]> {
+  if (!itemId || !business) return [];
+  const item = await ctx.db.get(itemId);
+  if (!item || item.businessId !== business._id || !item.isActive || item.availability === "out_of_stock") return [];
+  const prefix = `businesses/${business._id}/`;
+  const media = item.media
+    .filter((asset) => asset.publicId.startsWith(prefix) && /^https:\/\/res\.cloudinary\.com\//.test(asset.url) && (asset.resourceType === "image" || asset.resourceType === "video"))
+    .map((asset) => ({ publicId: asset.publicId, url: asset.url, resourceType: asset.resourceType }));
+  return media;
+}
+
 export const reserve = internalMutation({
   args: {
     interactionId: v.id("interactions"),
     content: v.string(),
     qualificationQuestionField: v.optional(v.union(v.literal("need"), v.literal("budget"), v.literal("location"), v.literal("timeline"), v.literal("readiness"))),
     catalogItemId: v.optional(v.id("catalogItems")),
+    catalogMediaItemId: v.optional(v.id("catalogItems")),
+    catalogContextItemId: v.optional(v.id("catalogItems")),
   },
   returns: v.union(v.null(), v.id("assistantDispatches")),
   handler: async (ctx, args) => {
@@ -218,6 +238,13 @@ export const reserve = internalMutation({
     const business = await ctx.db.get(interaction.businessId);
     const catalogApproved = await catalogQuoteApproved(ctx, business, args.catalogItemId, content);
     if (!catalogApproved && requiresCommercialReview(content)) return null;
+    const catalogMedia = args.catalogMediaItemId ? await catalogMediaForSend(ctx, business, args.catalogMediaItemId) : [];
+    if (args.catalogMediaItemId && catalogMedia.length === 0) return null;
+    let catalogContextItemId: Id<"catalogItems"> | undefined;
+    if (args.catalogContextItemId) {
+      const contextItem = await ctx.db.get(args.catalogContextItemId);
+      if (contextItem && contextItem.businessId === interaction.businessId && contextItem.isActive) catalogContextItemId = contextItem._id;
+    }
     if (interaction.role !== "customer" || interaction.manualReviewRequired || !["text", "audio", "image"].includes(interaction.messageType ?? "") || !interaction.sessionId) return null;
     if (interaction.messageType === "image" && (interaction.imageAnalysisState !== "completed" || !interaction.imageAnalysis?.trim())) return null;
     const existing = await ctx.db.query("assistantDispatches").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).take(20);
@@ -265,6 +292,8 @@ export const reserve = internalMutation({
       kind: "assistant_reply",
       qualificationQuestionField: args.qualificationQuestionField,
       ...(catalogApproved && args.catalogItemId ? { catalogItemId: args.catalogItemId } : {}),
+      ...(catalogMedia.length > 0 && args.catalogMediaItemId ? { catalogMediaItemId: args.catalogMediaItemId } : {}),
+      ...(catalogContextItemId ? { catalogContextItemId } : {}),
       state: "reserved",
       attempts: 0,
       createdAt: now,
@@ -306,7 +335,18 @@ export const cancelBeforeSubmit = internalMutation({
 });
 
 export const finish = internalMutation({
-  args: { dispatchId: v.id("assistantDispatches"), state: v.union(v.literal("accepted"), v.literal("failed"), v.literal("unknown"), v.literal("cancelled")), providerMessageId: v.optional(v.string()), errorCode: v.optional(v.string()), metaReconciled: v.optional(v.boolean()) },
+  args: {
+    dispatchId: v.id("assistantDispatches"),
+    state: v.union(v.literal("accepted"), v.literal("failed"), v.literal("unknown"), v.literal("cancelled")),
+    providerMessageId: v.optional(v.string()),
+    media: v.optional(v.array(v.object({
+      providerMessageId: v.optional(v.string()),
+      url: v.string(),
+      resourceType: v.union(v.literal("image"), v.literal("video")),
+    }))),
+    errorCode: v.optional(v.string()),
+    metaReconciled: v.optional(v.boolean()),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const dispatch = await ctx.db.get(args.dispatchId);
@@ -347,19 +387,96 @@ export const finish = internalMutation({
       const allowAnalysis = inbound && canProcessInboxMessage(await ctx.db.get(dispatch.businessId), inbound);
       const customer = await ctx.db.get(dispatch.customerId);
       if (!customer || customer.deletedAt !== undefined) return null;
-      const session = dispatch.metaGeneration === undefined ? null : await ctx.db.get(dispatch.sessionId);
-      const providerEventKey = session?.providerInstanceId && args.providerMessageId ? `meta:${session.providerInstanceId}:${args.providerMessageId}` : undefined;
-      const mirror = providerEventKey ? await ctx.db.query("interactions").withIndex("by_business_event", (builder) => builder.eq("businessId", dispatch.businessId).eq("providerEventKey", providerEventKey)).unique() : null;
+      const session = await ctx.db.get(dispatch.sessionId);
+      // Meta echoes carry a provider message ID that maps 1:1 to a signed
+      // webhook event key. Evolution Go echoes the outbound SendMessage with
+      // `data.Info.ID`, which matches the ID returned by /send/text and
+      // /send/media, so those mirrors are matched by provider message ID.
+      const isMeta = session?.provider === "meta" || dispatch.metaGeneration !== undefined;
+      const metaSession = isMeta && session?.provider === "meta" ? session : null;
+      const metaEventKey = (providerMessageId: string | undefined) =>
+        metaSession?.providerInstanceId && providerMessageId ? `meta:${metaSession.providerInstanceId}:${providerMessageId}` : undefined;
+      const findMirrorByProviderId = async (providerMessageId: string | undefined) => {
+        if (!providerMessageId || isMeta) return null;
+        const matches = await ctx.db.query("interactions").withIndex("by_whatsapp_id", (builder) => builder.eq("whatsappMessageId", providerMessageId)).take(10);
+        return matches.find((entry) => entry.businessId === dispatch.businessId && entry.customerId === dispatch.customerId && entry.role === "owner") ?? null;
+      };
+      const providerEventKey = metaEventKey(args.providerMessageId);
+      // Evolution Go uses the caller-supplied text `id` as the outbound
+      // message ID and echoes it back in data.Info.ID. /send/text sends the
+      // inbound interaction ID as that `id`, so the echo always carries it,
+      // even if a provider build reports a different response field.
+      const textProviderMessageId = isMeta ? args.providerMessageId : dispatch.interactionId;
+      const textMirrorCandidates = isMeta
+        ? []
+        : [...new Set([textProviderMessageId, args.providerMessageId].filter((value): value is string => Boolean(value)))];
+      const mirror = providerEventKey
+        ? await ctx.db.query("interactions").withIndex("by_business_event", (builder) => builder.eq("businessId", dispatch.businessId).eq("providerEventKey", providerEventKey)).unique()
+        : await (async () => {
+          for (const candidate of textMirrorCandidates) {
+            const found = await findMirrorByProviderId(candidate);
+            if (found) return found;
+          }
+          return null;
+        })();
+      const insertedMedia: Array<Id<"interactions">> = [];
+      const insertMediaMirrors = async (baseTimestamp: number) => {
+        for (const [index, asset] of (args.media ?? []).entries()) {
+          if (!/^https:\/\/res\.cloudinary\.com\//.test(asset.url)) continue;
+          const mediaEventKey = metaEventKey(asset.providerMessageId);
+          const existingMedia = mediaEventKey
+            ? await ctx.db.query("interactions").withIndex("by_business_event", (builder) => builder.eq("businessId", dispatch.businessId).eq("providerEventKey", mediaEventKey)).unique()
+            : await findMirrorByProviderId(asset.providerMessageId);
+          if (existingMedia) {
+            if (existingMedia.customerId === dispatch.customerId && existingMedia.role === "owner") {
+              await ctx.db.patch(existingMedia._id, {
+                assistantDispatchId: dispatch._id,
+                ...(existingMedia.mediaUrl ? {} : { mediaUrl: asset.url }),
+                ...(existingMedia.manualReviewRequired ? { manualReviewRequired: false } : {}),
+              });
+            }
+            continue;
+          }
+          const mediaInteractionId = await ctx.db.insert("interactions", {
+            businessId: dispatch.businessId,
+            customerId: dispatch.customerId,
+            ...(inbound?.conversationId ? { conversationId: inbound.conversationId } : {}),
+            sessionId: dispatch.sessionId,
+            role: "owner",
+            content: "",
+            timestamp: baseTimestamp + index + 1,
+            receivedAt: now,
+            aiProcessingEpoch: inbound?.aiProcessingEpoch ?? null,
+            isGroup: dispatch.isGroup,
+            messageType: asset.resourceType,
+            mediaUrl: asset.url,
+            aiProcessedAt: now,
+            assistantDispatchId: dispatch._id,
+            manualReviewRequired: false,
+            ...(mediaEventKey ? { providerEventKey: mediaEventKey } : {}),
+            ...(asset.providerMessageId ? { whatsappMessageId: asset.providerMessageId } : {}),
+            expiresAt: now + foundationPolicy().messageRetentionDays * 86_400_000,
+          });
+          insertedMedia.push(mediaInteractionId);
+        }
+      };
       if (mirror) {
         if (mirror.customerId === dispatch.customerId && mirror.role === "owner") await ctx.db.patch(mirror._id, { assistantDispatchId: dispatch._id });
+        if (args.media?.length && inbound?.conversationId) {
+          await insertMediaMirrors(now);
+          const conversation = await ctx.db.get(inbound.conversationId);
+          if (conversation && insertedMedia.length > 0) await ctx.db.patch(conversation._id, { revision: conversation.revision + insertedMedia.length, lastEventAt: Math.max(conversation.lastEventAt, now + insertedMedia.length), messageCount: conversation.messageCount + insertedMedia.length });
+        }
         return null;
       }
-      const interactionId = await ctx.db.insert("interactions", { businessId: dispatch.businessId, customerId: dispatch.customerId, ...(inbound?.conversationId ? { conversationId: inbound.conversationId } : {}), sessionId: dispatch.sessionId, role: "owner", content: dispatch.content, timestamp: now, receivedAt: now, aiProcessingEpoch: inbound?.aiProcessingEpoch ?? null, isGroup: dispatch.isGroup, messageType: "text", aiProcessedAt: now, assistantDispatchId: dispatch._id, ...(providerEventKey ? { providerEventKey, whatsappMessageId: args.providerMessageId } : {}), expiresAt: now + foundationPolicy().messageRetentionDays * 86_400_000 });
+      const interactionId = await ctx.db.insert("interactions", { businessId: dispatch.businessId, customerId: dispatch.customerId, ...(inbound?.conversationId ? { conversationId: inbound.conversationId } : {}), sessionId: dispatch.sessionId, role: "owner", content: dispatch.content, timestamp: now, receivedAt: now, aiProcessingEpoch: inbound?.aiProcessingEpoch ?? null, isGroup: dispatch.isGroup, messageType: "text", aiProcessedAt: now, assistantDispatchId: dispatch._id, ...(providerEventKey ? { providerEventKey } : {}), ...(args.providerMessageId ? { whatsappMessageId: args.providerMessageId } : {}), ...(!isMeta && !args.providerMessageId && textProviderMessageId ? { whatsappMessageId: textProviderMessageId } : {}), expiresAt: now + foundationPolicy().messageRetentionDays * 86_400_000 });
+      if (args.media?.length) await insertMediaMirrors(now);
       if (inbound?.conversationId) await recordResponseTime(ctx, { businessId: dispatch.businessId, conversationId: inbound.conversationId, responseInteractionId: interactionId, responseAt: now, source: sellerReply ? "owner" : "assistant" });
-      if (customer) await ctx.db.patch(customer._id, { lastInteraction: Math.max(customer.lastInteraction, now), lastOutboundAt: now });
+      if (customer) await ctx.db.patch(customer._id, { lastInteraction: Math.max(customer.lastInteraction, now + insertedMedia.length), lastOutboundAt: now + insertedMedia.length });
       if (inbound?.conversationId) {
         const conversation = await ctx.db.get(inbound.conversationId);
-        if (conversation) await ctx.db.patch(conversation._id, { revision: conversation.revision + 1, lastEventAt: Math.max(conversation.lastEventAt, now), lastOwnerAt: Math.max(conversation.lastOwnerAt ?? 0, now), messageCount: conversation.messageCount + 1 });
+        const added = 1 + insertedMedia.length;
+        if (conversation) await ctx.db.patch(conversation._id, { revision: conversation.revision + added, lastEventAt: Math.max(conversation.lastEventAt, now + insertedMedia.length), lastOwnerAt: Math.max(conversation.lastOwnerAt ?? 0, now + insertedMedia.length), messageCount: conversation.messageCount + added });
         if (allowAnalysis && dispatch.qualificationQuestionField) await ctx.scheduler.runAfter(0, internal.leadQualification.recordQuestionAsked, { conversationId: inbound.conversationId, interactionId: inbound._id, field: dispatch.qualificationQuestionField, askedAt: now });
       }
       const missed = await ctx.db.query("missedRevenueOpportunities").withIndex("by_interaction", (builder) => builder.eq("interactionId", dispatch.interactionId)).unique();
@@ -649,7 +766,7 @@ export const prepareForInteraction = internalAction({
       // "quote automatically" can state its exact saved price. Everything else
       // about prices, discounts, or payments still reaches the owner.
       if (!current.isGroup) {
-        let catalogue: { handled: boolean; reply: string | null; catalogItemId: Id<"catalogItems"> | null } | null = null;
+        let catalogue: { handled: boolean; reply: string | null; catalogItemId: Id<"catalogItems"> | null; catalogMediaItemId: Id<"catalogItems"> | null; catalogContextItemId: Id<"catalogItems"> | null } | null = null;
         try {
           catalogue = await ctx.runAction(internal.catalog.handleAssistantTurn, { interactionId: current.interactionId });
         } catch (error) {
@@ -662,6 +779,8 @@ export const prepareForInteraction = internalAction({
             interactionId: current.interactionId,
             content: catalogue.reply,
             ...(catalogue.catalogItemId ? { catalogItemId: catalogue.catalogItemId } : {}),
+            ...(catalogue.catalogMediaItemId ? { catalogMediaItemId: catalogue.catalogMediaItemId } : {}),
+            ...(catalogue.catalogContextItemId ? { catalogContextItemId: catalogue.catalogContextItemId } : {}),
           });
           if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
           return null;
@@ -747,7 +866,20 @@ export const submit = internalAction({
           return null;
         }
         const messageId = await sendMetaText({ token, phoneId: current.providerInstanceId, target: current.target, content: current.content, dispatchId: args.dispatchId });
-        await ctx.runMutation(internal.assistantReply.finish, { ...args, state: "accepted", providerMessageId: messageId });
+        const sentMedia: Array<{ providerMessageId?: string; url: string; resourceType: "image" | "video" }> = [];
+        let mediaError: string | undefined;
+        for (const asset of current.media) {
+          try {
+            const mediaMessageId = await sendMetaMedia({ token, phoneId: current.providerInstanceId, target: current.target, dispatchId: args.dispatchId, media: asset });
+            sentMedia.push({ providerMessageId: mediaMessageId, url: asset.url, resourceType: asset.resourceType });
+          } catch (error) {
+            mediaError = error instanceof Error ? error.message : "META_MEDIA_SEND_FAILED";
+            console.error("catalog_media_send_failed", mediaError);
+            if (error instanceof MetaError && error.code === "META_AUTH_EXPIRED" && record.binding) await ctx.runMutation(internal.metaConnections.healthResult, { ...record.binding, code: mediaError, stopSending: true });
+            break;
+          }
+        }
+        await ctx.runMutation(internal.assistantReply.finish, { ...args, state: "accepted", providerMessageId: messageId, ...(sentMedia.length ? { media: sentMedia } : {}), ...(mediaError ? { errorCode: `CATALOG_MEDIA_SEND_FAILED:${mediaError}`.slice(0, 120) } : {}) });
         return null;
       }
       if (!(await ctx.runQuery(internal.assistantReply.dispatchForSubmit, args))) {
@@ -775,7 +907,32 @@ export const submit = internalAction({
       }
       const result = await sendAuthorizedAssistantText({ token: currentToken, instanceId: revalidated.providerInstanceId, target: revalidated.target, content: revalidated.content, interactionId: revalidated.interactionId });
       const provider = providerSendResult(result);
-      await ctx.runMutation(internal.assistantReply.finish, { dispatchId: args.dispatchId, state: "accepted", ...(provider.messageId ? { providerMessageId: provider.messageId } : {}) });
+      const sentMedia: Array<{ providerMessageId?: string; url: string; resourceType: "image" | "video" }> = [];
+      let mediaError: string | undefined;
+      for (const asset of revalidated.media) {
+        try {
+          const mediaResult = await sendAuthorizedAssistantMedia({
+            token: currentToken,
+            instanceId: revalidated.providerInstanceId,
+            target: revalidated.target,
+            mediaUrl: asset.url,
+            mediaType: asset.resourceType,
+          });
+          const mediaProvider = providerSendResult(mediaResult);
+          sentMedia.push({ ...(mediaProvider.messageId ? { providerMessageId: mediaProvider.messageId } : {}), url: asset.url, resourceType: asset.resourceType });
+        } catch (error) {
+          mediaError = error instanceof Error ? error.message : "PROVIDER_MEDIA_SEND_FAILED";
+          console.error("catalog_media_send_failed", mediaError);
+          break;
+        }
+      }
+      await ctx.runMutation(internal.assistantReply.finish, {
+        dispatchId: args.dispatchId,
+        state: "accepted",
+        ...(provider.messageId ? { providerMessageId: provider.messageId } : {}),
+        ...(sentMedia.length ? { media: sentMedia } : {}),
+        ...(mediaError ? { errorCode: `CATALOG_MEDIA_SEND_FAILED:${mediaError}`.slice(0, 120) } : {}),
+      });
     } catch (error) {
       const code = error instanceof Error ? error.message : "SEND_FAILED";
       const state = (error instanceof MetaError && error.rejected) || ["PROVIDER_NOT_CONFIGURED", "PROVIDER_DISABLED", "INSECURE_PROVIDER_URL", "INVALID_PROVIDER_URL", "INVALID_PROVIDER_AUTH_MODE", "PROVIDER_AUTH_FAILED"].includes(code) ? "failed" as const : "unknown" as const;
@@ -788,7 +945,7 @@ export const submit = internalAction({
 
 export const dispatchForSubmit = internalQuery({
   args: { dispatchId: v.id("assistantDispatches") },
-  returns: v.union(v.null(), v.object({ businessId: v.id("businesses"), interactionId: v.id("interactions"), target: v.string(), content: v.string(), tokenCiphertext: v.string(), providerInstanceId: v.string(), meta: v.boolean(), automated: v.boolean(), binding: v.optional(v.object({ sessionId: v.id("whatsappSessions"), generation: v.number() })) })),
+  returns: v.union(v.null(), v.object({ businessId: v.id("businesses"), interactionId: v.id("interactions"), target: v.string(), content: v.string(), tokenCiphertext: v.string(), providerInstanceId: v.string(), meta: v.boolean(), automated: v.boolean(), binding: v.optional(v.object({ sessionId: v.id("whatsappSessions"), generation: v.number() })), media: dispatchMediaValidator })),
   handler: async (ctx, args) => {
     const dispatch = await ctx.db.get(args.dispatchId);
     if (!dispatch || dispatch.state !== "submitting") return null;
@@ -800,7 +957,7 @@ export const dispatchForSubmit = internalQuery({
     ]);
     if (dispatch.kind === "seller_reply") {
       if (business?.foundationVersion !== 1 || !session || !interaction || interaction.businessId !== business._id || !customer || customer.phone !== dispatch.target || !session.providerInstanceId || dispatch.metaGeneration !== session.generation || !await sellerReplyTarget(ctx, business, customer, session)) return null;
-      return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: session.tokenCiphertext, providerInstanceId: session.providerInstanceId, meta: true, automated: false, binding: { sessionId: session._id, generation: session.generation } };
+      return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: session.tokenCiphertext, providerInstanceId: session.providerInstanceId, meta: true, automated: false, binding: { sessionId: session._id, generation: session.generation }, media: [] };
     }
     // Automatic follow-ups are authorized by their own engine: they do not
     // require a hand-written business prompt or a customer auto-reply opt-in,
@@ -816,7 +973,7 @@ export const dispatchForSubmit = internalQuery({
       if (requiresCommercialReview(dispatch.content)) return null;
       const meta = check.session.provider === "meta";
       if (meta && (dispatch.metaGeneration !== check.session.generation || !metaCanReply(check.session, check.interaction, check.conversation, dispatch.target, "follow_up"))) return null;
-      return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: check.session.tokenCiphertext, providerInstanceId, meta, automated: true, ...(meta ? { binding: { sessionId: check.session._id, generation: check.session.generation } } : {}) };
+      return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: check.session.tokenCiphertext, providerInstanceId, meta, automated: true, ...(meta ? { binding: { sessionId: check.session._id, generation: check.session.generation } } : {}), media: [] };
     }
     if (!interaction || !canProcessInboxMessage(business, interaction) || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || (business.killSwitch ?? true)) return null;
     const access = await billingAccess(ctx, business);
@@ -832,7 +989,7 @@ export const dispatchForSubmit = internalQuery({
       if (!dispatch.ownerRescueId || !(business.customerAutoReplyEnabled ?? false)) return null;
       const rescue = await ctx.db.get(dispatch.ownerRescueId);
       if (!rescue || rescue.state !== "sending" || rescue.businessId !== business._id || rescue.customerId !== customer._id || rescue.interactionId !== interaction._id || rescue.ownerAnswer !== dispatch.content || rescue.expiresAt <= Date.now()) return null;
-      return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: session.tokenCiphertext, providerInstanceId: session.providerInstanceId, meta, automated: true, ...(meta ? { binding: { sessionId: session._id, generation: session.generation } } : {}) };
+      return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: session.tokenCiphertext, providerInstanceId: session.providerInstanceId, meta, automated: true, ...(meta ? { binding: { sessionId: session._id, generation: session.generation } } : {}), media: [] };
     }
     const isGroup = interaction.isGroup ?? customer.isGroup ?? false;
     // A reply reserved with a catalogue item was already authorized against the
@@ -842,6 +999,10 @@ export const dispatchForSubmit = internalQuery({
     const catalogApproved = await catalogQuoteApproved(ctx, business, dispatch.catalogItemId, dispatch.content);
     if (!catalogApproved && requiresCommercialReview(dispatch.content)) return null;
     if (!catalogApproved && requiresCommercialReview(interaction.content) && dispatch.content !== reviewReply) return null;
+    const catalogMedia = dispatch.catalogMediaItemId ? await catalogMediaForSend(ctx, business, dispatch.catalogMediaItemId) : [];
+    // The saved media is detached when the owner removes or archives the item;
+    // cancel the promised media turn instead of sending a text-only reply.
+    if (dispatch.catalogMediaItemId && catalogMedia.length === 0) return null;
     if (isGroup !== dispatch.isGroup) return null;
     if (isGroup) {
       if (!(business.groupAutoReplyEnabled ?? false)) return null;
@@ -850,6 +1011,6 @@ export const dispatchForSubmit = internalQuery({
     } else if (!(business.customerAutoReplyEnabled ?? false)) {
       return null;
     }
-    return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: session.tokenCiphertext, providerInstanceId: session.providerInstanceId, meta, automated: true, ...(meta ? { binding: { sessionId: session._id, generation: session.generation } } : {}) };
+    return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: session.tokenCiphertext, providerInstanceId: session.providerInstanceId, meta, automated: true, ...(meta ? { binding: { sessionId: session._id, generation: session.generation } } : {}), media: catalogMedia };
   },
 });

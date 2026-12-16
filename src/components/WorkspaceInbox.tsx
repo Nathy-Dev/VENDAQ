@@ -326,12 +326,17 @@ function MessageBubble({ message, contact, workspace, grouped, tail }: { message
         {message.transcript ? <p className={styles.transcript}>{message.transcript}</p> : <p className={styles.mediaPlaceholder}>Open in WhatsApp to listen.</p>}
       </div> : message.type === "image" ? <div className={styles.mediaBody}>
         <span className={styles.mediaLabel}><ImageIcon size={14} aria-hidden="true" />Photo</span>
+        {message.mediaUrl && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={message.mediaUrl} alt="Photo" loading="lazy" className={styles.mediaImage} />
+        )}
         {message.text && <p className={styles.transcript}>{message.text}</p>}
       </div> : message.type === "video" || message.type === "document" || message.type === "location" ? <div className={styles.mediaBody}>
         <span className={styles.mediaLabel}>
           {message.type === "video" ? <Video size={14} aria-hidden="true" /> : message.type === "document" ? <FileText size={14} aria-hidden="true" /> : <MapPin size={14} aria-hidden="true" />}
           {message.type === "video" ? "Video" : message.type === "document" ? (message.fileName || "Document") : "Location"}
         </span>
+        {message.type === "video" && message.mediaUrl && <video src={message.mediaUrl} controls preload="metadata" playsInline className={styles.mediaVideo} />}
         {message.text && <p className={styles.transcript}>{message.text}</p>}
       </div> : message.text ? <p className={styles.messageText}>{message.text}</p> : <p className={styles.mediaPlaceholder}>[{message.type} message. View in WhatsApp]</p>}
       {note && <span className={styles.messageNote}>{note}</span>}

@@ -2,14 +2,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import { assistantReplyDelayMs } from "../convex/lib/launch";
 import { normalizeAssistantReply } from "../convex/lib/assistantStyle";
-import { aiTenant, createHarness, tenant } from "./harness";
+import { providerSendResult } from "../convex/lib/evolution";
+import { aiTenant, createHarness, drain, message, tenant, webhook } from "./harness";
 
 const directPrompt = "You represent Launch Safety, a Nigerian retail business. Answer only with verified facts from this system prompt, never invent prices, stock, delivery dates, policies, discounts, or payment details, ask one short clarifying question when information is missing, and escalate complaints, refunds, and uncertain requests to the owner using concise friendly WhatsApp language.";
 
 async function inboundInteraction(
   harness: ReturnType<typeof createHarness>,
   source: Awaited<ReturnType<typeof tenant>>,
-  options: { content?: string; isGroup?: boolean; wasMentioned?: boolean; target?: string; messageType?: "text" | "audio"; classifierLabel?: "buying_signal" | "inquiry" | "payment_related" | "casual_noise" | "manual_review" } = {},
+  options: { content?: string; isGroup?: boolean; wasMentioned?: boolean; target?: string; messageType?: "text" | "audio"; classifierLabel?: "buying_signal" | "inquiry" | "payment_related" | "casual_noise" | "manual_review"; withConversation?: boolean } = {},
 ) {
   const now = Date.now();
   return await harness.run(async (ctx) => {
@@ -25,9 +26,21 @@ async function inboundInteraction(
       isGroup: options.isGroup ?? false,
       tags: options.isGroup ? ["group"] : ["captured"],
     });
+    const conversationId = options.withConversation
+      ? await ctx.db.insert("conversations", {
+          businessId: source.businessId,
+          customerId,
+          identityKey: `assistant-${target}`,
+          revision: 1,
+          lastEventAt: now,
+          lastInboundAt: now,
+          messageCount: 1,
+        })
+      : undefined;
     return await ctx.db.insert("interactions", {
       businessId: source.businessId,
       customerId,
+      ...(conversationId ? { conversationId } : {}),
       sessionId: source.sessionId,
       role: "customer",
       content: options.content ?? "Is this available?",
@@ -473,6 +486,196 @@ describe("Launch 1 assistant authorization", () => {
     // No catalogue item is attached, so the amount was never authorized.
     const dispatchId = await harness.mutation(internal.assistantReply.reserve, { interactionId, content: "Yes, we have whatsapp Automation. It's ₦200,000." });
     expect(dispatchId).toBeNull();
+  });
+
+  it("sends catalogue photos and video after the reply and mirrors them in the inbox", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "catalog-media-evolution");
+    await source.owner.mutation(api.businessProfile.save, {
+      businessId: source.businessId,
+      systemPrompt: directPrompt,
+      customerAutoReplyEnabled: true,
+      groupAutoReplyEnabled: false,
+    });
+    const imageUrl = `https://res.cloudinary.com/demo/image/upload/v1/businesses/${source.businessId}/catalog/abaya.jpg`;
+    const videoUrl = `https://res.cloudinary.com/demo/video/upload/v1/businesses/${source.businessId}/catalog/abaya.mp4`;
+    await source.owner.mutation(api.catalog.saveItem, {
+      businessId: source.businessId,
+      kind: "product",
+      name: "Black Ankara Abaya",
+      aliases: ["abaya"],
+      priceKobo: 1_250_000,
+      quoteMode: "auto",
+      availability: "in_stock",
+      variants: [],
+      media: [
+        { publicId: `businesses/${source.businessId}/catalog/abaya`, url: imageUrl, resourceType: "image", format: "jpg" },
+        { publicId: `businesses/${source.businessId}/catalog/abaya-video`, url: videoUrl, resourceType: "video", format: "mp4" },
+      ],
+    });
+    const interactionId = await inboundInteraction(harness, source, { content: "Can I see the black ankara abaya?", withConversation: true });
+    vi.stubEnv("FOUNDATION_PROVIDER_ENABLED", "true");
+    vi.stubEnv("EVOLUTION_GO_URL", "https://provider.example.test");
+    vi.stubEnv("EVOLUTION_GO_API_KEY", "synthetic-provider-key");
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : {} });
+      if (url.endsWith("/message/presence")) return Response.json({ message: "success" });
+      if (url.endsWith("/send/text")) return Response.json({ data: { Info: { ID: "provider-text-id" } } });
+      if (url.endsWith("/send/media")) return Response.json({ data: { Info: { ID: `provider-media-${calls.length}` } } });
+      throw new Error(`Unexpected provider request: ${url}`);
+    }));
+
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
+    await drain(harness);
+
+    const [dispatch] = await harness.run((ctx) => ctx.db.query("assistantDispatches").collect());
+    expect(dispatch).toMatchObject({ state: "accepted", catalogMediaItemId: expect.anything() });
+    expect(dispatch.errorCode).toBeUndefined();
+    expect(dispatch.content).toContain("photos or video");
+    expect(dispatch.content).not.toContain(imageUrl);
+    expect(await harness.run((ctx) => ctx.db.query("ownerRescueRequests").collect())).toHaveLength(0);
+
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual(["/message/presence", "/send/text", "/send/media", "/send/media"]);
+    expect(calls[1].body).toMatchObject({ number: "2348000000099@s.whatsapp.net", text: dispatch.content });
+    expect(calls[2].body).toEqual({ number: "2348000000099@s.whatsapp.net", url: imageUrl, type: "image", caption: "" });
+    expect(calls[3].body).toEqual({ number: "2348000000099@s.whatsapp.net", url: videoUrl, type: "video", caption: "" });
+
+    const customer = (await source.owner.query(api.foundation.customers, { businessId: source.businessId }))[0];
+    const messages = await source.owner.query(api.foundation.messages, { businessId: source.businessId, customerId: customer.customerId });
+    const ownerMessages = messages.filter((message) => message.role === "owner").sort((left, right) => left.timestamp - right.timestamp);
+    expect(ownerMessages).toMatchObject([
+      { text: dispatch.content, type: "text", mediaUrl: null },
+      { type: "image", mediaUrl: imageUrl },
+      { type: "video", mediaUrl: videoUrl },
+    ]);
+  });
+
+  it("still sends the text and records partial media failure without retrying", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "catalog-media-partial");
+    await source.owner.mutation(api.businessProfile.save, {
+      businessId: source.businessId,
+      systemPrompt: directPrompt,
+      customerAutoReplyEnabled: true,
+      groupAutoReplyEnabled: false,
+    });
+    const imageUrl = `https://res.cloudinary.com/demo/image/upload/v1/businesses/${source.businessId}/catalog/abaya.jpg`;
+    const videoUrl = `https://res.cloudinary.com/demo/video/upload/v1/businesses/${source.businessId}/catalog/abaya.mp4`;
+    await source.owner.mutation(api.catalog.saveItem, {
+      businessId: source.businessId,
+      kind: "product",
+      name: "Black Ankara Abaya",
+      aliases: ["abaya"],
+      priceKobo: 1_250_000,
+      quoteMode: "auto",
+      availability: "in_stock",
+      variants: [],
+      media: [
+        { publicId: `businesses/${source.businessId}/catalog/abaya`, url: imageUrl, resourceType: "image", format: "jpg" },
+        { publicId: `businesses/${source.businessId}/catalog/abaya-video`, url: videoUrl, resourceType: "video", format: "mp4" },
+      ],
+    });
+    const interactionId = await inboundInteraction(harness, source, { content: "Can I see the black ankara abaya?", withConversation: true });
+    vi.stubEnv("FOUNDATION_PROVIDER_ENABLED", "true");
+    vi.stubEnv("EVOLUTION_GO_URL", "https://provider.example.test");
+    vi.stubEnv("EVOLUTION_GO_API_KEY", "synthetic-provider-key");
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/message/presence")) return Response.json({ message: "success" });
+      if (url.endsWith("/send/text")) return Response.json({ data: { Info: { ID: "provider-text-id" } } });
+      if (url.endsWith("/send/media")) return new Response(null, { status: 500 });
+      throw new Error(`Unexpected provider request: ${url}`);
+    }));
+
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
+    await drain(harness);
+
+    const [dispatch] = await harness.run((ctx) => ctx.db.query("assistantDispatches").collect());
+    expect(dispatch.state).toBe("accepted");
+    expect(dispatch.errorCode).toContain("CATALOG_MEDIA_SEND_FAILED");
+    const customer = (await source.owner.query(api.foundation.customers, { businessId: source.businessId }))[0];
+    const messages = await source.owner.query(api.foundation.messages, { businessId: source.businessId, customerId: customer.customerId });
+    expect(messages.filter((message) => message.role === "owner")).toHaveLength(1);
+  });
+
+  it("collapses Evolution Go SendMessage echoes of the assistant text and media", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "catalog-media-echo");
+    await source.owner.mutation(api.businessProfile.save, {
+      businessId: source.businessId,
+      systemPrompt: directPrompt,
+      customerAutoReplyEnabled: true,
+      groupAutoReplyEnabled: false,
+    });
+    const imageUrl = `https://res.cloudinary.com/demo/image/upload/v1/businesses/${source.businessId}/catalog/abaya.jpg`;
+    await source.owner.mutation(api.catalog.saveItem, {
+      businessId: source.businessId,
+      kind: "product",
+      name: "Black Ankara Abaya",
+      aliases: ["abaya"],
+      priceKobo: 1_250_000,
+      quoteMode: "auto",
+      availability: "in_stock",
+      variants: [],
+      media: [
+        { publicId: `businesses/${source.businessId}/catalog/abaya`, url: imageUrl, resourceType: "image", format: "jpg" },
+      ],
+    });
+    const interactionId = await inboundInteraction(harness, source, { content: "Can I see the black ankara abaya?", withConversation: true });
+    vi.stubEnv("FOUNDATION_PROVIDER_ENABLED", "true");
+    vi.stubEnv("EVOLUTION_GO_URL", "https://provider.example.test");
+    vi.stubEnv("EVOLUTION_GO_API_KEY", "synthetic-provider-key");
+    const sentIds: string[] = [];
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/message/presence")) return Response.json({ message: "success" });
+      if (url.endsWith("/send/text")) {
+        sentIds.push("provider-text-id");
+        return Response.json({ data: { Info: { ID: "provider-text-id" } } });
+      }
+      if (url.endsWith("/send/media")) {
+        sentIds.push("provider-media-id");
+        return Response.json({ data: { Info: { ID: "provider-media-id" } } });
+      }
+      throw new Error(`Unexpected provider request: ${url}`);
+    }));
+
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
+    await drain(harness);
+
+    const messages = await source.owner.query(api.foundation.messages, { businessId: source.businessId, customerId: (await source.owner.query(api.foundation.customers, { businessId: source.businessId }))[0].customerId });
+    const dispatch = (await harness.run((ctx) => ctx.db.query("assistantDispatches").collect()))[0];
+    expect(messages.filter((entry) => entry.role === "owner")).toHaveLength(2);
+
+    // Evolution Go echoes each outbound message as a SendMessage webhook with
+    // the same provider message ID, carrying the media caption or text body.
+    const echoes = [
+      message(source, { fromMe: true, id: sentIds[0], chat: "2348000000099@s.whatsapp.net", content: { conversation: dispatch.content } }),
+      message(source, { fromMe: true, id: sentIds[1], chat: "2348000000099@s.whatsapp.net", content: { imageMessage: { caption: "" } } }),
+    ];
+    for (const echo of echoes) expect((await webhook(harness, echo)).status).toBe(202);
+    await drain(harness);
+
+    const afterEchoes = await source.owner.query(api.foundation.messages, { businessId: source.businessId, customerId: (await source.owner.query(api.foundation.customers, { businessId: source.businessId }))[0].customerId });
+    const ownerMessages = afterEchoes.filter((entry) => entry.role === "owner").sort((left, right) => left.timestamp - right.timestamp);
+    expect(ownerMessages).toMatchObject([
+      { text: dispatch.content, type: "text", mediaUrl: null },
+      { type: "image", mediaUrl: imageUrl },
+    ]);
+    // A duplicate echo delivery is still deduplicated after the first echo
+    // attached its provider event key to the mirrored owner row.
+    expect((await webhook(harness, echoes[1])).status).toBe(202);
+    await drain(harness);
+    const afterDuplicate = await source.owner.query(api.foundation.messages, { businessId: source.businessId, customerId: (await source.owner.query(api.foundation.customers, { businessId: source.businessId }))[0].customerId });
+    expect(afterDuplicate.filter((entry) => entry.role === "owner")).toHaveLength(2);
+  });
+
+  it("parses the real provider message ID from Evolution Go send responses", () => {
+    expect(providerSendResult({ message: "success", data: { Info: { ID: "3EB0ABC" } } })).toEqual({ messageId: "3EB0ABC" });
+    expect(providerSendResult({ messageId: "swagger-message-id" })).toEqual({ messageId: "swagger-message-id" });
+    expect(providerSendResult({})).toEqual({ messageId: null });
   });
 
   it("marks an ambiguous provider outcome unknown and never retries it", async () => {

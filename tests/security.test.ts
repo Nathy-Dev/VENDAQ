@@ -120,7 +120,7 @@ describe("foundation security invariants", () => {
     expect(await harness.run((ctx) => ctx.db.get(sessionId))).not.toBeNull();
   });
 
-  it.each(["/send/text", "/send/image", "/message/read", "/message/react", "/chat/presence", "/group/send", "/instance/delete"])("denies %s regardless of provider enablement", async (path) => {
+  it.each(["/send/text", "/send/image", "/send/media", "/message/read", "/message/react", "/chat/presence", "/group/send", "/instance/delete"])("denies %s regardless of provider enablement", async (path) => {
     vi.stubEnv("FOUNDATION_PROVIDER_ENABLED", "true");
     await expect(providerRequest("POST", path)).rejects.toThrow("OUTBOUND_DISABLED");
     expect(fetch).not.toHaveBeenCalled();

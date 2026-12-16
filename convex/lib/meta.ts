@@ -153,6 +153,21 @@ export async function sendMetaText(args: { token: string; phoneId: string; targe
   return messageId;
 }
 
+export async function sendMetaMedia(args: { token: string; phoneId: string; target: string; dispatchId: string; media: { url: string; resourceType: "image" | "video" } }) {
+  const to = metaRecipient(args.target);
+  if (process.env.META_WHATSAPP_SEND_ENABLED !== "true") throw new MetaError("META_SEND_DISABLED");
+  const url = args.media.url.trim();
+  if (!metaId(args.phoneId) || !to || !/^https:\/\/res\.cloudinary\.com\//.test(url) || url.length > 500) throw new MetaError("META_INVALID_MEDIA_DESTINATION");
+  if (args.media.resourceType !== "image" && args.media.resourceType !== "video") throw new MetaError("META_INVALID_MEDIA_DESTINATION");
+  const result = await graph(`${args.phoneId}/messages`, { method: "POST", token: args.token, body: {
+    messaging_product: "whatsapp", recipient_type: "individual", to, type: args.media.resourceType,
+    [args.media.resourceType]: { link: url }, biz_opaque_callback_data: args.dispatchId,
+  } });
+  const messageId = Array.isArray(result.messages) ? object(result.messages[0]).id : null;
+  if (!metaMessageId(messageId)) throw new MetaError("META_SEND_UNCONFIRMED", false);
+  return messageId;
+}
+
 export async function downloadMetaMedia(args: { token: string; phoneId: string; id: unknown; kind: "audio" | "image"; canProcess: () => Promise<boolean> }) {
   if (!metaId(args.id) || !metaId(args.phoneId) || !await args.canProcess()) throw new MetaError("META_MEDIA_NOT_AUTHORIZED");
   const metadata = await graph(args.id, { token: args.token, params: { phone_number_id: args.phoneId } });

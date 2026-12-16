@@ -84,6 +84,36 @@ export async function sendAuthorizedAssistantText(options: {
   });
 }
 
+// Media sending shares the same narrow internal path as text: it is reachable
+// only after the assistant dispatch module has revalidated authorization.
+export async function sendAuthorizedAssistantMedia(options: {
+  token: string;
+  instanceId: string;
+  target: string;
+  mediaUrl: string;
+  mediaType: "image" | "video";
+  caption?: string;
+}): Promise<unknown> {
+  if (!options.target || !/^https:\/\/res\.cloudinary\.com\//.test(options.mediaUrl) || options.mediaUrl.length > 500) {
+    throw new Error("INVALID_ASSISTANT_MEDIA");
+  }
+  if (options.mediaType !== "image" && options.mediaType !== "video") throw new Error("INVALID_ASSISTANT_MEDIA");
+  // Evolution Go's MediaStruct takes the remote `url` and a `type` of
+  // "image" or "video"; the server downloads the Cloudinary link itself and
+  // detects the MIME type. `id` is left empty so the server generates a fresh
+  // message ID for each media message.
+  return executeProviderRequest("POST", "/send/media", {
+    token: options.token,
+    instanceId: options.instanceId,
+    body: {
+      number: options.target,
+      url: options.mediaUrl,
+      type: options.mediaType,
+      caption: (options.caption ?? "").slice(0, 1_000),
+    },
+  });
+}
+
 export async function showAuthorizedAssistantTyping(options: {
   token: string;
   instanceId: string;
@@ -421,6 +451,9 @@ export function providerSendResult(result: unknown): { messageId: string | null 
   const root = object(result);
   const data = object(root.data);
   const key = object(data.key ?? root.key);
-  const messageId = text(root.id ?? root.messageId ?? data.id ?? data.messageId ?? key.id);
+  // Evolution Go returns MessageSendStruct as `data`, so the generated ID is at
+  // `data.Info.ID` (the OpenAPI schema also documents a top-level `messageId`).
+  const info = object(data.Info ?? data.info ?? root.Info ?? root.info);
+  const messageId = text(root.id ?? root.messageId ?? data.id ?? data.messageId ?? info.ID ?? info.id ?? key.id);
   return { messageId: messageId || null };
 }

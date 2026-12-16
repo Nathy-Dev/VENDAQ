@@ -420,6 +420,113 @@ describe("Meta WhatsApp Coexistence", () => {
     expect(await harness.run((ctx) => ctx.db.query("metaWebhookIncidents").collect())).toEqual([]);
   });
 
+  it("sends catalogue photos and video over Meta after the reply and mirrors them in the inbox", async () => {
+    const harness = createHarness();
+    const source = await connect(harness);
+    await source.owner.mutation(api.businessProfile.save, {
+      businessId: source.businessId,
+      systemPrompt: "You represent Launch, a Nigerian retail business. Answer only with verified facts from this system prompt, never invent prices, stock, delivery dates, policies, discounts, or payment details, ask one short clarifying question when information is missing, and escalate uncertain requests to the owner.",
+      customerAutoReplyEnabled: true,
+      groupAutoReplyEnabled: false,
+    });
+    await source.owner.mutation(api.businessProfile.setAssistantEnabled, { businessId: source.businessId, enabled: true });
+    vi.setSystemTime(Date.now() + 2_000);
+    const imageUrl = `https://res.cloudinary.com/demo/image/upload/v1/businesses/${source.businessId}/catalog/abaya.jpg`;
+    const videoUrl = `https://res.cloudinary.com/demo/video/upload/v1/businesses/${source.businessId}/catalog/abaya.mp4`;
+    await source.owner.mutation(api.catalog.saveItem, {
+      businessId: source.businessId,
+      kind: "product",
+      name: "Black Ankara Abaya",
+      aliases: ["abaya"],
+      priceKobo: 1_250_000,
+      quoteMode: "auto",
+      availability: "in_stock",
+      variants: [],
+      media: [
+        { publicId: `businesses/${source.businessId}/catalog/abaya`, url: imageUrl, resourceType: "image", format: "jpg" },
+        { publicId: `businesses/${source.businessId}/catalog/abaya-video`, url: videoUrl, resourceType: "video", format: "mp4" },
+      ],
+    });
+    let messageId = 0;
+    const sentBodies: Array<Record<string, unknown>> = [];
+    vi.mocked(fetch).mockReset().mockImplementation(async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.endsWith(`/${phoneId}/messages`)) {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        sentBodies.push(body);
+        messageId += 1;
+        return Response.json({ messages: [{ id: `wamid.out-${messageId}` }] });
+      }
+      throw new Error(`Unexpected Graph request: ${pathname}`);
+    });
+
+    expect((await post(harness, inbound("wamid.inbound-media", seconds(), "Can I see pictures"))).status).toBe(200);
+    await drain(harness);
+
+    const dispatch = await harness.run((ctx) => ctx.db.query("assistantDispatches").first());
+    expect(dispatch?.state).toBe("accepted");
+    expect(dispatch?.content).toContain("photos or video");
+    expect(dispatch?.errorCode).toBeUndefined();
+    expect(sentBodies.map((body) => body.type)).toEqual(["text", "image", "video"]);
+    expect(sentBodies[0]).toMatchObject({ to: recipient, type: "text", text: { body: dispatch?.content } });
+    expect(sentBodies[1]).toMatchObject({ to: recipient, type: "image", image: { link: imageUrl } });
+    expect(sentBodies[2]).toMatchObject({ to: recipient, type: "video", video: { link: videoUrl } });
+
+    const args = await conversation(source);
+    const messages = await source.owner.query(api.foundation.messages, args);
+    const ownerMessages = messages.filter((message) => message.role === "owner").sort((left, right) => left.timestamp - right.timestamp);
+    expect(ownerMessages).toMatchObject([
+      { text: dispatch?.content, type: "text", mediaUrl: null },
+      { type: "image", mediaUrl: imageUrl },
+      { type: "video", mediaUrl: videoUrl },
+    ]);
+  });
+
+  it("keeps the text reply accepted when Meta rejects a catalogue image", async () => {
+    const harness = createHarness();
+    const source = await connect(harness);
+    await source.owner.mutation(api.businessProfile.save, {
+      businessId: source.businessId,
+      systemPrompt: "You represent Launch, a Nigerian retail business. Answer only with verified facts from this system prompt, never invent prices, stock, delivery dates, policies, discounts, or payment details, ask one short clarifying question when information is missing, and escalate uncertain requests to the owner.",
+      customerAutoReplyEnabled: true,
+      groupAutoReplyEnabled: false,
+    });
+    await source.owner.mutation(api.businessProfile.setAssistantEnabled, { businessId: source.businessId, enabled: true });
+    vi.setSystemTime(Date.now() + 2_000);
+    const imageUrl = `https://res.cloudinary.com/demo/image/upload/v1/businesses/${source.businessId}/catalog/abaya.jpg`;
+    await source.owner.mutation(api.catalog.saveItem, {
+      businessId: source.businessId,
+      kind: "product",
+      name: "Black Ankara Abaya",
+      aliases: ["abaya"],
+      priceKobo: 1_250_000,
+      quoteMode: "auto",
+      availability: "in_stock",
+      variants: [],
+      media: [{ publicId: `businesses/${source.businessId}/catalog/abaya`, url: imageUrl, resourceType: "image", format: "jpg" }],
+    });
+    vi.mocked(fetch).mockReset().mockImplementation(async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.endsWith(`/${phoneId}/messages`)) {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (body.type === "image") return Response.json({ error: { code: 131053 } }, { status: 400 });
+        return Response.json({ messages: [{ id: "wamid.text-only" }] });
+      }
+      throw new Error(`Unexpected Graph request: ${pathname}`);
+    });
+
+    expect((await post(harness, inbound("wamid.inbound-media-fail", seconds(), "Can I see the black ankara abaya?"))).status).toBe(200);
+    await drain(harness);
+
+    const dispatch = await harness.run((ctx) => ctx.db.query("assistantDispatches").first());
+    expect(dispatch?.state).toBe("accepted");
+    expect(dispatch?.errorCode).toBe("CATALOG_MEDIA_SEND_FAILED:META_GRAPH_REJECTED");
+    const args = await conversation(source);
+    const ownerMessages = (await source.owner.query(api.foundation.messages, args)).filter((message) => message.role === "owner");
+    expect(ownerMessages).toHaveLength(1);
+    expect(ownerMessages[0]).toMatchObject({ type: "text", mediaUrl: null });
+  });
+
   it("stays connected when the health check returns a partial account status", async () => {
     const harness = createHarness();
     const source = await connect(harness);

@@ -32,8 +32,13 @@ export const catalogMedia = v.object({
 
 export const MAX_CATALOG_ITEMS_PER_BUSINESS = 200;
 export const MAX_CATALOG_MEDIA_PER_ITEM = 6;
-export const MAX_CATALOG_IMAGE_BYTES = 10 * 1024 * 1024;
-export const MAX_CATALOG_VIDEO_BYTES = 50 * 1024 * 1024;
+// WhatsApp limits: images up to 5 MB (JPEG/PNG/WebP) and videos up to 16 MB
+// (MP4). Evolution Go only uploads the same image types and video/mp4, so
+// anything outside these bounds would upload to Cloudinary but fail at send.
+export const MAX_CATALOG_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_CATALOG_VIDEO_BYTES = 16 * 1024 * 1024;
+const ALLOWED_IMAGE_FORMATS = new Set(["jpg", "jpeg", "png", "webp"]);
+const ALLOWED_VIDEO_FORMATS = new Set(["mp4"]);
 
 export type CatalogKind = "product" | "service";
 export type CatalogAvailability = "in_stock" | "made_to_order" | "out_of_stock";
@@ -76,9 +81,21 @@ const STOPWORDS = new Set([
   "samples", "available", "availability", "stock", "shop", "store", "sell", "selling", "dey", "na",
 ]);
 
-const PRODUCT_INTENT = /\b(?:price|prices|pricing|cost|costs|how much|how mush|wetin be|wetin dey|do you (?:have|sell|stock|get)|did you have|you get|una get|available|availability|in stock|out of stock|send (?:me )?(?:the )?(?:picture|pictures|photo|photos|video|videos|sample|samples)|pictures|photos|videos|what sizes|which sizes|sizes|colours|colors|price list|catalogue|catalog|show me)\b/i;
+const PRODUCT_INTENT = /\b(?:price|prices|pricing|cost|costs|how much|how mush|wetin be|wetin dey|do you (?:have|sell|stock|get)|did you have|you get|una get|available|availability|in stock|out of stock|send (?:me )?(?:the )?(?:picture|pictures|photo|photos|video|videos|sample|samples)|pictures|photos|videos|what sizes|which sizes|sizes|colours|colors|price list|catalogue|catalog|show me|can i see|could i see|may i see|want to see|let me see|can i view)\b/i;
 const PRICE_INTENT = /\b(?:price|prices|pricing|cost|costs|how much|how mush|wetin be|how many naira|naira|amount)\b/i;
-const MEDIA_INTENT = /\b(?:picture|pictures|photo|photos|video|videos|sample|samples)\b/i;
+const MEDIA_INTENT = /\b(?:picture|pictures|photo|photos|video|videos|sample|samples|image|images|media)\b/i;
+const VIEW_INTENT = /\b(?:(?:can|could|may|fit)\s+i\s+(?:see|view|look at)|(?:want|wanna|would like|'?d like|need)\s+to\s+(?:see|view)|let\s+me\s+(?:see|view|look at)|show\s+me)\b/i;
+// Words that only point back to an item already discussed ("the product",
+// "pictures") instead of naming one. They let a follow-up resolve to the last
+// catalogue item in the conversation without matching an unrelated item.
+const GENERIC_REFERENCE_TOKENS = new Set([
+  "see", "view", "look", "product", "service", "item", "thing", "something", "anything",
+  "media", "image", "more", "detail", "info", "information", "about", "picture", "photo",
+  "video", "sample",
+]);
+// Words that frame a question ("can I see") but are not part of what the
+// customer asked about, so gap keys stay stable across wordings.
+const QUESTION_WORDS = new Set(["see", "view", "look", "fit", "show", "can", "could", "may", "would", "will", "wanna", "need"]);
 const BARGAIN_INTENT = /\b(?:last price|best price|final price|reduce|discount|negotiate|cheaper|lower the|abeg|manage|beat (?:the )?price|price drop|whats? your last)\b/i;
 const BOOKING_INTENT = /\b(?:book|booking|appointment|appointments|schedule|reschedule|slot|slots|cancel my)\b/i;
 // When the customer states an amount they are usually negotiating, not asking a
@@ -168,7 +185,9 @@ export function matchCatalogItems<T extends CatalogMatcherItem>(query: string, i
 export function catalogGapKey(value: string): string | null {
   const tokens = catalogTokens(value);
   if (tokens.length === 0) return null;
-  return tokens.slice(0, 6).join(" ").slice(0, 80);
+  const subject = tokens.filter((token) => !QUESTION_WORDS.has(token));
+  const chosen = subject.length > 0 ? subject : tokens;
+  return chosen.slice(0, 6).join(" ").slice(0, 80);
 }
 
 export function significantCatalogTokenCount(value: string): number {
@@ -184,7 +203,15 @@ export function asksCatalogPrice(value: string): boolean {
 }
 
 export function asksCatalogMedia(value: string): boolean {
-  return MEDIA_INTENT.test(value);
+  const normalized = normalizeCatalogText(value);
+  if (MEDIA_INTENT.test(value) || MEDIA_INTENT.test(normalized)) return true;
+  // "Show me the price" is a price question, not a request for images.
+  if (asksCatalogPrice(value)) return false;
+  return VIEW_INTENT.test(normalized) || VIEW_INTENT.test(value);
+}
+
+export function isGenericCatalogReference(value: string): boolean {
+  return catalogTokens(value).every((token) => GENERIC_REFERENCE_TOKENS.has(token));
 }
 
 export function isBargainingTurn(value: string): boolean {
@@ -258,10 +285,20 @@ export function composeCatalogReply(item: CatalogReplyItem, options: CatalogRepl
     reply += ` Available in ${label}s: ${options}.`;
     reply += ` Which ${label} would you like?`;
   }
-  if (options.asksMedia && item.mediaCount > 0) {
-    reply += " The team will send the photos or video here shortly.";
+  if (options.asksMedia) {
+    reply += item.mediaCount > 0
+      ? " I'll send the photos or video here now."
+      : " I don't have photos or video to share for it yet.";
   }
   return reply;
+}
+
+function catalogMediaFormat(media: { format?: string; url: string }): string {
+  const declared = media.format?.trim().toLowerCase();
+  if (declared) return declared === "jpeg" ? "jpg" : declared;
+  const match = media.url.split(/[?#]/, 1)[0].match(/\.([a-z0-9]{2,5})$/i);
+  const extension = match?.[1]?.toLowerCase();
+  return extension === "jpeg" ? "jpg" : extension ?? "";
 }
 
 /**
@@ -280,6 +317,9 @@ export function normalizeCatalogMediaInput(value: CatalogMediaInput, businessId:
   if (bytes !== undefined && (!Number.isFinite(bytes) || bytes < 0 || bytes > MAX_CATALOG_VIDEO_BYTES)) throw new Error("INVALID_CATALOG_MEDIA");
   if (value.resourceType === "image" && bytes !== undefined && bytes > MAX_CATALOG_IMAGE_BYTES) throw new Error("INVALID_CATALOG_MEDIA");
   const format = value.format?.trim().slice(0, 12) || undefined;
+  const detectedFormat = catalogMediaFormat({ ...(format ? { format } : {}), url });
+  const allowedFormats = value.resourceType === "image" ? ALLOWED_IMAGE_FORMATS : ALLOWED_VIDEO_FORMATS;
+  if (!allowedFormats.has(detectedFormat)) throw new Error("INVALID_CATALOG_MEDIA");
   const thumbnailUrl = value.thumbnailUrl?.trim().slice(0, 500) || undefined;
   if (thumbnailUrl && !/^https:\/\/res\.cloudinary\.com\//.test(thumbnailUrl)) throw new Error("INVALID_CATALOG_MEDIA");
   return {

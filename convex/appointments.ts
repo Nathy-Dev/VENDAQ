@@ -1379,7 +1379,10 @@ async function deliverAppointmentNotice(ctx: ActionCtx, target: {
       return { ok: true as const, messageId: await sendMetaText({ token, phoneId: target.providerInstanceId, target: target.customerPhone, content: target.content, dispatchId: reference }) };
     }
     const result = await sendAuthorizedAssistantText({ token, instanceId: target.providerInstanceId, target: target.customerPhone, content: target.content, interactionId: reference });
-    return { ok: true as const, messageId: providerSendResult(result).messageId ?? undefined };
+    // Evolution Go uses the caller-supplied `id` as the outbound message ID,
+    // so `reference` is the ID its SendMessage echo will carry even when the
+    // response omits data.Info.ID.
+    return { ok: true as const, messageId: providerSendResult(result).messageId ?? reference };
   } catch (error) {
     const code = error instanceof Error ? error.message : "SEND_FAILED";
     return { ok: false as const, code: error instanceof MetaError && !error.rejected ? "SEND_UNCONFIRMED" : code };
@@ -1540,6 +1543,11 @@ async function recordOutbound(
     const mirror = await ctx.db.query("interactions").withIndex("by_business_event", (builder) => builder.eq("businessId", business._id).eq("providerEventKey", providerEventKey)).unique();
     if (mirror) return mirror._id;
   }
+  if (session?.provider !== "meta" && args.providerMessageId) {
+    const matches = await ctx.db.query("interactions").withIndex("by_whatsapp_id", (builder) => builder.eq("whatsappMessageId", args.providerMessageId)).take(10);
+    const mirror = matches.find((entry) => entry.businessId === business._id && entry.customerId === customer._id && entry.role === "owner");
+    if (mirror) return mirror._id;
+  }
   const retentionDays = business.messageRetentionDays ?? foundationPolicy().messageRetentionDays;
   const interactionId = await ctx.db.insert("interactions", {
     businessId: business._id,
@@ -1553,7 +1561,8 @@ async function recordOutbound(
     isGroup: false,
     messageType: "text",
     aiProcessedAt: now,
-    ...(providerEventKey ? { providerEventKey, whatsappMessageId: metaMessageId } : {}),
+    ...(providerEventKey ? { providerEventKey } : {}),
+    ...(args.providerMessageId ? { whatsappMessageId: args.providerMessageId } : {}),
     expiresAt: now + retentionDays * DAY_MS,
   });
   await ctx.db.patch(customer._id, { lastInteraction: Math.max(customer.lastInteraction, now), lastOutboundAt: now });

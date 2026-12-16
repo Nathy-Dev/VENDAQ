@@ -3,12 +3,15 @@ import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import {
   MAX_CATALOG_IMAGE_BYTES,
+  MAX_CATALOG_VIDEO_BYTES,
+  asksCatalogMedia,
   composeCatalogReply,
   containsStatedAmount,
   formatNaira,
   isBargainingTurn,
   isBookingTurn,
   isCatalogInfoIntent,
+  isGenericCatalogReference,
   matchCatalogItems,
   normalizeCatalogMediaInput,
   type CatalogReplyItem,
@@ -56,9 +59,16 @@ type ItemSeed = {
   quoteMode?: "auto" | "owner_only";
   availability?: "in_stock" | "made_to_order" | "out_of_stock";
   variants?: Array<{ label: string; options: string[] }>;
-  media?: Array<{ publicId: string; url: string; resourceType: "image" | "video" }>;
+  media?: Array<{ publicId: string; url: string; resourceType: "image" | "video"; format?: string }>;
   gapId?: Id<"catalogGaps">;
 };
+
+function mediaSeed(source: Awaited<ReturnType<typeof setup>>) {
+  return [
+    { publicId: `businesses/${source.businessId}/catalog/abaya-1`, url: "https://res.cloudinary.com/demo/image/upload/v1/businesses/abaya-1.jpg", resourceType: "image" as const, format: "jpg" },
+    { publicId: `businesses/${source.businessId}/catalog/abaya-2`, url: "https://res.cloudinary.com/demo/video/upload/v1/businesses/abaya-2.mp4", resourceType: "video" as const, format: "mp4" },
+  ];
+}
 
 async function addItem(source: Awaited<ReturnType<typeof setup>>, seed: ItemSeed = {}) {
   return await source.owner.mutation(api.catalog.saveItem, {
@@ -75,12 +85,12 @@ async function addItem(source: Awaited<ReturnType<typeof setup>>, seed: ItemSeed
   });
 }
 
-async function inbound(harness: Harness, source: Awaited<ReturnType<typeof setup>>, content: string) {
+async function inbound(harness: Harness, source: Awaited<ReturnType<typeof setup>>, content: string, existing?: { customerId: Id<"customers">; conversationId: Id<"conversations"> }) {
   const now = Date.now();
   const phone = `2348070000${String(++chatCounter).padStart(3, "0")}@s.whatsapp.net`;
   return await harness.run(async (ctx) => {
     const business = await ctx.db.get(source.businessId);
-    const customerId = await ctx.db.insert("customers", {
+    const customerId = existing?.customerId ?? await ctx.db.insert("customers", {
       businessId: source.businessId,
       phone,
       identityKey: phone,
@@ -91,7 +101,7 @@ async function inbound(harness: Harness, source: Awaited<ReturnType<typeof setup
       isGroup: false,
       tags: [],
     });
-    const conversationId = await ctx.db.insert("conversations", {
+    const conversationId = existing?.conversationId ?? await ctx.db.insert("conversations", {
       businessId: source.businessId,
       customerId,
       identityKey: phone,
@@ -179,6 +189,17 @@ describe("catalogue primitives", () => {
     expect(containsStatedAmount("Is the abaya available?")).toBe(false);
   });
 
+  it("recognizes view and media requests without treating price questions as media", () => {
+    expect(asksCatalogMedia("Can I see the product")).toBe(true);
+    expect(asksCatalogMedia("Can I see pictures")).toBe(true);
+    expect(asksCatalogMedia("Show me the video")).toBe(true);
+    expect(asksCatalogMedia("Show me the price")).toBe(false);
+    expect(asksCatalogMedia("How much is the abaya?")).toBe(false);
+    expect(isGenericCatalogReference("Can I see the product")).toBe(true);
+    expect(isGenericCatalogReference("Can I see pictures")).toBe(true);
+    expect(isGenericCatalogReference("Can I see the gold chain")).toBe(false);
+  });
+
   it("only accepts media from this business's Cloudinary folder", () => {
     const valid = {
       publicId: "businesses/abc123/catalog/abaya",
@@ -191,6 +212,16 @@ describe("catalogue primitives", () => {
     expect(() => normalizeCatalogMediaInput({ ...valid, url: "https://example.com/abaya.jpg" }, "abc123")).toThrow();
     expect(() => normalizeCatalogMediaInput({ ...valid, bytes: MAX_CATALOG_IMAGE_BYTES + 1 }, "abc123")).toThrow();
     expect(() => normalizeCatalogMediaInput({ ...valid, publicId: "businesses/abc123/" }, "abc123")).toThrow();
+    expect(() => normalizeCatalogMediaInput({ ...valid, format: "gif", url: "https://res.cloudinary.com/demo/image/upload/v1/businesses/abc123/catalog/abaya.gif" }, "abc123")).toThrow();
+    const video = {
+      publicId: "businesses/abc123/catalog/abaya-video",
+      url: "https://res.cloudinary.com/demo/video/upload/v1/businesses/abc123/catalog/abaya-video.mp4",
+      resourceType: "video" as const,
+      bytes: 1_000_000,
+    };
+    expect(normalizeCatalogMediaInput(video, "abc123")).toMatchObject({ resourceType: "video" });
+    expect(() => normalizeCatalogMediaInput({ ...video, bytes: MAX_CATALOG_VIDEO_BYTES + 1 }, "abc123")).toThrow();
+    expect(() => normalizeCatalogMediaInput({ ...video, format: "mov", url: "https://res.cloudinary.com/demo/video/upload/v1/businesses/abc123/catalog/abaya-video.mov" }, "abc123")).toThrow();
   });
 
   it("signs Cloudinary upload params exactly as Cloudinary expects", async () => {
@@ -364,5 +395,131 @@ describe("catalogue assistant turns", () => {
 
     const replyDispatches = await dispatches(harness);
     expect(replyDispatches.some((dispatch) => dispatch.content.includes("₦12,500"))).toBe(false);
+  });
+
+  it("sends the item's photos and video when the customer asks to see it, with no owner rescue", async () => {
+    const harness = createHarness();
+    const source = await setup(harness, "catalog-media-send");
+    const media = mediaSeed(source);
+    const itemId = await addItem(source, { media });
+
+    const first = await inbound(harness, source, "How much is the black ankara abaya?");
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId: first.interactionId });
+
+    const second = await inbound(harness, source, "Can I see the product", { customerId: first.customerId, conversationId: first.conversationId });
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId: second.interactionId });
+
+    const all = await dispatches(harness);
+    const quote = all.find((dispatch) => dispatch.interactionId === first.interactionId);
+    const mediaTurn = all.find((dispatch) => dispatch.interactionId === second.interactionId);
+    expect(quote).toMatchObject({ state: "reserved", catalogItemId: itemId, catalogContextItemId: itemId });
+    expect(quote?.content).toContain("₦12,500");
+    expect(mediaTurn).toMatchObject({ state: "reserved", catalogMediaItemId: itemId, catalogContextItemId: itemId });
+    expect(mediaTurn?.content).toContain("photos or video");
+    expect(mediaTurn?.content).not.toContain("team");
+    expect(mediaTurn?.content).not.toMatch(/res\.cloudinary\.com/);
+    expect(await harness.run((ctx) => ctx.db.query("ownerRescueRequests").collect())).toHaveLength(0);
+    expect(await harness.run((ctx) => ctx.db.query("catalogGaps").collect())).toHaveLength(0);
+  });
+
+  it("sends just photos when a follow-up only asks for pictures", async () => {
+    const harness = createHarness();
+    const source = await setup(harness, "catalog-pictures");
+    const itemId = await addItem(source, { media: mediaSeed(source) });
+    const { interactionId } = await inbound(harness, source, "Can I see pictures");
+
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
+
+    const [dispatch] = await dispatches(harness);
+    expect(dispatch).toMatchObject({ state: "reserved", catalogMediaItemId: itemId, catalogContextItemId: itemId });
+    expect(dispatch.content).toContain("I'll send the photos or video here now.");
+  });
+
+  it("says honestly when a saved item has no photos yet and keeps no media dispatch", async () => {
+    const harness = createHarness();
+    const source = await setup(harness, "catalog-no-media");
+    const itemId = await addItem(source);
+    const { interactionId } = await inbound(harness, source, "Can I see the black ankara abaya?");
+
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
+
+    const [dispatch] = await dispatches(harness);
+    expect(dispatch).toMatchObject({ state: "reserved", catalogContextItemId: itemId });
+    expect(dispatch.catalogMediaItemId).toBeUndefined();
+    expect(dispatch.content).toContain("don't have photos or video");
+    expect(await harness.run((ctx) => ctx.db.query("ownerRescueRequests").collect())).toHaveLength(0);
+  });
+
+  it("does not resolve a generic media request to an unrelated single item when the named item is not saved", async () => {
+    const harness = createHarness();
+    const source = await setup(harness, "catalog-unknown-media");
+    await addItem(source, { name: "Leather Sandals", aliases: ["sandals"], media: mediaSeed(source) });
+    const { interactionId } = await inbound(harness, source, "Can I see the gold chain");
+
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
+
+    expect(await dispatches(harness)).toHaveLength(0);
+    const gaps = await harness.run((ctx) => ctx.db.query("catalogGaps").collect());
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ queryKey: "gold chain", count: 1 });
+  });
+
+  it("cancels a reserved media turn when the owner removes the photos before submission", async () => {
+    const harness = createHarness();
+    const source = await setup(harness, "catalog-media-removed");
+    const itemId = await addItem(source, { media: mediaSeed(source) });
+    const { interactionId } = await inbound(harness, source, "Can I see the black ankara abaya?");
+
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
+    const [dispatch] = await dispatches(harness);
+    expect(dispatch.catalogMediaItemId).toBe(itemId);
+
+    await source.owner.mutation(api.catalog.saveItem, {
+      businessId: source.businessId,
+      itemId,
+      kind: "product",
+      name: "Black Ankara Abaya",
+      aliases: ["abaya"],
+      priceKobo: 1_250_000,
+      quoteMode: "auto",
+      availability: "in_stock",
+      variants: [],
+      media: [],
+    });
+    vi.stubEnv("FOUNDATION_PROVIDER_ENABLED", "true");
+    vi.stubEnv("EVOLUTION_GO_URL", "https://provider.example.test");
+    vi.stubEnv("EVOLUTION_GO_API_KEY", "synthetic-provider-key");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await harness.action(internal.assistantReply.submit, { dispatchId: dispatch._id });
+
+    expect(await harness.run((ctx) => ctx.db.get(dispatch._id))).toMatchObject({ state: "cancelled" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects reserving media that does not belong to the business item or is detached", async () => {
+    const harness = createHarness();
+    const source = await setup(harness, "catalog-media-ownership");
+    const other = await setup(harness, "catalog-media-other");
+    const itemId = await addItem(source, { media: mediaSeed(source) });
+    const otherItemId = await addItem(other, { media: mediaSeed(other) });
+    const media = mediaSeed(source);
+    const detachedId = await addItem(source, {
+      name: "Detached Album",
+      aliases: ["detached album"],
+      media: [media[0]],
+    });
+    await harness.run((ctx) => ctx.db.patch(detachedId, {
+      media: [{ ...media[0], publicId: "businesses/another-business/catalog/x" }],
+    }));
+    const { interactionId } = await inbound(harness, source, "Hi");
+
+    const content = "Yes — we have Black Ankara Abaya. I'll send the photos or video here now.";
+    expect(await harness.mutation(internal.assistantReply.reserve, { interactionId, content, catalogMediaItemId: otherItemId })).toBeNull();
+    expect(await harness.mutation(internal.assistantReply.reserve, { interactionId, content, catalogMediaItemId: detachedId })).toBeNull();
+    const reserved = await harness.mutation(internal.assistantReply.reserve, { interactionId, content, catalogMediaItemId: itemId });
+    expect(reserved).not.toBeNull();
+    expect(await harness.run((ctx) => ctx.db.get(reserved!))).toMatchObject({ catalogMediaItemId: itemId });
   });
 });

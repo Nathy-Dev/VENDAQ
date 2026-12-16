@@ -565,6 +565,12 @@ export default defineSchema({
     // Set when the reply quoted a catalogue item's price. The dispatch gate
     // revalidates this before the generated amount is allowed out.
     catalogItemId: v.optional(v.id("catalogItems")),
+    // Set when the reply asked to send a catalogue item's saved photos/video.
+    // Media is re-read from the item at submit time so removed assets never go out.
+    catalogMediaItemId: v.optional(v.id("catalogItems")),
+    // The catalogue item a deterministic reply was about, even when neither a
+    // price nor media was sent. Lets "Can I see pictures?" resolve to it.
+    catalogContextItemId: v.optional(v.id("catalogItems")),
     ownerRescueId: v.optional(v.id("ownerRescueRequests")),
     followUpTaskId: v.optional(v.id("followUpTasks")),
     qualificationQuestionField: v.optional(v.union(
