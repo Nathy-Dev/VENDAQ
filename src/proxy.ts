@@ -14,7 +14,7 @@ export function proxy(request: NextRequest) {
     "font-src 'self' data:",
     "style-src 'self' 'unsafe-inline'",
     `script-src 'self' 'nonce-${nonce}'${workspace ? " https://js.paystack.co https://connect.facebook.net" : ""}${development ? " 'unsafe-eval'" : ""}`,
-    `connect-src 'self' https://*.convex.cloud https://*.convex.site wss://*.convex.cloud${workspace ? " https://www.facebook.com https://graph.facebook.com https://connect.facebook.net https://api.paystack.co" : ""}${development ? " ws: http://127.0.0.1:* http://localhost:*" : ""}`,
+    `connect-src 'self' https://*.convex.cloud https://*.convex.site wss://*.convex.cloud${workspace ? " https://www.facebook.com https://graph.facebook.com https://connect.facebook.net https://api.paystack.co https://api.cloudinary.com" : ""}${development ? " ws: http://127.0.0.1:* http://localhost:*" : ""}`,
     workspace ? "frame-src https://checkout.paystack.com https://www.facebook.com https://web.facebook.com" : "frame-src 'none'",
     "media-src 'self' blob: https:",
     ...(development ? [] : ["upgrade-insecure-requests"]),

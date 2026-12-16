@@ -78,6 +78,9 @@ describe("foundation security invariants", () => {
     expect(verification.headers.get("referrer-policy")).toBe("no-referrer");
     expect(page("/verify-email").headers.get("content-security-policy")).not.toBe(csp);
     expect(page("/onboarding/connect").headers.get("content-security-policy")).toContain("https://connect.facebook.net");
+    const settings = page("/settings").headers.get("content-security-policy")!;
+    expect(settings.split("; ").find((rule) => rule.startsWith("connect-src"))).toContain("https://api.cloudinary.com");
+    expect(page("/login").headers.get("content-security-policy")).not.toContain("https://api.cloudinary.com");
     expect(page("/settings").headers.get("cross-origin-opener-policy")).toBe("same-origin-allow-popups");
   });
 

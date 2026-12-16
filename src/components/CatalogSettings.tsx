@@ -142,7 +142,7 @@ function CatalogForm({ workspace, data }: {
   }
 
   async function uploadMedia(file: File): Promise<MediaDraft> {
-    const isVideo = file.type.startsWith("video/");
+    const isVideo = file.type.startsWith("video/") || /\.(mp4|m4v|mov|webm|avi|mkv|3gp)$/i.test(file.name);
     const limit = isVideo ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
     if (file.size > limit) throw new Error("FILE_TOO_LARGE");
     const signature = await signMedia({ businessId: workspace.businessId });
@@ -153,12 +153,24 @@ function CatalogForm({ workspace, data }: {
     body.append("timestamp", String(signature.timestamp));
     body.append("signature", signature.signature);
     body.append("folder", signature.folder);
-    const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(signature.cloudName)}/${resource}/upload`, { method: "POST", body });
-    if (!response.ok) throw new Error("UPLOAD_FAILED");
-    const uploaded = await response.json() as Record<string, unknown>;
+    let response: Response;
+    try {
+      response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(signature.cloudName)}/${resource}/upload`, { method: "POST", body });
+    } catch {
+      throw new Error("UPLOAD_NETWORK");
+    }
+    const text = await response.text();
+    let uploaded: Record<string, unknown> = {};
+    try { uploaded = JSON.parse(text) as Record<string, unknown>; } catch { /* Cloudinary returned a non-JSON error page. */ }
+    if (!response.ok) {
+      const detail = typeof (uploaded.error as { message?: unknown } | undefined)?.message === "string"
+        ? (uploaded.error as { message: string }).message
+        : text.slice(0, 160);
+      throw new Error(`UPLOAD_REJECTED ${response.status}: ${detail}`);
+    }
     const url = typeof uploaded.secure_url === "string" ? uploaded.secure_url : "";
     const publicId = typeof uploaded.public_id === "string" ? uploaded.public_id : "";
-    if (!url || !publicId) throw new Error("UPLOAD_FAILED");
+    if (!url || !publicId) throw new Error("UPLOAD_REJECTED 200: Cloudinary returned no asset details");
     return {
       publicId,
       url,
@@ -172,6 +184,17 @@ function CatalogForm({ workspace, data }: {
     };
   }
 
+  function uploadErrorMessage(error: unknown): string {
+    const message = error instanceof Error ? error.message : "";
+    if (message === "FILE_TOO_LARGE") return "That file is too large. Use images under 10 MB or videos under 50 MB.";
+    if (message === "UPLOAD_NETWORK") return "This browser blocked the upload to Cloudinary. Turn off any ad-blocker or strict privacy extension, reload the page, and try again.";
+    if (message.startsWith("UPLOAD_REJECTED")) return `Cloudinary rejected that file. ${message.slice("UPLOAD_REJECTED".length).trim()}`;
+    if (!data.mediaConfigured || message.includes("MEDIA_NOT_CONFIGURED")) return "Media uploads are not configured on this deployment yet.";
+    if (message.includes("BILLING_READ_ONLY")) return "Your plan is read-only right now, so changes cannot be saved. Update billing and try again.";
+    if (message.includes("UNAUTHENTICATED") || message.includes("NOT_FOUND")) return "Your session expired. Sign in again and retry the upload.";
+    return `That upload didn't finish. ${message.slice(0, 180)}`;
+  }
+
   async function chooseFiles(files: FileList | null) {
     if (!files?.length || !form) return;
     setUploading(true); setFeedback(null);
@@ -181,12 +204,8 @@ function CatalogForm({ workspace, data }: {
         setForm((current) => current ? { ...current, media: [...current.media, uploaded].slice(0, 6) } : current);
       }
     } catch (error) {
-      const message = error instanceof Error && error.message === "FILE_TOO_LARGE"
-        ? "That file is too large. Use images under 10 MB or videos under 50 MB."
-        : !data.mediaConfigured || (error instanceof Error && error.message.includes("MEDIA_NOT_CONFIGURED"))
-          ? "Media uploads are not configured on this deployment yet."
-          : "That upload didn't finish. Please try again.";
-      setFeedback({ text: message, error: true });
+      console.error("catalog_media_upload_failed", error);
+      setFeedback({ text: uploadErrorMessage(error), error: true });
     } finally { setUploading(false); }
   }
 
@@ -279,6 +298,8 @@ function CatalogForm({ workspace, data }: {
         </div>
       </form>}
 
+      <SettingsFeedback feedback={feedback} />
+
       {data.items.length === 0 ? <SettingsEmpty icon={Package} title="No products or services yet" description="Add what you sell so Pipelixr can answer questions about it, and quote the amount only when you allow it." /> : <ul className={styles.auditList}>{data.items.map((item) => <li key={item.id}>
         <div className={styles.auditHead}>
           <div>
@@ -298,7 +319,6 @@ function CatalogForm({ workspace, data }: {
           {!item.isActive && <button type="button" className={buttonClass.ghost} disabled={busy} onClick={() => void run(() => restoreItem({ businessId: workspace.businessId, itemId: item.id }), "Restored. Pipelixr can use it again.")}>Restore</button>}
         </div>
       </li>)}</ul>}
-      <SettingsFeedback feedback={feedback} />
     </SettingsCard>
 
     <SettingsCard title="Customers asked for" description="Questions the catalogue could not answer. Adding an item stops the same question reaching you again." icon={Search}>

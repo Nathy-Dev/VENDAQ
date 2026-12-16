@@ -315,6 +315,24 @@ describe("catalogue assistant turns", () => {
     expect(await dispatches(harness)).toHaveLength(0);
   });
 
+  it("mints a Cloudinary upload signature scoped to the workspace folder", async () => {
+    const harness = createHarness();
+    const source = await setup(harness, "catalog-signature");
+    process.env.CLOUDINARY_CLOUD_NAME = "demo-cloud";
+    process.env.CLOUDINARY_API_KEY = "123456789012345";
+    process.env.CLOUDINARY_API_SECRET = "test-secret";
+    try {
+      const signature = await source.owner.action(api.catalog.mediaSignature, { businessId: source.businessId });
+      expect(signature).toMatchObject({ cloudName: "demo-cloud", apiKey: "123456789012345", folder: `businesses/${source.businessId}/catalog` });
+      expect(signature.signature).toBe(await signCloudinaryParams({ folder: signature.folder, timestamp: signature.timestamp }, "test-secret"));
+      expect(await harness.run((ctx) => ctx.db.query("catalogItems").collect())).toHaveLength(0);
+    } finally {
+      delete process.env.CLOUDINARY_CLOUD_NAME;
+      delete process.env.CLOUDINARY_API_KEY;
+      delete process.env.CLOUDINARY_API_SECRET;
+    }
+  });
+
   it("stops quoting a removed item and resumes after restore", async () => {
     const harness = createHarness();
     const source = await setup(harness, "catalog-restore");
