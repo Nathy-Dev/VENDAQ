@@ -364,7 +364,7 @@ export const reserveAutomaticContext = internalMutation({
     if (task.conversationRevision !== undefined && conversation.revision !== task.conversationRevision) return null;
     const messages = await ctx.db.query("interactions").withIndex("by_customer", (builder) => builder.eq("customerId", customer._id)).order("desc").take(12);
     const history = messages
-      .filter((message) => message.role !== "system" && message.messageType === "text" && message.content.trim() && !containsCommercialClaim(message.content))
+      .filter((message) => message.role !== "system" && !message.appointmentDerived && message.messageType === "text" && message.content.trim() && !containsCommercialClaim(message.content))
       .slice(0, 8)
       .reverse()
       .map((message) => ({ role: message.role as "customer" | "owner", content: message.content.slice(0, 600) }));

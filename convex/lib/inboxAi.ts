@@ -24,8 +24,12 @@ export function activeMessageAiEpoch(business: Doc<"businesses"> | null, timesta
 
 export function canProcessInboxMessage(
   business: Doc<"businesses"> | null,
-  message: { timestamp: number; aiProcessingEpoch?: number | null },
+  message: { timestamp: number; aiProcessingEpoch?: number | null; appointmentDerived?: boolean },
 ): business is AiEnabledBusiness {
+  // Appointment notices, reminders and deterministic booking replies may be
+  // derived from Google Calendar data. They are never eligible for AI
+  // classification, drafting, qualification, follow-ups, or capture.
+  if (message.appointmentDerived) return false;
   const epoch = activeMessageAiEpoch(business, message.timestamp);
   return epoch !== null && message.aiProcessingEpoch === epoch;
 }

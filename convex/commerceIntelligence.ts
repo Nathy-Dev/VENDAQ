@@ -54,7 +54,7 @@ export const captureFromInteraction = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
-    if (!interaction || !interaction.conversationId || !["customer", "owner"].includes(interaction.role) || interaction.manualReviewRequired) return null;
+    if (!interaction || interaction.appointmentDerived || !interaction.conversationId || !["customer", "owner"].includes(interaction.role) || interaction.manualReviewRequired) return null;
     const [business, customer] = await Promise.all([ctx.db.get(interaction.businessId), ctx.db.get(interaction.customerId)]);
     if (!canProcessInboxMessage(business, interaction) || !customer || customer.deletedAt !== undefined || customer.isGroup) return null;
     const now = Date.now();

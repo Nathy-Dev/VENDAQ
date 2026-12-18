@@ -36,6 +36,8 @@ async function messageSuppressed(ctx: MutationCtx, businessId: Parameters<typeof
 // dropped classification, media processing, capture, and assistant replies.
 async function scheduleInboxAi(ctx: MutationCtx, args: { business: Doc<"businesses">; interactionId: Id<"interactions">; payload: Extract<Infer<typeof normalizedEvent>, { kind: "message" }> }) {
   const { business, interactionId, payload } = args;
+  const interaction = await ctx.db.get(interactionId);
+  if (!interaction || interaction.appointmentDerived) return;
   const group = payload.isGroup && !payload.fromMe ? await ctx.db.query("managedGroups").withIndex("by_business_group", (builder) => builder.eq("businessId", business._id).eq("groupJid", payload.chat)).unique() : null;
   const groupAuthorized = business.groupAutoReplyEnabled === true && !!group?.isEnabled && (!(group.mentionOnly ?? true) || payload.mentioned);
   if (!payload.fromMe && (!payload.isGroup || groupAuthorized) && payload.mediaPayload) {
@@ -189,6 +191,34 @@ export const claimEvent = internalMutation({
   },
 });
 
+async function appointmentEchoSource(
+  ctx: MutationCtx,
+  businessId: Id<"businesses">,
+  customerId: Id<"customers">,
+  messageId: string,
+): Promise<{ appointmentId?: Id<"appointments"> } | null> {
+  const dispatch = await ctx.db.query("assistantDispatches").withIndex("by_business_provider_message", (builder) => builder.eq("businessId", businessId).eq("providerMessageId", messageId)).first();
+  if (dispatch?.appointmentDerived && (dispatch.customerId === customerId || !dispatch.appointmentId)) {
+    return dispatch.appointmentId ? { appointmentId: dispatch.appointmentId } : {};
+  }
+  const notice = /^notice:([^:]+):/.exec(messageId);
+  if (notice) {
+    const appointmentId = ctx.db.normalizeId("appointments", notice[1]);
+    if (appointmentId) {
+      const appointment = await ctx.db.get(appointmentId);
+      if (appointment?.businessId === businessId && appointment.customerId === customerId) return { appointmentId };
+    }
+  }
+  const reminder = /^reminder:([^:]+):/.exec(messageId);
+  if (reminder) {
+    const reminderId = ctx.db.normalizeId("appointmentReminders", reminder[1]);
+    const row = reminderId ? await ctx.db.get(reminderId) : null;
+    const appointment = row ? await ctx.db.get(row.appointmentId) : null;
+    if (appointment?.businessId === businessId && appointment.customerId === customerId) return { appointmentId: appointment._id };
+  }
+  return null;
+}
+
 export const applyEvent = internalMutation({
   args: { eventId: v.id("inboundEvents"), attempt: v.number() }, returns: v.null(),
   handler: async (ctx, args) => {
@@ -219,7 +249,18 @@ export const applyEvent = internalMutation({
       if (!existingMessage && session.provider !== "meta" && payload.fromMe) {
         const providerMatches = await ctx.db.query("interactions").withIndex("by_whatsapp_id", (builder) => builder.eq("whatsappMessageId", payload.messageId)).take(10);
         existingMessage = providerMatches.find((entry) => entry.businessId === business._id && entry.role === "owner" && (entry.sessionId === undefined || entry.sessionId === session._id)) ?? null;
-        if (existingMessage) await ctx.db.patch(existingMessage._id, { providerEventKey: messageKey });
+        if (existingMessage) {
+          // An echo can race ahead of the dispatch or appointment notice
+          // mirror, and older rows may predate the provenance marker. Resolve
+          // provenance in both directions so the row cannot re-enter AI
+          // context or intelligence capture.
+          const echoSource = await appointmentEchoSource(ctx, business._id, existingMessage.customerId, payload.messageId);
+          const appointmentId = existingMessage.appointmentId ?? echoSource?.appointmentId;
+          await ctx.db.patch(existingMessage._id, {
+            providerEventKey: messageKey,
+            ...(existingMessage.appointmentDerived || echoSource ? { appointmentDerived: true, ...(appointmentId ? { appointmentId } : {}) } : {}),
+          });
+        }
       }
       const liveMetaInbound = session.provider === "meta" && !payload.fromMe && !payload.historical;
       const metaInboundAt = Math.min(payload.eventAt, event.receivedAt);
@@ -367,6 +408,16 @@ export const applyEvent = internalMutation({
         }
         const expiresAt = payload.eventAt + (business.messageRetentionDays ?? foundationPolicy().messageRetentionDays) * 86400000;
         const interactionId = await ctx.db.insert("interactions", { businessId: business._id, customerId: customer._id, conversationId: conversation._id, sessionId: session._id, role: payload.fromMe ? "owner" : "customer", content: payload.text, timestamp: payload.eventAt, receivedAt: event.receivedAt, aiProcessingEpoch: messageAiAllowed ? event.aiProcessingEpoch : null, providerEventKey: messageKey, whatsappMessageId: payload.messageId, ...(payload.mediaType !== "unsupported" ? { messageType: payload.mediaType } : {}), manualReviewRequired: payload.manualReview, isGroup: payload.isGroup, wasMentioned: payload.mentioned, ...(payload.participantJid ? { participantJid: payload.participantJid } : {}), ...(payload.participantName ? { participantName: payload.participantName } : {}), ...(classification ? { classifierLabel: classification.label, classifierVersion: classification.version, classifierConfidence: classification.confidence, classifierRuleIds: classification.ruleIds, classifiedAt: Date.now() } : {}), expiresAt });
+        // A provider echo can arrive before the dispatch ledger or appointment
+        // module has written its synchronous mirror. Evolution Go echoes the
+        // caller-supplied `id` as the message ID, so appointment notices carry
+        // `notice:<appointmentId>:...` and reminders
+        // `reminder:<reminderId>:...`. Stamp the same provenance now so the
+        // echo can never enter AI context or intelligence capture.
+        if (payload.fromMe && !payload.historical) {
+          const echoSource = await appointmentEchoSource(ctx, business._id, customer._id, payload.messageId);
+          if (echoSource) await ctx.db.patch(interactionId, { appointmentDerived: true, ...(echoSource.appointmentId ? { appointmentId: echoSource.appointmentId } : {}) });
+        }
         if (payload.historical) {
           await ctx.db.patch(interactionId, { metaHistorical: true });
           await ctx.db.patch(event._id, { state: "processed", payload: undefined, completedAt: Date.now() });

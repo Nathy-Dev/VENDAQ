@@ -10,7 +10,8 @@ import { foundationPolicy } from "./lib/policy";
 import { canSendServiceMessage } from "./lib/compliance";
 import { providerSendResult, sendAuthorizedAssistantMedia, sendAuthorizedAssistantText, showAuthorizedAssistantTyping } from "./lib/evolution";
 import { groupMayAutoReply } from "./lib/groupGovernance";
-import { CUSTOMER_SPEECH_STYLE_RULES, normalizeAssistantReply, WHATSAPP_CHANNEL_RULES } from "./lib/assistantStyle";
+import { CUSTOMER_SPEECH_STYLE_RULES, CONVERSATION_STEERING_RULES, normalizeAssistantReply, WHATSAPP_CHANNEL_RULES } from "./lib/assistantStyle";
+import { isAcknowledgementTurn, looksLikeHandoffReply, safeAcknowledgementReply, COMMERCIAL_SAFE_REWRITE_RULES } from "./lib/conversation";
 import { containsCommercialClaim } from "./lib/suggestions";
 import { formatNaira } from "./lib/catalog";
 import { GROQ_CHAT_URL, groqChatOptions, groqFailureCode } from "./lib/groq";
@@ -169,6 +170,37 @@ export const attachAgentThread = internalMutation({
   },
 });
 
+const HISTORY_MESSAGE_LIMIT = 12;
+
+function sanitizeHistoryText(value: string): string {
+  return value
+    .normalize("NFKC")
+    .replace(/[​-‍﻿]/g, "")
+    .replace(/(?:https?:\/\/|www\.)\S+/gi, "[link]")
+    .replace(/[₦$€£¥]\s?[\d,]+(?:\.\d+)?/g, "[amount]")
+    .replace(/\b(?:ngn|usd|gbp|eur|naira)\s*[\d,]+(?:\.\d+)?\b/gi, "[amount]")
+    .replace(/\b\d[\d,.]*\s*(?:k|m|thousand|million)\b/gi, "[amount]")
+    .replace(/\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/g, "[amount]")
+    .replace(/\b\d{8,}\b/g, "[number]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 2_000);
+}
+
+function maskApprovedCatalogueAmount(content: string): string {
+  return content
+    .replace(/[₦$€£¥]\s?[\d,]+(?:\.\d+)?/g, "[amount already shared]")
+    .replace(/\b(?:ngn|naira)\s*[\d,]+(?:\.\d+)?\b/gi, "[amount already shared]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 2_000);
+}
+
+function mediaHistoryNote(messageType: string | undefined, itemName?: string): string {
+  const label = messageType === "video" ? "video" : messageType === "image" ? "photo" : "attachment";
+  return itemName ? `[Sent a ${label} of ${itemName}]` : `[Sent a ${label}]`;
+}
+
 export const recentConversation = internalQuery({
   args: { interactionId: v.id("interactions") },
   returns: v.array(v.object({ role: v.union(v.literal("customer"), v.literal("owner"), v.literal("system")), content: v.string() })),
@@ -177,8 +209,65 @@ export const recentConversation = internalQuery({
     if (!current) return [];
     const business = await ctx.db.get(current.businessId);
     if (!canProcessInboxMessage(business, current)) return [];
-    const messages = await ctx.db.query("interactions").withIndex("by_customer", (builder) => builder.eq("customerId", current.customerId)).order("desc").take(12);
-    return messages.filter((message) => message._id !== current._id && message.businessId === business._id && message.role !== "system" && message.messageType === "text" && !requiresCommercialReview(message.content) && canProcessInboxMessage(business, message)).slice(0, 8).reverse().map((message) => ({ role: message.role, content: message.content.slice(0, 2_000) }));
+    // Keep the thread scoped to this conversation so two conversations with the
+    // same contact never bleed into each other, while falling back to the old
+    // customer-wide lookup for legacy rows that predate conversation IDs.
+    const messages = current.conversationId
+      ? await ctx.db.query("interactions").withIndex("by_conversation", (builder) => builder.eq("conversationId", current.conversationId!)).order("desc").take(48)
+      : await ctx.db.query("interactions").withIndex("by_customer", (builder) => builder.eq("customerId", current.customerId)).order("desc").take(48);
+    const history: Array<{ role: "customer" | "owner" | "system"; content: string }> = [];
+    for (const message of messages) {
+      if (history.length >= HISTORY_MESSAGE_LIMIT) break;
+      if (message._id === current._id || message.businessId !== business._id || message.customerId !== current.customerId || message.role === "system") continue;
+      if (message.metaHistorical || message.manualReviewRequired || !canProcessInboxMessage(business, message)) continue;
+      // Appointment notices, reminders, and deterministic booking replies can
+      // be derived from Google Calendar data. They never enter AI context.
+      if (message.appointmentDerived) continue;
+      if (!["text", "image", "video", "audio"].includes(message.messageType ?? "")) continue;
+      if (message.role === "customer") {
+        const text = sanitizeHistoryText(message.content);
+        if (!text) continue;
+        const prefix = message.messageType === "audio" ? "[Voice note] " : message.messageType === "image" ? "[Image] " : "";
+        history.push({ role: "customer", content: `${prefix}${text}`.slice(0, 2_000) });
+        continue;
+      }
+      // Owner rows written by the assistant carry the dispatch ledger ID.
+      // Only accepted dispatches from this business/customer may enter the
+      // model context. Unapproved commercial claims are still kept out; an
+      // authorized catalogue quote enters with its amount masked so the model
+      // remembers the quote without being nudged to repeat a naira figure.
+      if (message.assistantDispatchId) {
+        const dispatch = await ctx.db.get(message.assistantDispatchId);
+        if (!dispatch || dispatch.businessId !== business._id || dispatch.customerId !== current.customerId || dispatch.state !== "accepted") continue;
+        if (dispatch.appointmentDerived) continue;
+        if ((dispatch.kind ?? "assistant_reply") === "seller_reply") continue;
+        if (message.messageType === "image" || message.messageType === "video") {
+          const item = dispatch.catalogMediaItemId ? await ctx.db.get(dispatch.catalogMediaItemId) : null;
+          const itemName = item && item.businessId === business._id ? sanitizeHistoryText(item.name).slice(0, 80) || undefined : undefined;
+          history.push({ role: "owner", content: mediaHistoryNote(message.messageType, itemName) });
+          continue;
+        }
+        if (message.messageType !== "text") continue;
+        // Holding replies ("I'll pass this to the team") are only a bridge while
+        // the owner answers. Keeping them in model history primes the model to
+        // repeat handoff phrasing, so they never enter context. Catalogue
+        // replies are deterministic and carry `catalogContextItemId`, so their
+        // legitimate "the team will confirm" wording stays available.
+        if (!dispatch.catalogContextItemId && looksLikeHandoffReply(dispatch.content)) continue;
+        if (await catalogQuoteApproved(ctx, business, dispatch.catalogItemId, dispatch.content)) {
+          history.push({ role: "owner", content: maskApprovedCatalogueAmount(dispatch.content) });
+          continue;
+        }
+        if (requiresCommercialReview(dispatch.content)) continue;
+        const text = sanitizeHistoryText(dispatch.content);
+        if (text) history.push({ role: "owner", content: text });
+        continue;
+      }
+      if (message.messageType !== "text" || requiresCommercialReview(message.content)) continue;
+      const text = sanitizeHistoryText(message.content);
+      if (text) history.push({ role: "owner", content: text });
+    }
+    return history.reverse();
   },
 });
 
@@ -228,6 +317,8 @@ export const reserve = internalMutation({
     catalogItemId: v.optional(v.id("catalogItems")),
     catalogMediaItemId: v.optional(v.id("catalogItems")),
     catalogContextItemId: v.optional(v.id("catalogItems")),
+    appointmentDerived: v.optional(v.boolean()),
+    appointmentId: v.optional(v.id("appointments")),
   },
   returns: v.union(v.null(), v.id("assistantDispatches")),
   handler: async (ctx, args) => {
@@ -280,6 +371,11 @@ export const reserve = internalMutation({
     // deliveries cannot reach here twice: the provider event key deduplicates
     // ingestion, and the per-interaction check above allows one reply per
     // message.
+    let appointmentId: Id<"appointments"> | undefined;
+    if (args.appointmentDerived && args.appointmentId) {
+      const appointment = await ctx.db.get(args.appointmentId);
+      if (appointment?.businessId === business._id) appointmentId = appointment._id;
+    }
     return await ctx.db.insert("assistantDispatches", {
       businessId: business._id,
       interactionId: interaction._id,
@@ -294,6 +390,7 @@ export const reserve = internalMutation({
       ...(catalogApproved && args.catalogItemId ? { catalogItemId: args.catalogItemId } : {}),
       ...(catalogMedia.length > 0 && args.catalogMediaItemId ? { catalogMediaItemId: args.catalogMediaItemId } : {}),
       ...(catalogContextItemId ? { catalogContextItemId } : {}),
+      ...(args.appointmentDerived ? { appointmentDerived: true, ...(appointmentId ? { appointmentId } : {}) } : {}),
       state: "reserved",
       attempts: 0,
       createdAt: now,
@@ -420,6 +517,9 @@ export const finish = internalMutation({
           return null;
         })();
       const insertedMedia: Array<Id<"interactions">> = [];
+      const appointmentMarker = dispatch.appointmentDerived
+        ? { appointmentDerived: true as const, ...(dispatch.appointmentId ? { appointmentId: dispatch.appointmentId } : {}) }
+        : {};
       const insertMediaMirrors = async (baseTimestamp: number) => {
         for (const [index, asset] of (args.media ?? []).entries()) {
           if (!/^https:\/\/res\.cloudinary\.com\//.test(asset.url)) continue;
@@ -431,6 +531,7 @@ export const finish = internalMutation({
             if (existingMedia.customerId === dispatch.customerId && existingMedia.role === "owner") {
               await ctx.db.patch(existingMedia._id, {
                 assistantDispatchId: dispatch._id,
+                ...appointmentMarker,
                 ...(existingMedia.mediaUrl ? {} : { mediaUrl: asset.url }),
                 ...(existingMedia.manualReviewRequired ? { manualReviewRequired: false } : {}),
               });
@@ -453,6 +554,7 @@ export const finish = internalMutation({
             aiProcessedAt: now,
             assistantDispatchId: dispatch._id,
             manualReviewRequired: false,
+            ...appointmentMarker,
             ...(mediaEventKey ? { providerEventKey: mediaEventKey } : {}),
             ...(asset.providerMessageId ? { whatsappMessageId: asset.providerMessageId } : {}),
             expiresAt: now + foundationPolicy().messageRetentionDays * 86_400_000,
@@ -461,7 +563,7 @@ export const finish = internalMutation({
         }
       };
       if (mirror) {
-        if (mirror.customerId === dispatch.customerId && mirror.role === "owner") await ctx.db.patch(mirror._id, { assistantDispatchId: dispatch._id });
+        if (mirror.customerId === dispatch.customerId && mirror.role === "owner") await ctx.db.patch(mirror._id, { assistantDispatchId: dispatch._id, ...appointmentMarker });
         if (args.media?.length && inbound?.conversationId) {
           await insertMediaMirrors(now);
           const conversation = await ctx.db.get(inbound.conversationId);
@@ -469,7 +571,7 @@ export const finish = internalMutation({
         }
         return null;
       }
-      const interactionId = await ctx.db.insert("interactions", { businessId: dispatch.businessId, customerId: dispatch.customerId, ...(inbound?.conversationId ? { conversationId: inbound.conversationId } : {}), sessionId: dispatch.sessionId, role: "owner", content: dispatch.content, timestamp: now, receivedAt: now, aiProcessingEpoch: inbound?.aiProcessingEpoch ?? null, isGroup: dispatch.isGroup, messageType: "text", aiProcessedAt: now, assistantDispatchId: dispatch._id, ...(providerEventKey ? { providerEventKey } : {}), ...(args.providerMessageId ? { whatsappMessageId: args.providerMessageId } : {}), ...(!isMeta && !args.providerMessageId && textProviderMessageId ? { whatsappMessageId: textProviderMessageId } : {}), expiresAt: now + foundationPolicy().messageRetentionDays * 86_400_000 });
+      const interactionId = await ctx.db.insert("interactions", { businessId: dispatch.businessId, customerId: dispatch.customerId, ...(inbound?.conversationId ? { conversationId: inbound.conversationId } : {}), sessionId: dispatch.sessionId, role: "owner", content: dispatch.content, timestamp: now, receivedAt: now, aiProcessingEpoch: inbound?.aiProcessingEpoch ?? null, isGroup: dispatch.isGroup, messageType: "text", aiProcessedAt: now, assistantDispatchId: dispatch._id, ...appointmentMarker, ...(providerEventKey ? { providerEventKey } : {}), ...(args.providerMessageId ? { whatsappMessageId: args.providerMessageId } : {}), ...(!isMeta && !args.providerMessageId && textProviderMessageId ? { whatsappMessageId: textProviderMessageId } : {}), expiresAt: now + foundationPolicy().messageRetentionDays * 86_400_000 });
       if (args.media?.length) await insertMediaMirrors(now);
       if (inbound?.conversationId) await recordResponseTime(ctx, { businessId: dispatch.businessId, conversationId: inbound.conversationId, responseInteractionId: interactionId, responseAt: now, source: sellerReply ? "owner" : "assistant" });
       if (customer) await ctx.db.patch(customer._id, { lastInteraction: Math.max(customer.lastInteraction, now + insertedMedia.length), lastOutboundAt: now + insertedMedia.length });
@@ -487,6 +589,9 @@ export const finish = internalMutation({
       const opportunity = await ctx.db.query("communityOpportunities").withIndex("by_interaction", (builder) => builder.eq("interactionId", dispatch.interactionId)).unique();
       if (opportunity && opportunity.state === "open") await ctx.db.patch(opportunity._id, { state: "in_progress", updatedAt: now });
       if (sellerReply) return null;
+      // Deterministic appointment replies are never analysed as conversation
+      // intelligence and do not create an AI activity entry.
+      if (dispatch.appointmentDerived) return null;
       if (allowAnalysis && !dispatch.isGroup) await ctx.scheduler.runAfter(0, internal.commerceIntelligence.captureFromInteraction, { interactionId });
       await ctx.db.insert("aiActivityLog", { businessId: dispatch.businessId, type: "smart_reply", interactionId, customerId: dispatch.customerId, summary: dispatch.kind === "owner_rescue" ? "Sent the business owner's approved answer to a customer" : dispatch.kind === "follow_up" ? "Sent an automatic follow-up to a customer who had gone quiet" : dispatch.isGroup ? "Replied in an authorized WhatsApp group" : "Replied to a customer on WhatsApp", model: process.env.GROQ_LLM_MODEL?.trim() || "configured-model", timestamp: now });
     }
@@ -798,7 +903,7 @@ export const prepareForInteraction = internalAction({
       // it books, the templated reply is sent through the same reserve/submit
       // path that enforces billing, consent, and the Meta service window.
       if (!current.isGroup) {
-        let booking: { handled: boolean; reply: string | null } | null = null;
+        let booking: { handled: boolean; reply: string | null; appointmentId: Id<"appointments"> | null } | null = null;
         try {
           booking = await ctx.runAction(internal.appointments.handleAssistantTurn, { interactionId: current.interactionId });
         } catch (error) {
@@ -807,12 +912,21 @@ export const prepareForInteraction = internalAction({
         if (booking?.handled) {
           if (!booking.reply) return null;
           if (!(await authorize())) return null;
-          const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content: booking.reply });
+          const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, {
+            interactionId: current.interactionId,
+            content: booking.reply,
+            appointmentDerived: true,
+            ...(booking.appointmentId ? { appointmentId: booking.appointmentId } : {}),
+          });
           if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
           return null;
         }
       }
-      const qualification = current.isGroup ? null : await ctx.runAction(internal.leadQualification.analyzeInteraction, { interactionId: current.interactionId });
+      const acknowledgementTurn = isAcknowledgementTurn(current.inboundContent);
+      // A short acknowledgement carries no new qualification facts. Skipping
+      // the qualification call keeps its prompt from pushing a budget or
+      // price question into a simple "okay" turn.
+      const qualification = current.isGroup || acknowledgementTurn ? null : await ctx.runAction(internal.leadQualification.analyzeInteraction, { interactionId: current.interactionId });
       const history = await ctx.runQuery(internal.assistantReply.recentConversation, args);
       const context = current.conversationId ? await ctx.runQuery(internal.commerceIntelligence.assistantContext, { businessId: current.businessId, customerId: current.customerId, conversationId: current.conversationId, now: Date.now() }) : { knowledge: [], memories: [] };
       if (!(await authorize())) return null;
@@ -822,21 +936,33 @@ export const prepareForInteraction = internalAction({
         if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
         return null;
       }
-      const groundedSystemPrompt = `${current.systemPrompt}\n\nThe business system prompt above has priority for facts, tone, language, and wording. The WhatsApp channel rules below always apply, even when the business prompt suggests a different format.\n\n${intelligencePrompt(context)}${qualification ? `\n\n${qualification.prompt}` : ""}\n\n${WHATSAPP_CHANNEL_RULES}\n\n${CUSTOMER_SPEECH_STYLE_RULES}`;
-      let content: string;
-      if (process.env.CONVEX_AI_GATEWAY_MODEL?.trim() && current.conversationId) {
-        content = await generateAgentReply(ctx, { ...current, systemPrompt: groundedSystemPrompt, history }, authorize);
-      } else {
-        content = await generateGroqReply(groundedSystemPrompt, current.customerName, current.inboundContent, history, current.inboundIsVoiceNote);
-      }
+      const groundedSystemPrompt = `${current.systemPrompt}\n\nThe business system prompt above has priority for facts, tone, language, and wording. The WhatsApp channel rules below always apply, even when the business prompt suggests a different format.\n\n${intelligencePrompt(context)}${qualification ? `\n\n${qualification.prompt}` : ""}\n\n${CONVERSATION_STEERING_RULES}\n\n${WHATSAPP_CHANNEL_RULES}\n\n${CUSTOMER_SPEECH_STYLE_RULES}`;
+      const generate = (systemPrompt: string) => process.env.CONVEX_AI_GATEWAY_MODEL?.trim() && current.conversationId
+        ? generateAgentReply(ctx, { ...current, systemPrompt, history }, authorize)
+        : generateGroqReply(systemPrompt, current.customerName, current.inboundContent, history, current.inboundIsVoiceNote);
+      let content = await generate(groundedSystemPrompt);
       if (!(await authorize())) return null;
+      const needsSafeRewrite = (reply: string) => requiresCommercialReview(reply) || (acknowledgementTurn && looksLikeHandoffReply(reply));
+      if (!current.isGroup && needsSafeRewrite(content)) {
+        try {
+          const rewritten = await generate(`${groundedSystemPrompt}\n\n${COMMERCIAL_SAFE_REWRITE_RULES}`);
+          if (!(await authorize())) return null;
+          content = rewritten;
+        } catch (error) {
+          console.error("assistant_reply_rewrite_failed", error instanceof Error ? error.message : "UNKNOWN");
+        }
+      }
       const needsReview = requiresCommercialReview(content);
       if (needsReview && current.isGroup) return null;
-      if (!current.isGroup && (needsReview || generatedNeedsOwner(content, current.inboundContent))) {
-        await ctx.runMutation(internal.commerceIntelligence.createGenerationRescue, { interactionId: current.interactionId, reason: needsReview ? "high_risk" : "missing_fact", question: `What exact reply should we send about: ${current.inboundContent.slice(0, 220)}?`, holdingReply: reviewReply });
-        content = reviewReply;
+      if (!current.isGroup && (needsSafeRewrite(content) || (!acknowledgementTurn && generatedNeedsOwner(content, current.inboundContent)))) {
+        if (acknowledgementTurn) {
+          content = safeAcknowledgementReply(current.inboundContent);
+        } else {
+          await ctx.runMutation(internal.commerceIntelligence.createGenerationRescue, { interactionId: current.interactionId, reason: needsReview ? "high_risk" : "missing_fact", question: `What exact reply should we send about: ${current.inboundContent.slice(0, 220)}?`, holdingReply: reviewReply });
+          content = reviewReply;
+        }
       }
-      const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content, ...(qualification?.questionField && replyAsksQualificationField(content, qualification.questionField) ? { qualificationQuestionField: qualification.questionField } : {}) });
+      const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content, ...(!acknowledgementTurn && qualification?.questionField && replyAsksQualificationField(content, qualification.questionField) ? { qualificationQuestionField: qualification.questionField } : {}) });
       if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
     } catch (error) {
       console.error("assistant_reply_prepare_failed", error instanceof Error ? error.message : "UNKNOWN");

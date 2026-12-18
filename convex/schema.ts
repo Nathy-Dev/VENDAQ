@@ -278,6 +278,12 @@ export default defineSchema({
     transcribedAt: v.optional(v.number()),
     transcriptionErrorCode: v.optional(v.string()),
     assistantDispatchId: v.optional(v.id("assistantDispatches")),
+    // Set on owner-role rows that mirror appointment notices, reminders, or
+    // deterministic booking replies. These rows can be derived from Google
+    // Calendar free/busy data, so they are kept out of every AI and
+    // intelligence pipeline.
+    appointmentDerived: v.optional(v.boolean()),
+    appointmentId: v.optional(v.id("appointments")),
   }).index("by_business", ["businessId"])
     .index("by_customer", ["customerId"])
     .index("by_customer_timestamp", ["customerId", "timestamp"])
@@ -580,6 +586,10 @@ export default defineSchema({
       v.literal("timeline"),
       v.literal("readiness"),
     )),
+    // Deterministic appointment/reminder dispatches are excluded from AI
+    // context and downstream intelligence capture.
+    appointmentDerived: v.optional(v.boolean()),
+    appointmentId: v.optional(v.id("appointments")),
     state: v.union(
       v.literal("reserved"),
       v.literal("submitting"),

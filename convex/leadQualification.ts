@@ -136,7 +136,7 @@ export const assessmentCandidate = internalQuery({
       interactionId: interaction._id, businessId: business._id, customerId: customer._id, conversationId: conversation._id,
       content: interaction.content, systemPrompt: business.businessSystemPrompt ?? "", criteria: business.leadQualificationCriteria?.trim() || DEFAULT_CRITERIA,
       requiredFields: requiredFields(business.leadQualificationRequiredFields), currentStatus: existing?.status ?? null, currentAnswers: existing?.answers ?? [],
-      history: messages.reverse().filter((message) => message.role !== "system" && message.businessId === business._id && canProcessInboxMessage(business, message)).map((message) => ({ role: message.role as "customer" | "owner", content: message.content.slice(0, 1_000) })),
+      history: messages.reverse().filter((message) => message.role !== "system" && !message.appointmentDerived && message.businessId === business._id && canProcessInboxMessage(business, message)).map((message) => ({ role: message.role as "customer" | "owner", content: message.content.slice(0, 1_000) })),
     };
   },
 });

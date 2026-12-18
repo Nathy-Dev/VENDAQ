@@ -44,7 +44,7 @@ export const captureFromInteraction = internalMutation({
   returns: v.union(v.id("communityOpportunities"), v.null()),
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
-    if (!interaction || interaction.role !== "customer" || !interaction.conversationId || interaction.manualReviewRequired) return null;
+    if (!interaction || interaction.appointmentDerived || interaction.role !== "customer" || !interaction.conversationId || interaction.manualReviewRequired) return null;
     const existing = await ctx.db.query("communityOpportunities").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).unique();
     if (existing) return existing._id;
     const [business, customer, conversation] = await Promise.all([
