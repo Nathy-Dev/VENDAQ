@@ -507,20 +507,26 @@ export const handleAssistantTurn = internalAction({
     // Booking, bargaining, and stated amounts stay with the existing flows.
     if (isBookingTurn(content) || isBargainingTurn(content) || containsStatedAmount(content)) return emptyTurn;
     const mediaAsked = asksCatalogMedia(content);
+    const genericMedia = mediaAsked && isGenericCatalogReference(content);
     const match = matchCatalogItems(content, candidate.items);
     const intent = isCatalogInfoIntent(content);
     let item: (typeof candidate.items)[number] | null = null;
-    if (match.kind === "single") {
+    if (genericMedia) {
+      // "Can I see it", "I was asking to see the product", "can I see an
+      // example, maybe a picture or something" name no item, so resolve them
+      // against the last item this conversation quoted or showed, or the only
+      // item in a single-item catalogue. This runs before item matching so a
+      // different item that happens to share a generic word ("Product Design")
+      // cannot hijack a follow-up to the item just quoted.
+      const fallbackId = candidate.recentCatalogItemId ?? (candidate.items.length === 1 ? candidate.items[0].id : null);
+      if (fallbackId) item = candidate.items.find((entry) => entry.id === fallbackId) ?? null;
+      // No recent or single catalogue item to fall back to: fall through to
+      // the normal assistant instead of inventing an item.
+      if (!item) return emptyTurn;
+    } else if (match.kind === "single") {
       const shortQuery = significantCatalogTokenCount(content) > 0 && significantCatalogTokenCount(content) <= 4;
       if (!intent && !(shortQuery && match.score >= 10)) return emptyTurn;
       item = match.item;
-    } else if (match.kind === "none" && mediaAsked && isGenericCatalogReference(content)) {
-      // "Can I see it", "Can I see the product", "Can I see pictures" refer to
-      // the last catalogue item this conversation quoted or showed, or the only
-      // item in a single-item catalogue. A request that names some other item
-      // is not resolved to an unrelated one.
-      const fallbackId = candidate.recentCatalogItemId ?? (candidate.items.length === 1 ? candidate.items[0].id : null);
-      if (fallbackId) item = candidate.items.find((entry) => entry.id === fallbackId) ?? null;
     }
     if (!item) {
       if (match.kind === "none") {

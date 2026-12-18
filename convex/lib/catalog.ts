@@ -81,22 +81,132 @@ const STOPWORDS = new Set([
   "samples", "available", "availability", "stock", "shop", "store", "sell", "selling", "dey", "na",
 ]);
 
-const PRODUCT_INTENT = /\b(?:price|prices|pricing|cost|costs|how much|how mush|wetin be|wetin dey|do you (?:have|sell|stock|get)|did you have|you get|una get|available|availability|in stock|out of stock|send (?:me )?(?:the )?(?:picture|pictures|photo|photos|video|videos|sample|samples)|pictures|photos|videos|what sizes|which sizes|sizes|colours|colors|price list|catalogue|catalog|show me|can i see|could i see|may i see|want to see|let me see|can i view)\b/i;
+const PRODUCT_INTENT = /\b(?:price|prices|pricing|cost|costs|how much|how mush|wetin be|wetin dey|do you (?:have|sell|stock|get)|did you have|you get|una get|available|availability|in stock|out of stock|send (?:me )?(?:the )?(?:picture|pictures|photo|photos|video|videos|sample|samples)|pictures|photos|videos|examples?|demos?|what sizes|which sizes|sizes|colours|colors|price list|catalogue|catalog|show me|can i see|could i see|may i see|want to see|let me see|can i view|ask(?:ed|ing)? (?:me |us |you )?to see|try(?:ing)? to see|wanna see|would like to see|'d like to see|look like|(?:what|how) does [a-z0-9 ]{1,50} look|have a look|take a look|a (?:picture|photo|video|sample|image|example|demo|pic|clip) of)\b/i;
 const PRICE_INTENT = /\b(?:price|prices|pricing|cost|costs|how much|how mush|wetin be|how many naira|naira|amount)\b/i;
-const MEDIA_INTENT = /\b(?:picture|pictures|photo|photos|video|videos|sample|samples|image|images|media)\b/i;
-const VIEW_INTENT = /\b(?:(?:can|could|may|fit)\s+i\s+(?:see|view|look at)|(?:want|wanna|would like|'?d like|need)\s+to\s+(?:see|view)|let\s+me\s+(?:see|view|look at)|show\s+me)\b/i;
+const MEDIA_INTENT = /\b(?:picture|pictures|photo|photos|photograph|photographs|video|videos|sample|samples|image|images|media|example|examples|demo|demos|pic|pics|clip|clips|snapshot|snapshots|vid|vids)\b/i;
+// An explicit request verb next to what the customer wants to see. Used on its
+// own so a price question that also asks to see media ("show me the pictures
+// and the price") still sends the media, while "show me the price" and "how
+// much is the picture frame?" do not.
+const EXPLICIT_MEDIA = "(?:pictures?|photos?|photographs?|videos?|samples?|images?|examples?|demos?|media|pics?|clips?|snapshots?|vids?)";
+const MEDIA_REQUEST = new RegExp(
+  [
+    // "see/show/view the pictures", "can I look at it", "show me the product".
+    // Not "see the product price" or "show me the product cost".
+    `\\b(?:see|view|watch|look\\s+at|show)\\s+(?:(?:me|us|some|the|a|an|any|your|more)\\s+)*(?:${EXPLICIT_MEDIA}|it|them|am|dem|this|that|product|products|item|items|service|services)(?!\\s+(?:s\\s+)?(?:price|prices|cost|costs|pricing|fee|fees|amount|details?|info|information|sizes?|colours?|colors?|variants?|specs?|specifications?))\\b`,
+    // "send/share the photos" only counts with a media noun: "send it" may
+    // refer to an address or document the customer asked for earlier. Not
+    // "send me the video price".
+    `\\b(?:send|share|get|drop|forward)\\s+(?:(?:me|us|some|the|a|an|any|your|more)\\s+)*${EXPLICIT_MEDIA}(?!\\s+(?:price|prices|cost|costs|pricing|fee|fees|amount|details?|info|information|sizes?|colours?|colors?|variants?))\\b`,
+    // "a picture of the abaya", "a video of it".
+    `\\b${EXPLICIT_MEDIA}\\s+of\\b`,
+  ].join("|"),
+  "i",
+);
+const PLURAL_MEDIA_INTENT = /\b(?:pictures|photos|photographs|videos|samples|images|examples|demos|pics|clips|snapshots|vids)\b/i;
+// "the price of the pictures", "photo price": the media noun belongs to the
+// price question, not to a request to see media.
+const PRICE_OF_MEDIA = new RegExp(
+  `\\b(?:price|prices|pricing|cost|costs|fee|fees|amount)s?\\s+(?:of|for)\\s+(?:(?:the|a|an|your|this|that|those|these)\\s+)?(?:${EXPLICIT_MEDIA}|it|them)\\b`
+  + `|\\b(?:${EXPLICIT_MEDIA})\\s+(?:price|prices|pricing|cost|costs|fee|fees|amount)\\b`
+  + `|\\bhow much\\s+(?:is|are|for|do|does|would|will)\\s+(?:(?:the|a|an|your|this|that|those|these)\\s+)?${EXPLICIT_MEDIA}\\b`,
+  "i",
+);
+// "I watched your video, how much?" refers to media the customer already has,
+// not a request to see more. An explicit new request in the same message
+// ("I saw the video, can I see pictures?") still counts. "Got" is deliberately
+// absent: "have you got pictures?" is a request for media.
+const PAST_MEDIA_REFERENCE = new RegExp(
+  `\\b(?:saw|seen|watched|viewed|received)\\s+(?:(?:the|your|a|an|some|those|these|that)\\s+)*${EXPLICIT_MEDIA}\\b`,
+  "i",
+);
+// "Can I see the abaya price?" / "show me the cost" targets the price, not
+// the photos. "How much" is handled separately by PRICE_OF_MEDIA so a combined
+// "Can I see the abaya and how much?" still sends both.
+const VIEW_ASKS_PRICE = /\b(?:see|view|look\s+at|show)\b.{0,50}\b(?:price|prices|pricing|cost|costs|fee|fees)\b/i;
+// "I don't want pictures", "don't send photos", "no need for videos" are not
+// requests to see anything. Questions such as "don't you have pictures?" are
+// intentionally not matched because they ask for the media.
+const NO_MEDIA_REQUEST = new RegExp(
+  [
+    `\\b(?:don(?: t)?|dont|do not|didn(?: t)?|did not|never)\\s+(?:really\\s+)?(?:want|ask(?:ed)?|need)\\s+(?:(?:to\\s+)?(?:see|view|get|receive|have)\\s+)?(?:(?:any|the|a|an|more|that|this)\\s+)?(?:${EXPLICIT_MEDIA}|it|them|the\\s+(?:product|service|item))\\b`,
+    `\\b(?:don(?: t)?|dont|do not|stop)\\s+(?:sending|showing|sharing|send|show|share)\\s+(?:(?:me|us|any|the|a|an|more)\\s+)*(?:${EXPLICIT_MEDIA}|it|them|the\\s+(?:product|service|item))\\b`,
+    `\\bno need (?:for )?(?:(?:a|an|the|any)\\s+)?(?:${EXPLICIT_MEDIA}|to\\s+see\\s+(?:it|them|the\\s+(?:product|service|item)))\\b`,
+    `\\bnot (?:asking|looking|trying)\\s+(?:for|to\\s+(?:see|view))\\s+(?:(?:any|the|a|an|more)\\s+)?(?:${EXPLICIT_MEDIA}|it|them|the\\s+(?:product|service|item))\\b`,
+    `\\b(?:wasn|weren|isn|aren)(?: t)?\\s+(?:asking|looking|trying)\\s+(?:for|to\\s+(?:see|view))\\s+(?:(?:any|the|a|an|more)\\s+)?(?:${EXPLICIT_MEDIA}|it|them|the\\s+(?:product|service|item))\\b`,
+    `\\bnot interested in (?:(?:any|the|a|an|more)\\s+)*(?:${EXPLICIT_MEDIA}|seeing\\s+(?:it|them|the\\s+(?:product|service|item)))\\b`,
+  ].join("|"),
+  "i",
+);
+// "Can I see your catalogue?" or "what do you sell?" asks for the list, not
+// for a photo or video of one item.
+const CATALOGUE_LISTING_REQUEST = /\b(?:catalogue|catalog|price list|list of (?:products?|services?|items?|goods?)|what (?:do you|you) (?:have|sell|stock))\b/i;
+// "Show me the product details", "tell me about the price": an information
+// question, not a request to see photos or video.
+const DETAILS_REQUEST = new RegExp(
+  `\\b(?:show|see|view|tell|give|send|share|get)\\s+(?:me\\s+|us\\s+)?(?:(?:the|some|a|an|any|more|your)\\s+)*(?:(?:product|item|service)\\s+)?(?:details?|info|information|prices?|costs?|pricing|specs?|specifications?|description)\\b`
+  + `|\\b(?:details?|info|information|prices?|costs?|pricing|specs?|specifications?|description)\\s+(?:of|for|about|on)\\s+(?:the\\s+|this\\s+|that\\s+)?(?:product|item|service|it|them)\\b`,
+  "i",
+);
+const VIEW_INTENT = new RegExp(
+  [
+    // "Can I see it?" / "can I view" / "can I look at it" — but "can I see if
+    // it is available" or "can I see how much it costs" is a condition, not a
+    // request for images.
+    "(?:can|could|may|fit)\\s+i\\s+(?:(?:please|pls|also|just)\\s+)?(?:see|view|look\\s+at)(?!\\s+(?:if|whether|where|when|who|why|how\\s+(?:to|much|many)|what\\s+(?:it\\s+(?:costs?|prices?)|the\\s+(?:costs?|prices?)|(?:available\\s+)?(?:sizes?|colours?|colors?|prices?|costs?|variants?|options?))|(?:(?:the|your|a)\\s+)?(?:available\\s+)?(?:price|prices|cost|costs|details?|info|information|location|address|directions?|sizes?|colours?|colors?|variants?|options?))\\b)",
+    // "Can you show ..." / "show me ..." (not "show me how to ...").
+    "(?:can|could|will|would)\\s+(?:you|u)\\s+(?:please\\s+)?show\\b(?!\\s+(?:me\\s+)?(?:how|why|when|where|if|whether)\\b)",
+    "show\\s+me(?!\\s+(?:how|why|when|where|if|whether|(?:some|the|a|an|more|your)?\\s*(?:available\\s+)?(?:details?|info|information|price|prices|cost|costs|pricing|sizes?|colours?|colors?|variants?|options?|location|address|directions?))\\b)",
+    "show\\s+(?:(?:the|a|an|some)\\s+)?(?:product|service|item|it|them|this|that|something|anything|pictures?|photos?|videos?|samples?|images?|examples?|demos?|media|pics?|clips?)\\b",
+    // "I want to see it" / "I was asking to see the product" / "let me see".
+    "(?:want(?:ed|ing)?|need(?:ed|ing)?)\\s+(?:me\\s+|us\\s+)?to\\s+(?:see|view|look\\s+at)(?!\\s+(?:if|whether|how\\s+(?:to|much|many)|what\\s+(?:it|the)\\s+(?:costs?|prices?))\\b)",
+    "wanna\\s+(?:see|view|look\\s+at)(?!\\s+(?:if|whether|how\\s+(?:to|much|many))\\b)",
+    "(?:(?:would|will)\\s+(?:like|love)|'?d\\s+(?:like|love))\\s+to\\s+(?:see|view|look\\s+at)(?!\\s+(?:if|whether|how\\s+(?:to|much|many))\\b)",
+    "(?:ask(?:ed|ing)?|try(?:ing)?)\\s+(?:me\\s+|us\\s+|you\\s+)?to\\s+(?:see|view|look\\s+at)(?!\\s+(?:if|whether|how\\s+(?:to|much|many))\\b)",
+    "let\\s+me\\s+(?:see|view|look\\s+at)(?!\\s+(?:if|whether|how\\s+(?:to|much|many))\\b)",
+    // "Can I have a look at it?" / "let me have a look".
+    "(?:can|could|may)\\s+i\\s+(?:have|take)\\s+a\\s+look\\b",
+    "(?:let\\s+me|i\\s+want\\s+to)\\s+(?:have|take)\\s+a\\s+look\\b",
+    // "What does it look like?" / "how does the abaya look?"
+    "(?:what|how)\\s+(?:does|do|is|are|will|would)\\s+(?:it|they|this|that|the\\s+[a-z0-9]+(?:\\s+[a-z0-9]+){0,3})\\s+look(?:\\s+like)?\\b",
+  ]
+    .map((pattern) => `\\b(?:${pattern})`)
+    .join("|"),
+  "i",
+);
 // Words that only point back to an item already discussed ("the product",
-// "pictures") instead of naming one. They let a follow-up resolve to the last
-// catalogue item in the conversation without matching an unrelated item.
+// "pictures", "an example") instead of naming one. They let a follow-up
+// resolve to the last catalogue item in the conversation without matching an
+// unrelated item.
 const GENERIC_REFERENCE_TOKENS = new Set([
   "see", "view", "look", "product", "service", "item", "thing", "something", "anything",
   "media", "image", "more", "detail", "info", "information", "about", "picture", "photo",
-  "video", "sample",
+  "video", "sample", "example", "demo", "pic", "clip", "snapshot", "ones", "stuff",
+  "am", "dem", "vid", "photograph", "work", "works", "portfolio",
+]);
+// Conversational filler around a follow-up ("I was asking to see it", "can I
+// see an example, maybe a picture"). These never name an item, but they are
+// kept out of STOPWORDS so product names that use them as adjectives ("Full
+// Set", "Original Leather") still match normally. Noun-like words that could
+// belong to a product name are deliberately left out.
+const GENERIC_FILLER_TOKENS = new Set([
+  "again", "also", "another", "ask", "asked", "asking", "better", "clear", "clearer",
+  "clearly", "closer", "closeup", "different", "discuss", "discussed", "discussing",
+  "don", "doesn", "isn", "aren", "wasn", "weren", "won", "couldn", "wouldn", "shouldn",
+  "haven", "hasn", "hadn", "ain", "drop", "dropping", "earlier", "forward", "forwarding",
+  "gonna", "gotta", "kindly", "looking", "maybe", "meant", "mention", "mentioned", "mean",
+  "now", "once", "other", "perhaps", "plz", "probably", "really", "referring", "said",
+  "same", "saying", "seeing", "sending", "sent", "share", "shared", "sharing", "showing",
+  "talk", "talked", "talking", "too", "tried", "trying", "viewing", "wan", "wanna",
+  "wanted", "wanting", "watching", "dis", "dat", "saw", "seen", "watched", "viewed",
+  "received",
 ]);
 // Words that frame a question ("can I see") but are not part of what the
 // customer asked about, so gap keys stay stable across wordings.
 const QUESTION_WORDS = new Set(["see", "view", "look", "fit", "show", "can", "could", "may", "would", "will", "wanna", "need"]);
-const BARGAIN_INTENT = /\b(?:last price|best price|final price|reduce|discount|negotiate|cheaper|lower the|abeg|manage|beat (?:the )?price|price drop|whats? your last)\b/i;
+// "Abeg" is a common polite filler in Nigerian messages ("abeg show me the
+// pics"), so it only signals bargaining when paired with a price-cutting word.
+const BARGAIN_INTENT = /\b(?:last price|best price|final price|reduce|discount|negotiate|cheaper|lower the|manage|beat (?:the )?price|price drop|whats? your last|abeg\s+(?:reduce|discount|lower|consider|manage|do (?:something|better)|last|best|final))\b/i;
 const BOOKING_INTENT = /\b(?:book|booking|appointment|appointments|schedule|reschedule|slot|slots|cancel my)\b/i;
 // When the customer states an amount they are usually negotiating, not asking a
 // catalogue question. Leave those to the commercial-review gate and the owner.
@@ -185,7 +295,7 @@ export function matchCatalogItems<T extends CatalogMatcherItem>(query: string, i
 export function catalogGapKey(value: string): string | null {
   const tokens = catalogTokens(value);
   if (tokens.length === 0) return null;
-  const subject = tokens.filter((token) => !QUESTION_WORDS.has(token));
+  const subject = tokens.filter((token) => !QUESTION_WORDS.has(token) && !GENERIC_FILLER_TOKENS.has(token) && !GENERIC_REFERENCE_TOKENS.has(token));
   const chosen = subject.length > 0 ? subject : tokens;
   return chosen.slice(0, 6).join(" ").slice(0, 80);
 }
@@ -204,14 +314,49 @@ export function asksCatalogPrice(value: string): boolean {
 
 export function asksCatalogMedia(value: string): boolean {
   const normalized = normalizeCatalogText(value);
-  if (MEDIA_INTENT.test(value) || MEDIA_INTENT.test(normalized)) return true;
-  // "Show me the price" is a price question, not a request for images.
-  if (asksCatalogPrice(value)) return false;
-  return VIEW_INTENT.test(normalized) || VIEW_INTENT.test(value);
+  if (!normalized) return false;
+  if (NO_MEDIA_REQUEST.test(normalized)) return false;
+  const explicitRequest = MEDIA_REQUEST.test(normalized);
+  const pluralMedia = PLURAL_MEDIA_INTENT.test(normalized);
+  const viewRequest = VIEW_INTENT.test(normalized);
+  const pastReference = PAST_MEDIA_REFERENCE.test(normalized);
+  if (asksCatalogPrice(value)) {
+    if (PRICE_OF_MEDIA.test(normalized)) return false;
+    const priceSafeView = viewRequest && !DETAILS_REQUEST.test(normalized) && !pastReference && !VIEW_ASKS_PRICE.test(normalized);
+    if (pastReference) return explicitRequest || priceSafeView;
+    // "Can I see the price and pictures?" or "Can I see the abaya and how
+    // much?" asks both; an explicit media request, plural media noun, or a
+    // view request that is not itself about price/details sends media too.
+    return explicitRequest || pluralMedia || priceSafeView;
+  }
+  if (pastReference) {
+    if (!explicitRequest && !viewRequest) return false;
+    return true;
+  }
+  if (DETAILS_REQUEST.test(normalized) && !explicitRequest && !pluralMedia) return false;
+  if (CATALOGUE_LISTING_REQUEST.test(normalized) && !explicitRequest && !pluralMedia) return false;
+  if (explicitRequest || pluralMedia || viewRequest) return true;
+  // A lone media noun ("Do you have a picture?") is a media request; "Do you
+  // sell video editing?" names a service and is not.
+  return MEDIA_INTENT.test(normalized) && isGenericCatalogReference(value);
 }
 
 export function isGenericCatalogReference(value: string): boolean {
-  return catalogTokens(value).every((token) => GENERIC_REFERENCE_TOKENS.has(token));
+  const normalized = normalizeCatalogText(value);
+  if (!normalized || NO_MEDIA_REQUEST.test(normalized)) return false;
+  const words = normalized
+    .split(" ")
+    .filter((word) => word.length > 1 && word !== "t");
+  if (words.length === 0) return false;
+  // Check every word before stopword removal: media nouns such as "picture"
+  // are both stopwords for matching and generic references for follow-ups.
+  return words.every((word) => (
+    STOPWORDS.has(word)
+    || GENERIC_REFERENCE_TOKENS.has(word)
+    || GENERIC_FILLER_TOKENS.has(word)
+    || GENERIC_REFERENCE_TOKENS.has(stemCatalogToken(word))
+    || GENERIC_FILLER_TOKENS.has(stemCatalogToken(word))
+  ));
 }
 
 export function isBargainingTurn(value: string): boolean {

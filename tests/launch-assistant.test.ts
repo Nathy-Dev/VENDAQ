@@ -628,12 +628,17 @@ describe("Launch 1 assistant authorization", () => {
     vi.stubEnv("EVOLUTION_GO_URL", "https://provider.example.test");
     vi.stubEnv("EVOLUTION_GO_API_KEY", "synthetic-provider-key");
     const sentIds: string[] = [];
-    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input) => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.endsWith("/message/presence")) return Response.json({ message: "success" });
       if (url.endsWith("/send/text")) {
-        sentIds.push("provider-text-id");
-        return Response.json({ data: { Info: { ID: "provider-text-id" } } });
+        // Real Evolution Go uses the caller-supplied `id` as the outbound
+        // message ID and reports it back at data.Info.ID; we send the inbound
+        // interaction ID there.
+        const body = JSON.parse(String(init?.body ?? "{}")) as { id?: string };
+        const textId = body.id ?? "provider-text-id";
+        sentIds.push(textId);
+        return Response.json({ data: { Info: { ID: textId } } });
       }
       if (url.endsWith("/send/media")) {
         sentIds.push("provider-media-id");
@@ -647,6 +652,7 @@ describe("Launch 1 assistant authorization", () => {
 
     const messages = await source.owner.query(api.foundation.messages, { businessId: source.businessId, customerId: (await source.owner.query(api.foundation.customers, { businessId: source.businessId }))[0].customerId });
     const dispatch = (await harness.run((ctx) => ctx.db.query("assistantDispatches").collect()))[0];
+    expect(sentIds[0]).toBe(dispatch.interactionId);
     expect(messages.filter((entry) => entry.role === "owner")).toHaveLength(2);
 
     // Evolution Go echoes each outbound message as a SendMessage webhook with

@@ -200,6 +200,106 @@ describe("catalogue primitives", () => {
     expect(isGenericCatalogReference("Can I see the gold chain")).toBe(false);
   });
 
+  it("handles real-world phrasings around seeing a product or example", () => {
+    // Phrasings from production chats that previously fell through to the
+    // human-review holding reply.
+    expect(asksCatalogMedia("I was asking to see the product")).toBe(true);
+    expect(asksCatalogMedia("can I see an example, maybe a picture or something")).toBe(true);
+    expect(isGenericCatalogReference("I was asking to see the product")).toBe(true);
+    expect(isGenericCatalogReference("can I see an example, maybe a picture or something")).toBe(true);
+
+    // Variants around the same intent.
+    expect(asksCatalogMedia("Can I see a demo?")).toBe(true);
+    expect(asksCatalogMedia("Could you show me a sample?")).toBe(true);
+    expect(asksCatalogMedia("What does it look like?")).toBe(true);
+    expect(asksCatalogMedia("How does the abaya look?")).toBe(true);
+    expect(asksCatalogMedia("Let me see it")).toBe(true);
+    expect(asksCatalogMedia("I wanna see am")).toBe(true);
+    expect(asksCatalogMedia("Send me the pictures")).toBe(true);
+    expect(asksCatalogMedia("Any pictures?")).toBe(true);
+    expect(isGenericCatalogReference("Any pictures?")).toBe(true);
+    expect(asksCatalogMedia("Have you got pictures?")).toBe(true);
+    expect(asksCatalogMedia("you got pics?")).toBe(true);
+    expect(isGenericCatalogReference("Have you got pictures?")).toBe(true);
+
+    // Price turns stay price turns.
+    expect(asksCatalogMedia("Show me the price")).toBe(false);
+    expect(asksCatalogMedia("How much is the video editing service?")).toBe(false);
+    expect(asksCatalogMedia("Send me the video price")).toBe(false);
+    expect(asksCatalogMedia("Show me the product price")).toBe(false);
+    expect(asksCatalogMedia("Can I see the black abaya price?")).toBe(false);
+    expect(asksCatalogMedia("Can I see the price of the abaya?")).toBe(false);
+    expect(asksCatalogMedia("Show me the cost")).toBe(false);
+    expect(asksCatalogMedia("What is the price of the pictures?")).toBe(false);
+    expect(asksCatalogMedia("How much are the pictures?")).toBe(false);
+    expect(asksCatalogMedia("Can I see if it is available?")).toBe(false);
+    expect(asksCatalogMedia("Can you show me how to pay?")).toBe(false);
+    expect(asksCatalogMedia("Can I see how much it costs?")).toBe(false);
+    expect(asksCatalogMedia("Show me the product details")).toBe(false);
+    expect(asksCatalogMedia("Can I see your catalogue?")).toBe(false);
+    expect(asksCatalogMedia("Can I see where your shop is?")).toBe(false);
+    expect(asksCatalogMedia("Can I see what sizes you have?")).toBe(false);
+    expect(asksCatalogMedia("Show me the sizes")).toBe(false);
+    expect(asksCatalogMedia("Can I see the available colours?")).toBe(false);
+    expect(asksCatalogMedia("Show me your location")).toBe(false);
+
+    // "Can I see what it looks like" is still a media request.
+    expect(asksCatalogMedia("Can I see what it looks like?")).toBe(true);
+    expect(asksCatalogMedia("Can I see the catalogue pictures?")).toBe(true);
+
+    // Declining a previous or future media send.
+    expect(asksCatalogMedia("I'm not asking to see pictures")).toBe(false);
+    expect(asksCatalogMedia("I wasn't asking to see pictures")).toBe(false);
+    expect(asksCatalogMedia("I didn't ask to see the pictures")).toBe(false);
+    expect(asksCatalogMedia("Don't send it")).toBe(false);
+
+    // Referring to media the customer already received is not a new request.
+    expect(asksCatalogMedia("I saw your pictures, what's the price of the abaya?")).toBe(false);
+    expect(asksCatalogMedia("I watched your videos, is the abaya available?")).toBe(false);
+    expect(asksCatalogMedia("I saw the video, can I see pictures?")).toBe(true);
+    expect(isGenericCatalogReference("I saw the video, can I see pictures?")).toBe(true);
+    expect(asksCatalogMedia("Can I see some of your work?")).toBe(true);
+    expect(isGenericCatalogReference("Can I see some of your work?")).toBe(true);
+    expect(asksCatalogMedia("Show me a photograph")).toBe(true);
+    expect(isGenericCatalogReference("Show me a photograph")).toBe(true);
+
+    // Viewing the product and asking the price in one message sends both.
+    expect(asksCatalogMedia("Can I see the abaya and how much?")).toBe(true);
+    expect(asksCatalogMedia("Can I see the pictures on WhatsApp?")).toBe(true);
+
+    // Asking for both the price and the pictures sends both.
+    expect(asksCatalogMedia("How much is the abaya? Can I see pictures?")).toBe(true);
+
+    // Text-message shorthand and context words should still resolve.
+    expect(asksCatalogMedia("pls send pics")).toBe(true);
+    expect(asksCatalogMedia("can u send me a vid?")).toBe(true);
+    expect(asksCatalogMedia("abeg show me a pic of am")).toBe(true);
+    expect(isGenericCatalogReference("abeg show me a pic of am")).toBe(true);
+    expect(asksCatalogMedia("can I see it pls??")).toBe(true);
+    expect(isGenericCatalogReference("can I see it pls??")).toBe(true);
+    expect(isGenericCatalogReference("Can I see it?")).toBe(true);
+    expect(isGenericCatalogReference("Can I see a video")).toBe(true);
+    expect(isGenericCatalogReference("maybe some photos")).toBe(true);
+
+    // A product name still blocks the generic fallback.
+    expect(isGenericCatalogReference("Can I see the gold chain")).toBe(false);
+    expect(isGenericCatalogReference("Show me the black ankara abaya")).toBe(false);
+
+    // Explicit media plus a price question is still a media request.
+    expect(asksCatalogMedia("Can I see the pictures and how much is it?")).toBe(true);
+
+    // Declining media is not a request for media.
+    expect(asksCatalogMedia("I don't want pictures")).toBe(false);
+    expect(asksCatalogMedia("Stop sending photos")).toBe(false);
+    expect(asksCatalogMedia("No need for videos")).toBe(false);
+    expect(isGenericCatalogReference("I don't want pictures")).toBe(false);
+  });
+
+  it("keeps a media noun from making an arbitrary named item generic", () => {
+    expect(isGenericCatalogReference("Can I see the leather sandals picture?")).toBe(false);
+    expect(isGenericCatalogReference("video editing price")).toBe(false);
+  });
+
   it("only accepts media from this business's Cloudinary folder", () => {
     const valid = {
       publicId: "businesses/abc123/catalog/abaya",
@@ -395,6 +495,86 @@ describe("catalogue assistant turns", () => {
 
     const replyDispatches = await dispatches(harness);
     expect(replyDispatches.some((dispatch) => dispatch.content.includes("₦12,500"))).toBe(false);
+  });
+
+  it("sends the product media for the exact follow-ups from the production chat", async () => {
+    const harness = createHarness();
+    const source = await setup(harness, "catalog-screenshot-followups");
+    const media = mediaSeed(source);
+    const itemId = await addItem(source, {
+      name: "WhatsApp Automation",
+      aliases: ["whatsapp ai", "whatsapp automation", "ai agent"],
+      kind: "service",
+      priceKobo: 20_000_000,
+      media,
+    });
+
+    const quoteTurn = await inbound(harness, source, "I was looking at building a WhatsApp ai agent for my business\nCan you tell me the cost");
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId: quoteTurn.interactionId });
+    const quoted = (await dispatches(harness)).find((dispatch) => dispatch.interactionId === quoteTurn.interactionId);
+    expect(quoted).toMatchObject({ state: "reserved", catalogItemId: itemId, catalogContextItemId: itemId });
+    expect(quoted?.content).toContain("₦200,000");
+
+    const exampleTurn = await inbound(harness, source, "can I see an example, maybe a picture or something", { customerId: quoteTurn.customerId, conversationId: quoteTurn.conversationId });
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId: exampleTurn.interactionId });
+    const exampleDispatch = (await dispatches(harness)).find((dispatch) => dispatch.interactionId === exampleTurn.interactionId);
+    expect(exampleDispatch).toMatchObject({ state: "reserved", catalogMediaItemId: itemId, catalogContextItemId: itemId });
+    expect(exampleDispatch?.content).not.toContain("team");
+    expect(await harness.run((ctx) => ctx.db.query("ownerRescueRequests").collect())).toHaveLength(0);
+    expect(await harness.run((ctx) => ctx.db.query("catalogGaps").collect())).toHaveLength(0);
+
+    const askingTurn = await inbound(harness, source, "I was asking to see the product", { customerId: quoteTurn.customerId, conversationId: quoteTurn.conversationId });
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId: askingTurn.interactionId });
+    const askingDispatch = (await dispatches(harness)).find((dispatch) => dispatch.interactionId === askingTurn.interactionId);
+    expect(askingDispatch).toMatchObject({ state: "reserved", catalogMediaItemId: itemId, catalogContextItemId: itemId });
+    expect(askingDispatch?.content).not.toContain("team");
+  });
+
+  it("does not let a generic media follow-up hijack itself onto a different item that shares the word product", async () => {
+    const harness = createHarness();
+    const source = await setup(harness, "catalog-generic-product-name");
+    const media = mediaSeed(source);
+    const serviceId = await addItem(source, {
+      name: "WhatsApp Automation",
+      aliases: ["whatsapp automation"],
+      kind: "service",
+      priceKobo: 20_000_000,
+      media,
+    });
+    await addItem(source, {
+      name: "Product Photography",
+      aliases: ["product photography"],
+      kind: "service",
+      priceKobo: 5_000_000,
+      media,
+    });
+
+    const quoteTurn = await inbound(harness, source, "How much is WhatsApp Automation?");
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId: quoteTurn.interactionId });
+    const quoteDispatch = (await dispatches(harness)).find((entry) => entry.interactionId === quoteTurn.interactionId);
+    expect(quoteDispatch).toMatchObject({ state: "reserved", catalogItemId: serviceId });
+    // The follow-up resolver only trusts a quote that actually reached the
+    // customer, which in this harness means the provider accepted it.
+    await harness.run((ctx) => ctx.db.patch(quoteDispatch!._id, { state: "accepted" }));
+    const askingTurn = await inbound(harness, source, "I was asking to see the product", { customerId: quoteTurn.customerId, conversationId: quoteTurn.conversationId });
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId: askingTurn.interactionId });
+
+    const dispatch = (await dispatches(harness)).find((entry) => entry.interactionId === askingTurn.interactionId);
+    expect(dispatch).toMatchObject({ state: "reserved", catalogMediaItemId: serviceId, catalogContextItemId: serviceId });
+  });
+
+  it("does not send media when the customer explicitly declines it", async () => {
+    const harness = createHarness();
+    const source = await setup(harness, "catalog-decline-media");
+    await addItem(source, { media: mediaSeed(source) });
+    const { interactionId } = await inbound(harness, source, "I don't want pictures of the black ankara abaya");
+
+    await harness.action(internal.assistantReply.prepareForInteraction, { interactionId });
+
+    const [dispatch] = await dispatches(harness);
+    expect(dispatch.catalogMediaItemId).toBeUndefined();
+    expect(dispatch.content).not.toContain("photos or video");
+    expect(dispatch.content).toContain("Black Ankara Abaya");
   });
 
   it("sends the item's photos and video when the customer asks to see it, with no owner rescue", async () => {
