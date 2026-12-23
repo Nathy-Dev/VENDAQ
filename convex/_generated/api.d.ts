@@ -54,6 +54,7 @@ import type * as lib_cloudinary from "../lib/cloudinary.js";
 import type * as lib_commerceIntelligence from "../lib/commerceIntelligence.js";
 import type * as lib_compliance from "../lib/compliance.js";
 import type * as lib_contactPrivacy from "../lib/contactPrivacy.js";
+import type * as lib_conversation from "../lib/conversation.js";
 import type * as lib_crypto from "../lib/crypto.js";
 import type * as lib_events from "../lib/events.js";
 import type * as lib_evolution from "../lib/evolution.js";
@@ -135,6 +136,7 @@ declare const fullApi: ApiFromModules<{
   "lib/commerceIntelligence": typeof lib_commerceIntelligence;
   "lib/compliance": typeof lib_compliance;
   "lib/contactPrivacy": typeof lib_contactPrivacy;
+  "lib/conversation": typeof lib_conversation;
   "lib/crypto": typeof lib_crypto;
   "lib/events": typeof lib_events;
   "lib/evolution": typeof lib_evolution;
