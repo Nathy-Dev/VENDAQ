@@ -39,6 +39,20 @@ Complete these steps in order. The video must show the production behavior.
       (or remove the old Convex-host override), and confirm
       `GOOGLE_CALENDAR_ENABLED=true`, `GOOGLE_CLIENT_ID`, and
       `GOOGLE_CLIENT_SECRET` are set.
+- [ ] In Google Cloud Console → APIs & Services → OAuth consent screen →
+      **Data Access**, remove every extra Calendar scope. Keep only the three
+      sensitive Calendar scopes Pipelixr actually requests:
+      `calendar.calendarlist.readonly`, `calendar.freebusy`, and
+      `calendar.events`. Do not add `calendar`, `calendar.readonly`,
+      `calendar.calendars*`, `calendar.acls*`, `calendar.settings`,
+      `calendar.events.readonly`, or `calendar.events.owned*`.
+      The app requests exactly `openid`, `email`, and those three Calendar
+      scopes — nothing else. The authorization URL does not set
+      `include_granted_scopes`, so a previously granted broad scope cannot be
+      merged into the new consent request.
+- [ ] Record a new demo video after the scope cleanup. A video recorded while
+      the broader scopes were configured does not demonstrate the narrowed
+      request and will be rejected again.
 - [ ] Set the OAuth consent screen privacy policy URL to
       `https://www.pipelixr.com/legal/privacy`.
 - [ ] Add `pipelixr.com` (and `www.pipelixr.com` if required) as an authorized
@@ -190,21 +204,32 @@ reads "to continue to **www.pipelixr.com**". Select the demo account.
 Narration: "The owner starts the connection from Pipelixr. Google shows the
 product domain, www.pipelixr.com, as the app that will receive access."
 
-### 1:00–1:30 — Show the consent screen
+### 1:00–1:40 — Show the consent screen (all scopes expanded)
 
-On the consent screen, pause for at least five seconds. Show:
+On the consent screen, pause for at least ten seconds so every scope is
+readable. If Google groups the permissions under a collapsed control, click
+**Show all services** / expand the list first. Show:
 
 - App name: Pipelixr
 - The Google account being connected
-- The requested Calendar permissions
+- Every requested scope, fully expanded and readable:
+  - `openid` and `email` (account identity)
+  - `calendar.calendarlist.readonly` — see the calendars the owner can write
+    to so they can choose where bookings go
+  - `calendar.freebusy` — see which time ranges are busy so only free slots are
+    offered
+  - `calendar.events` — create, update, and delete appointment events
 - The link to the privacy policy
 
-Then click **Continue** or **Allow**.
+Make sure no other Calendar scope appears and the list matches what is
+configured in Cloud Console → Data Access. Then click **Continue** or **Allow**.
 
-Narration: "Google lists exactly what Pipelixr is requesting: read the list of
-calendars the owner can write to, read free/busy availability, and create or
-update appointment events. The privacy policy link opens the Pipelixr notice
-that describes this use."
+Narration: "Google lists exactly the five scopes Pipelixr requests and no
+broader Calendar access. The three Calendar permissions each support a
+specific visible feature: choosing the booking calendar, filtering offered
+times against busy intervals, and creating, moving, or deleting the appointment
+event. The privacy policy link opens the Pipelixr notice that describes this
+use."
 
 ### 1:30–2:00 — Choose the calendar
 
@@ -245,7 +270,8 @@ for the invitation, and receives a confirmed booking in the same chat."
 
 ### 3:10–3:40 — Show the event in Google Calendar
 
-Open Google Calendar in the demo account and show the new event:
+Open Google Calendar in the **same Google account that granted consent** and
+show the new event in the calendar grid (source-account impact):
 
 - Title: service and customer name (for example, `Consultation — Ada Buyer`)
 - Date and time matching the WhatsApp confirmation
@@ -253,21 +279,25 @@ Open Google Calendar in the demo account and show the new event:
 - Description: "Booked through Pipelixr." plus "Guest: <email>" if supplied
 - Google email reminders at 2 hours, 1 hour, 30 minutes, and 10 minutes, plus
   a 10-minute popup; Pipelixr also sends matching WhatsApp reminders
+- The unrelated pre-existing busy event is still present and unchanged
 
-Narration: "Pipelixr created the event on the owner-selected calendar. The
-customer is an attendee, so Google can deliver the invitation. The event also
-carries reminders, and Pipelixr sends matching WhatsApp reminders so customers
-see them even if Google notifications are off."
+Narration: "Pipelixr created the event on the owner-selected calendar in this
+Google account. The customer is an attendee, so Google can deliver the
+invitation. The event also carries reminders, and Pipelixr sends matching
+WhatsApp reminders so customers see them even if Google notifications are off.
+The existing busy event is untouched."
 
-### 3:40–4:10 — Reschedule and cancel
+### 3:40–4:15 — Reschedule and cancel shown in the source Google account
 
-Return to WhatsApp. Ask to move the appointment to a different free time.
-Show the assistant confirming the new time and the Google Calendar event moving.
-Then ask to cancel. Show the assistant confirming cancellation and the event
-disappearing from Google Calendar.
+Return to WhatsApp. Ask to move the appointment to a different free time. Show
+the assistant confirming the new time, then switch to Google Calendar and show
+the same event moved to the new time. Then ask to cancel in WhatsApp, confirm
+the cancellation reply, and switch to Google Calendar to show the event is
+permanently removed from the calendar.
 
 Narration: "Rescheduling updates the same Google event, and cancellation
-removes it, so the owner's calendar stays accurate without manual entry."
+deletes it, so the owner's calendar in their Google account stays accurate
+without manual entry. Deletion is permanent in Google Calendar."
 
 ### 4:10–4:30 — Disconnect and revoke
 
@@ -315,11 +345,32 @@ commitment."
 - [ ] Authorized redirect URI exactly matches the value in Convex.
 - [ ] Consent screen shows Pipelixr and `www.pipelixr.com`.
 - [ ] All three Calendar scopes are listed and justified individually.
-- [ ] Video is **Public** (not Unlisted), anyone can view it without signing
-      in, the narration is in English, and it shows the consent screen, the
-      calendar selection, a booking, the created event, reminders, reschedule,
-      cancellation, disconnect, and the privacy policy (including Limited Use
-      and data-protection disclosures).
+- [ ] Cloud Console → Data Access contains exactly the three requested Calendar
+      scopes and no broad Calendar scope; the code requests exactly `openid`,
+      `email`, and those three Calendar scopes.
+- [ ] The consent screen was recorded with every requested scope fully expanded
+      and readable (using **Show all services** if Google collapses the list).
+- [ ] The video is **new**, recorded after the scope cleanup, and is **Public**
+      (not Unlisted), anyone can view it without signing in, the narration is
+      in English, and it shows the consent screen, the calendar selection, a
+      booking, the created event, reminders, reschedule, cancellation, and
+      disconnect.
+- [ ] The video shows source-account impact directly in the Google Calendar
+      account that granted consent: the created event in the calendar grid, the
+      updated event after reschedule, and the permanently deleted event after
+      cancellation.
+- [ ] The video and written response state that the app, manifest, and Cloud
+      Console data-access scopes match.
+- [ ] The video shows the privacy policy sections (Google Calendar integration,
+      Limited Use, and data-protection disclosures).
+- [ ] Test credentials are active, checked immediately before submission, and
+      have no phone-verification or credit-card blocker; step-by-step navigation
+      is included in the Cloud Console verification notes/reply.
+- [ ] The AI integration reply lists every third-party AI provider with the
+      production model and plan/tier (for example, API vs Enterprise), states
+      that no Google user data is transferred for AI training, and states
+      whether any self-hosted/offline model is used (none are configured in
+      code unless the operator confirms otherwise).
 - [ ] No real customer data, tokens, client secrets, or private events appear in
       the video.
 - [ ] Scope justification text matches what the video demonstrates.

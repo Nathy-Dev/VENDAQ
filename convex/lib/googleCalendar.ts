@@ -98,7 +98,6 @@ export function googleAuthorizationUrl(state: string): string {
   url.searchParams.set("scope", GOOGLE_CALENDAR_SCOPE);
   url.searchParams.set("access_type", "offline");
   url.searchParams.set("prompt", "consent");
-  url.searchParams.set("include_granted_scopes", "true");
   url.searchParams.set("state", state);
   return url.toString();
 }

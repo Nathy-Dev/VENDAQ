@@ -17,20 +17,53 @@ Hello Google Verification Team,
 Thank you for reviewing Pipelixr (project 885530344119 / pipelixr). We have
 addressed the items below.
 
-### 1. Demo video (public access)
+### 1. Scope reduction and exact scope matching
 
-The video is now available publicly (YouTube visibility set to **Public**, not
-Unlisted), and we verified it opens in a signed-out/incognito browser:
+The application has always requested only these five scopes:
+
+`openid`, `email`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`,
+`https://www.googleapis.com/auth/calendar.freebusy`, and
+`https://www.googleapis.com/auth/calendar.events`.
+
+The extra Calendar scopes that appeared in Cloud Console Data Access have been
+removed. Cloud Console now lists only the three requested Calendar scopes, and
+the app requests no broad `calendar` scope and no
+`calendar.readonly`, `calendar.calendars*`, `calendar.acls*`,
+`calendar.settings`, `calendar.events.readonly`, or `calendar.events.owned*`
+scope. The OAuth authorization URL no longer sends `include_granted_scopes`, so
+previously granted broad scopes cannot be merged into the consent request.
+
+### 2. New comprehensive demo video (public access)
+
+The video is publicly available (YouTube visibility set to **Public**, not
+Unlisted) and was recorded after the scope cleanup. We verified it opens in a
+signed-out/incognito browser:
 
 - Public demo video URL: `REQUIRED — paste public URL`
-- The video shows: Pipelixr sign-in, Settings → Appointments, Connect Google
-  Calendar, the Google consent screen with the requested scopes, choosing the
-  writable calendar, enabling booking, a customer booking in WhatsApp, the
-  created Google Calendar event (including attendee and reminders), reschedule,
-  cancel, disconnect, and the updated privacy policy sections (Google Calendar
-  integration, Limited Use, data-protection mechanisms).
 
-### 2. Updated privacy policy
+The video demonstrates the maximum extent of the user-facing features using
+only the requested scopes:
+
+- Pipelixr sign-in, Settings → Appointments, and **Connect Google Calendar**.
+- The Google consent screen paused with **all requested scopes fully expanded
+  and readable** (clicking **Show all services** / expanding the list if
+  collapsed), showing `openid`, `email`, `calendar.calendarlist.readonly`,
+  `calendar.freebusy`, and `calendar.events` — and no other scope.
+- Selecting the writable calendar and enabling booking.
+- A customer booking in WhatsApp, with offered slots filtered against a
+  pre-existing busy event on the Google Calendar (demonstrating free/busy).
+- **Source-account impact shown in the same Google account that granted
+  consent:** the created event appears in the Google Calendar grid with title,
+  attendee, description, and reminders; the pre-existing busy event is
+  unchanged.
+- Reschedule in WhatsApp updates the same event in Google Calendar, and cancel
+  permanently deletes the event from Google Calendar (shown directly in the
+  source account).
+- Disconnect in Settings → Appointments, plus the updated privacy policy
+  sections (Google Calendar integration, Limited Use, and data-protection
+  mechanisms).
+
+### 3. Updated privacy policy
 
 We updated our privacy policy at:
 
@@ -59,7 +92,7 @@ confirming that raw, aggregated, anonymized, or derived Google user data is not
 used or transferred to create, train, or improve foundational or generalized
 ML/AI models.
 
-### 3. Transfer of user data to third-party AI services / AI integration
+### 4. Transfer of user data to third-party AI services / AI integration
 
 We re-architected the Google Calendar integration so Google user data cannot
 reach AI providers:
@@ -79,7 +112,7 @@ reach AI providers:
   Gateway path requests zero data retention (`zdr: true`) and stores no agent
   messages. Google Calendar data is not sent to either path.
 
-### 4. Complete list of third-party AI integrations and plans/tiers
+### 5. Complete list of third-party AI integrations and plans/tiers
 
 Production configuration must be confirmed before sending. Code-supported AI
 providers are:
@@ -94,15 +127,33 @@ If Convex AI Gateway is enabled in production, its upstream model provider
 must be named here with plan/tier. If it is not enabled, state that it is not
 used. None of these providers receives Google Calendar user data.
 
-### 5. Test credentials and step-by-step navigation
+Specific production plan/tier labels must be verified by the operator from the
+provider accounts before sending (for example, API pay-as-you-go vs an
+Enterprise plan). Do not send the table with placeholders.
 
-The test account has no phone-verification or credit-card gate.
+### 6. Self-hosted or offline AI models
+
+No self-hosted or offline AI model is configured in the Pipelixr codebase. All
+AI processing, when enabled, uses the third-party providers above, and Google
+user data is never sent to any of them for training or improvement. Confirm
+this matches the production deployment before sending. If the operator has
+enabled a self-hosted/offline model in production, replace this paragraph with
+the model details and confirm the privacy policy states that user data stays
+local and is never shared for training.
+
+### 7. Test credentials and step-by-step navigation
+
+The test account is active and was checked immediately before submission. It
+has no phone-verification gate and no credit-card gate, and it does not require
+a paid subscription to reach Settings → Appointments or the Google Calendar
+connection flow.
 
 - Login URL: https://www.pipelixr.com/login
 - Test account email: `REQUIRED — use an operator-controlled reviewer account`
 - Test account password: `REQUIRED — active password or invite flow`
 - Email verification: if verification is required during review, provide a
-  monitored inbox or pre-verified account; `REQUIRED`
+  monitored inbox that receives the verification email or a pre-verified
+  account; `REQUIRED — confirm no email verification blocker remains`
 
 Step-by-step:
 
@@ -130,3 +181,12 @@ Please let us know if any further information is needed.
 Regards,
 Pipelixr Operator
 `REQUIRED — operator legal name, support email`
+
+## Pre-send confirmation
+
+This reply must be sent directly in response to the Google verification email
+only after the operator confirms: (1) the updated privacy policy is deployed at
+the URL above, (2) the new video is Public at the URL above and matches the
+narrowed consent screen, (3) Cloud Console Data Access matches the five scopes,
+(4) every `REQUIRED` production fact is filled in, and (5) the test credentials
+are active with no authentication blockers.
