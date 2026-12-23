@@ -1567,11 +1567,13 @@ async function recordOutbound(
     ...(args.providerMessageId ? { whatsappMessageId: args.providerMessageId } : {}),
     expiresAt: now + retentionDays * DAY_MS,
   });
-  await ctx.db.patch(customer._id, { lastInteraction: Math.max(customer.lastInteraction, now), lastOutboundAt: now });
+  await ctx.db.patch(customer._id, { lastInteraction: Math.max(customer.lastInteraction, now) });
+  // Notices and reminders are derived from Google Calendar free/busy data, so
+  // they never advance the seller-response timestamp used by missed-revenue
+  // evidence.
   await ctx.db.patch(conversation._id, {
     revision: conversation.revision + 1,
     lastEventAt: Math.max(conversation.lastEventAt, now),
-    lastOwnerAt: Math.max(conversation.lastOwnerAt ?? 0, now),
     messageCount: conversation.messageCount + 1,
   });
   return interactionId;

@@ -361,15 +361,20 @@ export const applyEvent = internalMutation({
         }
         if (!customer) {
           const preferredName = savedName || payload.name;
-          const customerId = await ctx.db.insert("customers", { businessId: business._id, phone: canonicalChat, ...(preferredName ? { name: preferredName } : {}), identityKey: canonicalIdentityKey, totalValue: 0, lastInteraction: payload.eventAt, isGroup: payload.isGroup, ...(payload.historical ? {} : payload.fromMe ? { lastOutboundAt: payload.eventAt } : { firstInboundAt: payload.eventAt, lastInboundAt: payload.eventAt }), leadSource: payload.fromMe || payload.historical ? "imported" : "dm", funnelStage: payload.fromMe || payload.historical ? "viewer" : "engaged", tags: ["captured", ...(payload.isGroup ? ["group"] : [])] });
+          const customerId = await ctx.db.insert("customers", { businessId: business._id, phone: canonicalChat, ...(preferredName ? { name: preferredName } : {}), identityKey: canonicalIdentityKey, totalValue: 0, lastInteraction: payload.eventAt, isGroup: payload.isGroup, ...(payload.historical ? {} : payload.fromMe ? {} : { firstInboundAt: payload.eventAt, lastInboundAt: payload.eventAt }), leadSource: payload.fromMe || payload.historical ? "imported" : "dm", funnelStage: payload.fromMe || payload.historical ? "viewer" : "engaged", tags: ["captured", ...(payload.isGroup ? ["group"] : [])] });
           customer = await ctx.db.get(customerId);
         }
         if (!customer || customer.deletedAt !== undefined) throw new Error("INVALID_CUSTOMER_STATE");
+        // Resolve appointment provenance before touching seller-response state:
+        // notices and reminders come from Google Calendar free/busy data and are
+        // not seller replies.
+        const echoSource = payload.fromMe && !payload.historical ? await appointmentEchoSource(ctx, business._id, customer._id, payload.messageId) : null;
+        const appointmentDerived = Boolean(echoSource);
         if (customer.phone !== canonicalChat || customer.identityKey !== canonicalIdentityKey || (savedName && customer.name !== savedName) || payload.isGroup !== (customer.isGroup ?? false)) {
           await ctx.db.patch(customer._id, { phone: canonicalChat, identityKey: canonicalIdentityKey, ...(savedName ? { name: savedName } : {}), isGroup: payload.isGroup });
         }
         await ctx.db.patch(customer._id, { expiresAt: Math.max(customer.lastInteraction, payload.eventAt) + (business.messageRetentionDays ?? foundationPolicy().messageRetentionDays) * 86400000 });
-        await ctx.db.patch(customer._id, { lastInteraction: Math.max(customer.lastInteraction, payload.eventAt), ...(payload.historical ? {} : payload.fromMe ? { lastOutboundAt: Math.max(customer.lastOutboundAt ?? 0, payload.eventAt) } : { firstInboundAt: customer.firstInboundAt === undefined ? payload.eventAt : Math.min(customer.firstInboundAt, payload.eventAt), lastInboundAt: Math.max(customer.lastInboundAt ?? 0, payload.eventAt), leadSource: "dm" }), ...(!savedName && !payload.fromMe && payload.name && !customer.name ? { name: payload.name } : {}) });
+        await ctx.db.patch(customer._id, { lastInteraction: Math.max(customer.lastInteraction, payload.eventAt), ...(payload.historical ? {} : payload.fromMe ? (appointmentDerived ? {} : { lastOutboundAt: Math.max(customer.lastOutboundAt ?? 0, payload.eventAt) }) : { firstInboundAt: customer.firstInboundAt === undefined ? payload.eventAt : Math.min(customer.firstInboundAt, payload.eventAt), lastInboundAt: Math.max(customer.lastInboundAt ?? 0, payload.eventAt), leadSource: "dm" }), ...(!savedName && !payload.fromMe && payload.name && !customer.name ? { name: payload.name } : {}) });
         if (!payload.historical && !payload.fromMe && !payload.isGroup && payload.mediaType === "text" && payload.text.trim()) {
           const optedOut = isOptOutKeyword(payload.text);
           const optedIn = isMarketingOptInKeyword(payload.text);
@@ -395,8 +400,8 @@ export const applyEvent = internalMutation({
         }
         if (!conversation) throw new Error("INVALID_CONVERSATION_STATE");
         if (conversation.customerId !== customer._id || conversation.identityKey !== canonicalIdentityKey) await ctx.db.patch(conversation._id, { customerId: customer._id, identityKey: canonicalIdentityKey });
-        const lastOwnerAt = Math.max(conversation.lastOwnerAt ?? 0, payload.fromMe ? payload.eventAt : 0);
-        await ctx.db.patch(conversation._id, { revision: conversation.revision + 1, lastEventAt: Math.max(conversation.lastEventAt, payload.eventAt), messageCount: conversation.messageCount + 1, ...(payload.historical ? {} : payload.fromMe ? { lastOwnerAt } : { lastInboundAt: Math.max(conversation.lastInboundAt ?? 0, payload.eventAt) }) });
+        const lastOwnerAt = Math.max(conversation.lastOwnerAt ?? 0, payload.fromMe && !appointmentDerived ? payload.eventAt : 0);
+        await ctx.db.patch(conversation._id, { revision: conversation.revision + 1, lastEventAt: Math.max(conversation.lastEventAt, payload.eventAt), messageCount: conversation.messageCount + 1, ...(payload.historical ? {} : payload.fromMe ? (appointmentDerived ? {} : { lastOwnerAt }) : { lastInboundAt: Math.max(conversation.lastInboundAt ?? 0, payload.eventAt) }) });
         // Predictions are immutable evidence on customer messages. Owner messages
         // are response evidence only and never enter classifier evaluation.
         const messageAiAllowed = canProcessInboxMessage(business, { timestamp: payload.eventAt, aiProcessingEpoch: event.aiProcessingEpoch });
@@ -407,17 +412,14 @@ export const applyEvent = internalMutation({
           if (nextStage !== currentStage) await ctx.db.patch(customer._id, { funnelStage: nextStage });
         }
         const expiresAt = payload.eventAt + (business.messageRetentionDays ?? foundationPolicy().messageRetentionDays) * 86400000;
-        const interactionId = await ctx.db.insert("interactions", { businessId: business._id, customerId: customer._id, conversationId: conversation._id, sessionId: session._id, role: payload.fromMe ? "owner" : "customer", content: payload.text, timestamp: payload.eventAt, receivedAt: event.receivedAt, aiProcessingEpoch: messageAiAllowed ? event.aiProcessingEpoch : null, providerEventKey: messageKey, whatsappMessageId: payload.messageId, ...(payload.mediaType !== "unsupported" ? { messageType: payload.mediaType } : {}), manualReviewRequired: payload.manualReview, isGroup: payload.isGroup, wasMentioned: payload.mentioned, ...(payload.participantJid ? { participantJid: payload.participantJid } : {}), ...(payload.participantName ? { participantName: payload.participantName } : {}), ...(classification ? { classifierLabel: classification.label, classifierVersion: classification.version, classifierConfidence: classification.confidence, classifierRuleIds: classification.ruleIds, classifiedAt: Date.now() } : {}), expiresAt });
+        const interactionId = await ctx.db.insert("interactions", { businessId: business._id, customerId: customer._id, conversationId: conversation._id, sessionId: session._id, role: payload.fromMe ? "owner" : "customer", content: payload.text, timestamp: payload.eventAt, receivedAt: event.receivedAt, aiProcessingEpoch: messageAiAllowed && !appointmentDerived ? event.aiProcessingEpoch : null, providerEventKey: messageKey, whatsappMessageId: payload.messageId, ...(payload.mediaType !== "unsupported" ? { messageType: payload.mediaType } : {}), manualReviewRequired: payload.manualReview, isGroup: payload.isGroup, wasMentioned: payload.mentioned, ...(payload.participantJid ? { participantJid: payload.participantJid } : {}), ...(payload.participantName ? { participantName: payload.participantName } : {}), ...(classification ? { classifierLabel: classification.label, classifierVersion: classification.version, classifierConfidence: classification.confidence, classifierRuleIds: classification.ruleIds, classifiedAt: Date.now() } : {}), expiresAt });
         // A provider echo can arrive before the dispatch ledger or appointment
         // module has written its synchronous mirror. Evolution Go echoes the
         // caller-supplied `id` as the message ID, so appointment notices carry
         // `notice:<appointmentId>:...` and reminders
         // `reminder:<reminderId>:...`. Stamp the same provenance now so the
         // echo can never enter AI context or intelligence capture.
-        if (payload.fromMe && !payload.historical) {
-          const echoSource = await appointmentEchoSource(ctx, business._id, customer._id, payload.messageId);
-          if (echoSource) await ctx.db.patch(interactionId, { appointmentDerived: true, ...(echoSource.appointmentId ? { appointmentId: echoSource.appointmentId } : {}) });
-        }
+        if (echoSource) await ctx.db.patch(interactionId, { appointmentDerived: true, ...(echoSource.appointmentId ? { appointmentId: echoSource.appointmentId } : {}) });
         if (payload.historical) {
           await ctx.db.patch(interactionId, { metaHistorical: true });
           await ctx.db.patch(event._id, { state: "processed", payload: undefined, completedAt: Date.now() });
@@ -426,37 +428,41 @@ export const applyEvent = internalMutation({
         if (liveMetaInbound && (conversation.metaInboundGeneration !== session.generation || metaInboundAt >= (conversation.metaInboundAt ?? 0))) {
           await ctx.db.patch(conversation._id, { metaInboundGeneration: session.generation, metaInboundAt, metaInboundId: interactionId });
         }
-        await recordBusinessActivity(ctx, business._id, payload.eventAt);
-        if (payload.fromMe) await recordResponseTime(ctx, { businessId: business._id, conversationId: conversation._id, responseInteractionId: interactionId, responseAt: payload.eventAt, source: "owner" });
+        if (!appointmentDerived) await recordBusinessActivity(ctx, business._id, payload.eventAt);
+        if (payload.fromMe && !appointmentDerived) await recordResponseTime(ctx, { businessId: business._id, conversationId: conversation._id, responseInteractionId: interactionId, responseAt: payload.eventAt, source: "owner" });
         if (payload.isGroup) await ctx.scheduler.runAfter(0, internal.groups.upsertDiscovered, { businessId: business._id, groupJid: payload.chat, ...(payload.name ? { groupName: payload.name } : {}) });
         if (messageAiAllowed) await scheduleInboxAi(ctx, { business, interactionId, payload });
         if (payload.fromMe) {
-          // A seller reply closes both pending and already-missed evidence. Query
-          // each state separately so every database read remains index-backed.
-          for (const state of ["pending", "missed"] as const) {
-            const opportunities = await ctx.db.query("missedRevenueOpportunities").withIndex("by_conversation_state", (builder) => builder.eq("conversationId", conversation._id).eq("state", state).lte("triggerAt", payload.eventAt)).take(foundationPolicy().batchSize);
-            for (const opportunity of opportunities) {
-              if (opportunity.scheduledId) {
-                const scheduled = await ctx.db.system.get(opportunity.scheduledId);
-                if (scheduled?.state.kind === "pending") await ctx.scheduler.cancel(opportunity.scheduledId);
+          if (!appointmentDerived) {
+            // A seller reply closes both pending and already-missed evidence. Query
+            // each state separately so every database read remains index-backed.
+            for (const state of ["pending", "missed"] as const) {
+              const opportunities = await ctx.db.query("missedRevenueOpportunities").withIndex("by_conversation_state", (builder) => builder.eq("conversationId", conversation._id).eq("state", state).lte("triggerAt", payload.eventAt)).take(foundationPolicy().batchSize);
+              for (const opportunity of opportunities) {
+                if (opportunity.scheduledId) {
+                  const scheduled = await ctx.db.system.get(opportunity.scheduledId);
+                  if (scheduled?.state.kind === "pending") await ctx.scheduler.cancel(opportunity.scheduledId);
+                }
+                await ctx.db.patch(opportunity._id, { state: "answered", answeredAt: payload.eventAt });
               }
-              await ctx.db.patch(opportunity._id, { state: "answered", answeredAt: payload.eventAt });
+              if (opportunities.length === foundationPolicy().batchSize) await ctx.scheduler.runAfter(0, internal.maintenance.answerConversationOpportunities, { conversationId: conversation._id, ownerAt: payload.eventAt, state });
             }
-            if (opportunities.length === foundationPolicy().batchSize) await ctx.scheduler.runAfter(0, internal.maintenance.answerConversationOpportunities, { conversationId: conversation._id, ownerAt: payload.eventAt, state });
           }
         } else if (!payload.isGroup && classification?.label === "buying_signal") {
           await recordMissedOpportunity(ctx, { business, customer, conversation, interactionId, payload, classification, lastOwnerAt });
         }
-        const phase3Pending = await ctx.db.query("followUpTasks").withIndex("by_customer_status_trigger", (builder) => builder.eq("customerId", customer._id).eq("status", "pending").lte("triggerAt", payload.eventAt)).take(foundationPolicy().batchSize);
-        const legacyPending = await ctx.db.query("followUpTasks").withIndex("by_customer_status", (builder) => builder.eq("customerId", customer._id).eq("status", "pending").lte("createdAt", payload.eventAt)).take(foundationPolicy().batchSize);
-        const pending = Array.from(new Map([...phase3Pending, ...legacyPending].map((task) => [task._id, task])).values()).slice(0, foundationPolicy().batchSize);
-        for (const task of pending) {
-          const scheduledId = task.scheduledFunctionId ? ctx.db.system.normalizeId("_scheduled_functions", task.scheduledFunctionId) : null;
-          const scheduled = scheduledId ? await ctx.db.system.get(scheduledId) : null;
-          if (scheduledId && scheduled?.state.kind === "pending") await ctx.scheduler.cancel(scheduledId);
-          await ctx.db.patch(task._id, { status: "cancelled", cancelledAt: Date.now(), cancellationReason: payload.fromMe ? "SELLER_REPLIED" : "CUSTOMER_REPLIED" });
+        if (!appointmentDerived) {
+          const phase3Pending = await ctx.db.query("followUpTasks").withIndex("by_customer_status_trigger", (builder) => builder.eq("customerId", customer._id).eq("status", "pending").lte("triggerAt", payload.eventAt)).take(foundationPolicy().batchSize);
+          const legacyPending = await ctx.db.query("followUpTasks").withIndex("by_customer_status", (builder) => builder.eq("customerId", customer._id).eq("status", "pending").lte("createdAt", payload.eventAt)).take(foundationPolicy().batchSize);
+          const pending = Array.from(new Map([...phase3Pending, ...legacyPending].map((task) => [task._id, task])).values()).slice(0, foundationPolicy().batchSize);
+          for (const task of pending) {
+            const scheduledId = task.scheduledFunctionId ? ctx.db.system.normalizeId("_scheduled_functions", task.scheduledFunctionId) : null;
+            const scheduled = scheduledId ? await ctx.db.system.get(scheduledId) : null;
+            if (scheduledId && scheduled?.state.kind === "pending") await ctx.scheduler.cancel(scheduledId);
+            await ctx.db.patch(task._id, { status: "cancelled", cancelledAt: Date.now(), cancellationReason: payload.fromMe ? "SELLER_REPLIED" : "CUSTOMER_REPLIED" });
+          }
+          if (phase3Pending.length === foundationPolicy().batchSize || legacyPending.length === foundationPolicy().batchSize) await ctx.scheduler.runAfter(0, internal.maintenance.cancelCustomerTasks, { customerId: customer._id, since: payload.eventAt });
         }
-        if (phase3Pending.length === foundationPolicy().batchSize || legacyPending.length === foundationPolicy().batchSize) await ctx.scheduler.runAfter(0, internal.maintenance.cancelCustomerTasks, { customerId: customer._id, since: payload.eventAt });
         if (!payload.fromMe && !payload.isGroup && classification?.label === "inquiry") await createStalledInquiryTask(ctx, { businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId });
       }
     } else if (payload.kind === "metaContact") {

@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { internalMutation, mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireBusiness } from "./lib/authorization";
 import { BUSINESS_SYSTEM_PROMPT_MAX_LENGTH, BUSINESS_SYSTEM_PROMPT_MIN_LENGTH } from "./lib/launch";
@@ -11,6 +11,11 @@ const handoffState = v.union(v.literal("not_needed"), v.literal("suggested"), v.
 
 function clean(value: string, maximum: number) {
   return value.replaceAll("\u0000", "").replace(/\s+/g, " ").trim().slice(0, maximum);
+}
+
+async function isDerivedOpportunity(ctx: Pick<QueryCtx, "db">, opportunity: Doc<"communityOpportunities">) {
+  const interaction = await ctx.db.get(opportunity.interactionId);
+  return !interaction || interaction.businessId !== opportunity.businessId || Boolean(interaction.appointmentDerived);
 }
 
 function categoryFor(label: string | undefined, content: string) {
@@ -114,7 +119,7 @@ export const list = query({
     const output: Array<{ opportunityId: Id<"communityOpportunities">; interactionId: Id<"interactions">; customerId: Id<"customers">; conversationId: Id<"conversations">; customerName: string; identity: string; sourceType: "group" | "direct"; sourceName: string; participantName: string | null; category: "opportunity" | "question" | "complaint" | "commitment"; state: "open" | "in_progress" | "won" | "lost" | "dismissed"; urgency: "low" | "normal" | "high"; confidence: number; evidenceText: string; reason: string; suggestedNextStep: string; demandTopic: string; privateHandoffState: "not_needed" | "suggested" | "consented" | "declined" | "completed"; participantJid: string | null; consentInteractionId: Id<"interactions"> | null; dueAt: number | null; outcomeValue: number; createdAt: number; isTranscript: boolean }> = [];
     for (const record of records) {
       const [customer, interaction] = await Promise.all([ctx.db.get(record.customerId), ctx.db.get(record.interactionId)]);
-      if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined || !interaction || interaction.businessId !== args.businessId) continue;
+      if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined || !interaction || interaction.businessId !== args.businessId || interaction.appointmentDerived) continue;
       output.push({
         opportunityId: record._id, interactionId: interaction._id, customerId: customer._id, conversationId: record.conversationId,
         customerName: customer.name ?? "Unnamed customer", identity: customer.phone, sourceType: record.sourceType,
@@ -137,7 +142,7 @@ export const update = mutation({
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId);
     const opportunity = await ctx.db.get(args.opportunityId);
-    if (!opportunity || opportunity.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" });
+    if (!opportunity || opportunity.businessId !== args.businessId || await isDerivedOpportunity(ctx, opportunity)) throw new ConvexError({ code: "NOT_FOUND" });
     const state = args.state ?? opportunity.state;
     await ctx.db.patch(opportunity._id, {
       state, updatedAt: Date.now(),
@@ -155,7 +160,7 @@ export const recordOutcome = mutation({
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId);
     const opportunity = await ctx.db.get(args.opportunityId);
-    if (!opportunity || opportunity.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" });
+    if (!opportunity || opportunity.businessId !== args.businessId || await isDerivedOpportunity(ctx, opportunity)) throw new ConvexError({ code: "NOT_FOUND" });
     if (args.value !== undefined && (!Number.isSafeInteger(args.value) || args.value < 0 || args.value > 1_000_000_000)) throw new ConvexError({ code: "INVALID_ORDER_VALUE" });
     const existingOrder = await ctx.db.query("orders").withIndex("by_source_opportunity", (builder) => builder.eq("sourceOpportunityId", opportunity._id)).unique();
     const now = Date.now();
@@ -175,11 +180,11 @@ export const setPrivateHandoff = mutation({
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId);
     const opportunity = await ctx.db.get(args.opportunityId);
-    if (!opportunity || opportunity.businessId !== args.businessId || opportunity.sourceType !== "group" || !opportunity.participantJid || opportunity.privateHandoffState === "not_needed") throw new ConvexError({ code: "HANDOFF_NOT_AVAILABLE" });
+    if (!opportunity || opportunity.businessId !== args.businessId || await isDerivedOpportunity(ctx, opportunity) || opportunity.sourceType !== "group" || !opportunity.participantJid || opportunity.privateHandoffState === "not_needed") throw new ConvexError({ code: "HANDOFF_NOT_AVAILABLE" });
     if (args.state === "consented") {
       if (!args.consentInteractionId) throw new ConvexError({ code: "HANDOFF_CONSENT_EVIDENCE_REQUIRED" });
       const consent = await ctx.db.get(args.consentInteractionId);
-      if (!consent || consent.businessId !== args.businessId || consent.conversationId !== opportunity.conversationId || consent.role !== "customer" || consent.timestamp < opportunity.createdAt || !/\b(yes|okay|ok|sure|dm me|message me|you can|go ahead|private chat)\b/i.test(consent.content)) throw new ConvexError({ code: "HANDOFF_CONSENT_EVIDENCE_REQUIRED" });
+      if (!consent || consent.businessId !== args.businessId || consent.conversationId !== opportunity.conversationId || consent.role !== "customer" || consent.appointmentDerived || consent.timestamp < opportunity.createdAt || !/\b(yes|okay|ok|sure|dm me|message me|you can|go ahead|private chat)\b/i.test(consent.content)) throw new ConvexError({ code: "HANDOFF_CONSENT_EVIDENCE_REQUIRED" });
       await ctx.db.patch(opportunity._id, { privateHandoffState: "consented", privateHandoffConsentAt: consent.timestamp, privateHandoffConsentInteractionId: consent._id, updatedAt: Date.now() });
       await ctx.db.insert("handoffEvents", { businessId: args.businessId, opportunityId: opportunity._id, interactionId: consent._id, state: "consented", evidenceText: consent.content.slice(0, 1_000), recordedAt: Date.now() });
       return null;
@@ -198,10 +203,10 @@ export const handoffConsentCandidates = query({
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId);
     const opportunity = await ctx.db.get(args.opportunityId);
-    if (!opportunity || opportunity.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" });
+    if (!opportunity || opportunity.businessId !== args.businessId || await isDerivedOpportunity(ctx, opportunity)) throw new ConvexError({ code: "NOT_FOUND" });
     if (opportunity.sourceType !== "group") return [];
     const messages = await ctx.db.query("interactions").withIndex("by_conversation", (builder) => builder.eq("conversationId", opportunity.conversationId).gte("timestamp", opportunity.createdAt)).order("desc").take(50);
-    return messages.filter((message) => message.role === "customer" && /\b(yes|okay|ok|sure|dm me|message me|you can|go ahead|private chat)\b/i.test(message.content)).map((message) => ({ interactionId: message._id, text: message.content.slice(0, 300), timestamp: message.timestamp }));
+    return messages.filter((message) => message.role === "customer" && !message.appointmentDerived && /\b(yes|okay|ok|sure|dm me|message me|you can|go ahead|private chat)\b/i.test(message.content)).map((message) => ({ interactionId: message._id, text: message.content.slice(0, 300), timestamp: message.timestamp }));
   },
 });
 
@@ -211,7 +216,13 @@ export const knowledge = query({
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId);
     const rows = await ctx.db.query("knowledgeSuggestions").withIndex("by_business_state_created", (builder) => builder.eq("businessId", args.businessId).eq("state", "pending")).order("desc").take(50);
-    return rows.map((row) => ({ suggestionId: row._id, question: row.question, evidenceText: row.evidenceText, createdAt: row.createdAt }));
+    const output: Array<{ suggestionId: Id<"knowledgeSuggestions">; question: string; evidenceText: string; createdAt: number }> = [];
+    for (const row of rows) {
+      const interaction = await ctx.db.get(row.interactionId);
+      if (!interaction || interaction.businessId !== args.businessId || interaction.appointmentDerived) continue;
+      output.push({ suggestionId: row._id, question: row.question, evidenceText: row.evidenceText, createdAt: row.createdAt });
+    }
+    return output;
   },
 });
 
@@ -222,6 +233,8 @@ export const reviewKnowledge = mutation({
     const business = await requireBusiness(ctx, args.businessId);
     const suggestion = await ctx.db.get(args.suggestionId);
     if (!suggestion || suggestion.businessId !== args.businessId || suggestion.state !== "pending") throw new ConvexError({ code: "NOT_FOUND" });
+    const suggestionInteraction = await ctx.db.get(suggestion.interactionId);
+    if (!suggestionInteraction || suggestionInteraction.businessId !== args.businessId || suggestionInteraction.appointmentDerived) throw new ConvexError({ code: "NOT_FOUND" });
     if (args.decision === "approved") {
       const answer = clean(args.answer ?? "", 1_500);
       if (answer.length < 10) throw new ConvexError({ code: "VERIFIED_ANSWER_REQUIRED" });
@@ -243,9 +256,15 @@ export const insights = query({
     await requireBusiness(ctx, args.businessId);
     const states = ["open", "in_progress", "won", "lost", "dismissed"] as const;
     const records = (await Promise.all(states.map((state) => ctx.db.query("communityOpportunities").withIndex("by_business_state_updated", (builder) => builder.eq("businessId", args.businessId).eq("state", state)).order("desc").take(500)))).flat();
+    const visible: Doc<"communityOpportunities">[] = [];
+    for (const record of records) {
+      const interaction = await ctx.db.get(record.interactionId);
+      if (!interaction || interaction.businessId !== args.businessId || interaction.appointmentDerived) continue;
+      visible.push(record);
+    }
     const demand = new Map<string, number>();
     const groups = new Map<string, { opportunities: number; revenue: number }>();
-    for (const record of records) {
+    for (const record of visible) {
       const topic = record.demandTopic ?? "General request";
       demand.set(topic, (demand.get(topic) ?? 0) + 1);
       if (record.sourceType === "group") {
@@ -254,17 +273,17 @@ export const insights = query({
         groups.set(name, { opportunities: current.opportunities + 1, revenue: current.revenue + (record.state === "won" ? record.outcomeValue ?? 0 : 0) });
       }
     }
-    const won = records.filter((record) => record.state === "won");
+    const won = visible.filter((record) => record.state === "won");
     return {
-      open: records.filter((record) => record.state === "open" || record.state === "in_progress").length,
-      won: won.length, lost: records.filter((record) => record.state === "lost").length,
+      open: visible.filter((record) => record.state === "open" || record.state === "in_progress").length,
+      won: won.length, lost: visible.filter((record) => record.state === "lost").length,
       recordedRevenue: won.reduce((sum, record) => sum + (record.outcomeValue ?? 0), 0),
       groupRevenue: won.filter((record) => record.sourceType === "group").reduce((sum, record) => sum + (record.outcomeValue ?? 0), 0),
       directRevenue: won.filter((record) => record.sourceType === "direct").reduce((sum, record) => sum + (record.outcomeValue ?? 0), 0),
       topDemand: [...demand].map(([topic, count]) => ({ topic, count })).sort((a, b) => b.count - a.count).slice(0, 8),
       topGroups: [...groups].map(([groupName, value]) => ({ groupName, ...value })).sort((a, b) => b.revenue - a.revenue || b.opportunities - a.opportunities).slice(0, 8),
-      unansweredQuestions: records.filter((record) => record.category === "question" && (record.state === "open" || record.state === "in_progress")).length,
-      complaints: records.filter((record) => record.category === "complaint" && (record.state === "open" || record.state === "in_progress")).length,
+      unansweredQuestions: visible.filter((record) => record.category === "question" && (record.state === "open" || record.state === "in_progress")).length,
+      complaints: visible.filter((record) => record.category === "complaint" && (record.state === "open" || record.state === "in_progress")).length,
     };
   },
 });

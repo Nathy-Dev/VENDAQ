@@ -166,6 +166,208 @@ describe("durable recovery and privacy", () => {
     expect((await harness.run((ctx) => ctx.db.get(jobId)))?.state).toBe("done");
   });
 
+  it("marks legacy appointment notices and repairs derived seller activity idempotently", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "appointment-migration");
+    const now = Date.now();
+    const seeded = await harness.run(async (ctx) => {
+      const phone = "2348000000999@s.whatsapp.net";
+      const customerId = await ctx.db.insert("customers", {
+        businessId: source.businessId,
+        phone,
+        identityKey: phone,
+        name: "Legacy Booking Buyer",
+        totalValue: 0,
+        lastInteraction: now - 8000,
+        lastOutboundAt: now - 8000,
+        lastInboundAt: now - 9000,
+        isGroup: false,
+        tags: [],
+      });
+      const conversationId = await ctx.db.insert("conversations", {
+        businessId: source.businessId,
+        customerId,
+        identityKey: phone,
+        revision: 1,
+        lastEventAt: now - 8000,
+        lastInboundAt: now - 9000,
+        lastOwnerAt: now - 8000,
+        messageCount: 4,
+      });
+      const serviceId = await ctx.db.insert("bookingServices", {
+        businessId: source.businessId,
+        name: "Haircut",
+        durationMinutes: 30,
+        bufferMinutes: 0,
+        locationType: "in_person",
+        requiresApproval: false,
+        isActive: true,
+        sortOrder: 0,
+        createdAt: now - 20_000,
+        updatedAt: now - 20_000,
+      });
+      const genuineOwner = await ctx.db.insert("interactions", {
+        businessId: source.businessId,
+        customerId,
+        conversationId,
+        sessionId: source.sessionId,
+        role: "owner",
+        content: "Hi, how can I help?",
+        timestamp: now - 10_000,
+        whatsappMessageId: "genuine-owner",
+      });
+      const trigger = await ctx.db.insert("interactions", {
+        businessId: source.businessId,
+        customerId,
+        conversationId,
+        sessionId: source.sessionId,
+        role: "customer",
+        content: "I'd like to book a haircut",
+        timestamp: now - 9000,
+        whatsappMessageId: "booking-trigger",
+      });
+      const appointmentId = await ctx.db.insert("appointments", {
+        businessId: source.businessId,
+        customerId,
+        conversationId,
+        serviceId,
+        sourceInteractionId: trigger,
+        customerName: "Legacy Booking Buyer",
+        customerPhone: phone,
+        startAt: now + 3_600_000,
+        endAt: now + 3_600_000 + 30 * 60_000,
+        bufferMinutes: 0,
+        timezone: "Africa/Lagos",
+        state: "confirmed",
+        source: "assistant",
+        createdBy: "assistant",
+        googleSyncState: "skipped",
+        createdAt: now - 8500,
+        updatedAt: now - 8500,
+      });
+      const dispatchId = await ctx.db.insert("assistantDispatches", {
+        businessId: source.businessId,
+        interactionId: trigger,
+        customerId,
+        sessionId: source.sessionId,
+        target: phone,
+        isGroup: false,
+        content: "Your Haircut is confirmed for tomorrow",
+        kind: "assistant_reply",
+        state: "accepted",
+        attempts: 1,
+        createdAt: now - 8100,
+        updatedAt: now - 8100,
+      });
+      const derivedOwner = await ctx.db.insert("interactions", {
+        businessId: source.businessId,
+        customerId,
+        conversationId,
+        sessionId: source.sessionId,
+        role: "owner",
+        content: "Your Haircut is confirmed for tomorrow",
+        timestamp: now - 8000,
+        whatsappMessageId: `notice:${appointmentId}:legacy`,
+        assistantDispatchId: dispatchId,
+      });
+      const labelId = await ctx.db.insert("messageLabels", {
+        businessId: source.businessId,
+        customerId,
+        interactionId: derivedOwner,
+        label: "buying_signal",
+        labeledBy: "system",
+        labeledAt: now - 8000,
+      });
+      const derivedActivityId = await ctx.db.insert("aiActivityLog", {
+        businessId: source.businessId,
+        type: "classification",
+        interactionId: derivedOwner,
+        summary: "Legacy derived notice classified",
+        model: "synthetic",
+        timestamp: now - 8000,
+      });
+      const derivedOutcomeId = await ctx.db.insert("conversationOutcomes", {
+        businessId: source.businessId,
+        customerId,
+        conversationId,
+        outcome: "qualified",
+        decisiveInteractionId: derivedOwner,
+        recordedBy: "system",
+        occurredAt: now - 8000,
+        createdAt: now - 8000,
+      });
+      const bookedOutcomeId = await ctx.db.insert("conversationOutcomes", {
+        businessId: source.businessId,
+        customerId,
+        conversationId,
+        outcome: "booked",
+        decisiveInteractionId: trigger,
+        recordedBy: "system",
+        occurredAt: now - 8500,
+        createdAt: now - 8500,
+      });
+      const derivedOpportunityId = await ctx.db.insert("missedRevenueOpportunities", {
+        businessId: source.businessId,
+        customerId,
+        conversationId,
+        interactionId: trigger,
+        classifierVersion: "test",
+        classifierConfidence: 0.9,
+        ruleIds: ["price"],
+        triggerAt: now - 9000,
+        responseWindowMinutes: 5,
+        dueAt: now + 60_000,
+        state: "answered",
+        answeredAt: now - 8000,
+        expiresAt: now + 86_400_000,
+      });
+      const genuineOpportunityId = await ctx.db.insert("missedRevenueOpportunities", {
+        businessId: source.businessId,
+        customerId,
+        conversationId,
+        interactionId: genuineOwner,
+        classifierVersion: "test",
+        classifierConfidence: 0.9,
+        ruleIds: ["price"],
+        triggerAt: now - 11_000,
+        responseWindowMinutes: 5,
+        dueAt: now - 6000,
+        state: "answered",
+        answeredAt: now - 10_000,
+        expiresAt: now + 86_400_000,
+      });
+      return { appointmentId, dispatchId, derivedOwner, genuineOwner, labelId, derivedActivityId, derivedOutcomeId, bookedOutcomeId, derivedOpportunityId, genuineOpportunityId, customerId, conversationId };
+    });
+
+    const dry = await harness.mutation(internal.migrations.appointmentDerivedV1, { dryRun: true });
+    expect(dry).toMatchObject({ identified: 1, complete: true, dryRun: true });
+    expect((await harness.run((ctx) => ctx.db.get(seeded.derivedOwner)))?.appointmentDerived).toBeUndefined();
+    expect(await harness.run((ctx) => ctx.db.get(seeded.labelId))).not.toBeNull();
+    expect(await harness.run((ctx) => ctx.db.query("foundationMigrations").withIndex("by_version", (builder) => builder.eq("version", 7)).unique())).toBeNull();
+
+    const applied = await harness.mutation(internal.migrations.appointmentDerivedV1, { dryRun: false });
+    expect(applied).toMatchObject({ identified: 1, complete: true, dryRun: false });
+    expect(await harness.run((ctx) => ctx.db.get(seeded.derivedOwner))).toMatchObject({ appointmentDerived: true, appointmentId: seeded.appointmentId });
+    expect((await harness.run((ctx) => ctx.db.get(seeded.dispatchId)))?.appointmentDerived).toBe(true);
+    expect(await harness.run((ctx) => ctx.db.get(seeded.labelId))).toBeNull();
+    expect(await harness.run((ctx) => ctx.db.get(seeded.derivedActivityId))).toBeNull();
+    expect(await harness.run((ctx) => ctx.db.get(seeded.derivedOutcomeId))).toBeNull();
+    expect(await harness.run((ctx) => ctx.db.get(seeded.bookedOutcomeId))).not.toBeNull();
+    expect(await harness.run((ctx) => ctx.db.get(seeded.appointmentId))).toMatchObject({ state: "confirmed" });
+    const resetOpportunity = await harness.run((ctx) => ctx.db.get(seeded.derivedOpportunityId));
+    expect(resetOpportunity?.state).toBe("pending");
+    expect(resetOpportunity?.answeredAt).toBeUndefined();
+    expect(resetOpportunity?.scheduledId).toBeDefined();
+    const genuineOpportunity = await harness.run((ctx) => ctx.db.get(seeded.genuineOpportunityId));
+    expect(genuineOpportunity?.state).toBe("answered");
+    expect(genuineOpportunity?.answeredAt).toBe(now - 10_000);
+    expect((await harness.run((ctx) => ctx.db.get(seeded.customerId)))?.lastOutboundAt).toBe(now - 10_000);
+    expect((await harness.run((ctx) => ctx.db.get(seeded.conversationId)))?.lastOwnerAt).toBe(now - 10_000);
+
+    const repeated = await harness.mutation(internal.migrations.appointmentDerivedV1, { dryRun: false });
+    expect(repeated).toMatchObject({ processed: 0, identified: 0, complete: true });
+  });
+
   it("keeps legacy data in place and checkpoints dry-run/resumable migrations", async () => {
     vi.stubEnv("FOUNDATION_BATCH_SIZE", "1");
     const harness = createHarness();

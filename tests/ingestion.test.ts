@@ -296,7 +296,7 @@ describe("authenticated WhatsApp ingestion", () => {
     const providerDownloadRequest = requests.find((request) => request.url.endsWith("/message/downloadmedia"))!;
     expect(JSON.parse(providerDownloadRequest.body as string)).toEqual({ message: { imageMessage: { URL: "https://private-media.test/image", directPath: "/private/image", mediaKey: [1, 2, 3, 4], mimetype: "image/png", fileEncSHA256: [5, 6, 7], fileSHA256: [8, 9, 10] } } });
     const visionBody = JSON.parse(visionRequest.body as string);
-    expect(visionBody).toMatchObject({ model: "synthetic-vision-model", input: [{ role: "user", content: [{ type: "input_text" }, { type: "input_image", detail: "low" }] }] });
+    expect(visionBody).toMatchObject({ model: "synthetic-vision-model", store: false, input: [{ role: "user", content: [{ type: "input_text" }, { type: "input_image", detail: "low" }] }] });
     expect(visionBody.input[0].content[1].image_url).toBe(`data:image/png;base64,${png.toString("base64")}`);
     expect(requests.map((request) => request.url)).toEqual(expect.arrayContaining([
       "https://provider.example.test/message/downloadmedia",
@@ -441,6 +441,148 @@ describe("authenticated WhatsApp ingestion", () => {
     expect(contacts[0]).toMatchObject({ name: "Saved Contact", identity: "2348999999999@s.whatsapp.net" });
     const messages = await source.owner.query(api.foundation.messages, { businessId: source.businessId, customerId: contacts[0].customerId });
     expect(messages).toHaveLength(2);
+  });
+
+  it("keeps appointment notice echoes out of seller response and missed-opportunity state", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "appointment-echo");
+    const phone = "2348000000777@s.whatsapp.net";
+    await webhook(harness, message(source, { id: "buyer-booking-ask", chat: phone, content: { conversation: "Do you have openings?" } }));
+    await drain(harness);
+    const seeded = await harness.run(async (ctx) => {
+      const identityKey = await identityDigest(source.businessId, phone);
+      const customer = await ctx.db.query("customers").withIndex("by_business_identity", (builder) => builder.eq("businessId", source.businessId).eq("identityKey", identityKey)).unique();
+      const conversation = await ctx.db.query("conversations").withIndex("by_business_identity", (builder) => builder.eq("businessId", source.businessId).eq("identityKey", identityKey)).unique();
+      if (!customer || !conversation) throw new Error("missing seeded conversation");
+      const inbound = await ctx.db.query("interactions").withIndex("by_conversation", (builder) => builder.eq("conversationId", conversation._id)).first();
+      const serviceId = await ctx.db.insert("bookingServices", {
+        businessId: source.businessId,
+        name: "Haircut",
+        durationMinutes: 30,
+        bufferMinutes: 0,
+        locationType: "in_person",
+        requiresApproval: false,
+        isActive: true,
+        sortOrder: 0,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      const appointmentId = await ctx.db.insert("appointments", {
+        businessId: source.businessId,
+        customerId: customer._id,
+        conversationId: conversation._id,
+        serviceId,
+        sourceInteractionId: inbound!._id,
+        customerName: "Synthetic Buyer",
+        customerPhone: phone,
+        startAt: Date.now() + 3_600_000,
+        endAt: Date.now() + 5_400_000,
+        bufferMinutes: 0,
+        timezone: "Africa/Lagos",
+        state: "confirmed",
+        source: "assistant",
+        createdBy: "assistant",
+        googleSyncState: "skipped",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      const opportunityId = await ctx.db.insert("missedRevenueOpportunities", {
+        businessId: source.businessId,
+        customerId: customer._id,
+        conversationId: conversation._id,
+        interactionId: inbound!._id,
+        classifierVersion: "test",
+        classifierConfidence: 0.9,
+        ruleIds: ["booking"],
+        triggerAt: inbound!.timestamp,
+        responseWindowMinutes: 5,
+        dueAt: Date.now() + 60_000,
+        state: "pending",
+        expiresAt: Date.now() + 86_400_000,
+      });
+      return { customerId: customer._id, conversationId: conversation._id, appointmentId, opportunityId };
+    });
+    await webhook(harness, message(source, {
+      id: `notice:${seeded.appointmentId}:echo-1`,
+      chat: phone,
+      fromMe: true,
+      at: Date.now() + 1000,
+      content: { conversation: "Reminder: your Haircut is tomorrow at 3pm." },
+    }));
+    await drain(harness);
+    const owner = await harness.run((ctx) => ctx.db.query("interactions").withIndex("by_conversation", (builder) => builder.eq("conversationId", seeded.conversationId)).collect().then((rows) => rows.find((row) => row.role === "owner")));
+    expect(owner).toMatchObject({ appointmentDerived: true, appointmentId: seeded.appointmentId, aiProcessingEpoch: null });
+    const opportunity = await harness.run((ctx) => ctx.db.get(seeded.opportunityId));
+    expect(opportunity?.state).toBe("pending");
+    expect(opportunity?.answeredAt).toBeUndefined();
+    const customer = await harness.run((ctx) => ctx.db.get(seeded.customerId));
+    expect(customer?.lastOutboundAt).toBeUndefined();
+    const conversation = await harness.run((ctx) => ctx.db.get(seeded.conversationId));
+    expect(conversation?.lastOwnerAt).toBeUndefined();
+    expect(await harness.run((ctx) => ctx.db.query("responseTimeSamples").collect())).toEqual([]);
+    expect(await harness.run((ctx) => ctx.db.query("assistantDispatches").collect())).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("stamps provenance on an existing owner mirror when an Evolution echo arrives late", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "appointment-echo-race");
+    const phone = "2348000000666@s.whatsapp.net";
+    await webhook(harness, message(source, { id: "race-inbound", chat: phone }));
+    await drain(harness);
+    const seeded = await harness.run(async (ctx) => {
+      const identityKey = await identityDigest(source.businessId, phone);
+      const customer = await ctx.db.query("customers").withIndex("by_business_identity", (builder) => builder.eq("businessId", source.businessId).eq("identityKey", identityKey)).unique();
+      const conversation = await ctx.db.query("conversations").withIndex("by_business_identity", (builder) => builder.eq("businessId", source.businessId).eq("identityKey", identityKey)).unique();
+      if (!customer || !conversation) throw new Error("missing seeded conversation");
+      const serviceId = await ctx.db.insert("bookingServices", {
+        businessId: source.businessId,
+        name: "Haircut",
+        durationMinutes: 30,
+        bufferMinutes: 0,
+        locationType: "in_person",
+        requiresApproval: false,
+        isActive: true,
+        sortOrder: 0,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      const appointmentId = await ctx.db.insert("appointments", {
+        businessId: source.businessId,
+        customerId: customer._id,
+        conversationId: conversation._id,
+        serviceId,
+        customerName: "Synthetic Buyer",
+        customerPhone: phone,
+        startAt: Date.now() + 3_600_000,
+        endAt: Date.now() + 5_400_000,
+        bufferMinutes: 0,
+        timezone: "Africa/Lagos",
+        state: "confirmed",
+        source: "assistant",
+        createdBy: "assistant",
+        googleSyncState: "skipped",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      const messageId = `notice:${appointmentId}:mirror`;
+      const mirrorId = await ctx.db.insert("interactions", {
+        businessId: source.businessId,
+        customerId: customer._id,
+        conversationId: conversation._id,
+        sessionId: source.sessionId,
+        role: "owner",
+        content: "Reminder: your Haircut is tomorrow at 3pm.",
+        timestamp: Date.now() + 1000,
+        whatsappMessageId: messageId,
+      });
+      return { appointmentId, mirrorId, messageId };
+    });
+    await webhook(harness, message(source, { id: seeded.messageId, chat: phone, fromMe: true, at: Date.now() + 1000, content: { conversation: "Reminder: your Haircut is tomorrow at 3pm." } }));
+    await drain(harness);
+    expect(await harness.run((ctx) => ctx.db.get(seeded.mirrorId))).toMatchObject({ appointmentDerived: true, appointmentId: seeded.appointmentId });
+    const ownerRows = await harness.run((ctx) => ctx.db.query("interactions").collect().then((rows) => rows.filter((row) => row.role === "owner")));
+    expect(ownerRows).toHaveLength(1);
   });
 
   it("bounds payloads and quarantines authenticated malformed events without raw content", async () => {

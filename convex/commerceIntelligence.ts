@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query, type QueryCtx, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { requireBusiness } from "./lib/authorization";
 import { detectCommitment, detectException, detectMemoryCandidates } from "./lib/commerceIntelligence";
 import { canProcessInboxMessage } from "./lib/inboxAi";
@@ -47,6 +47,28 @@ function paymentState(proof: Doc<"paymentProofs">) {
 
 function memoryState(memory: Doc<"customerMemories">) {
   return memory.state === "verified" && memory.approvedValue !== memory.value ? "observed" : memory.state;
+}
+
+// Appointment notices and reminders are derived from Google Calendar data and
+// are not seller or customer intelligence evidence. Rows created before the
+// provenance marker existed are filtered out at read time as well as cleaned
+// by the migration.
+async function isDerivedInteraction(ctx: QueryCtx | MutationCtx, cache: Map<string, boolean>, interactionId: Id<"interactions"> | undefined | null): Promise<boolean> {
+  if (!interactionId) return false;
+  const key = `${interactionId}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  const interaction = await ctx.db.get(interactionId);
+  const derived = Boolean(interaction?.appointmentDerived);
+  cache.set(key, derived);
+  return derived;
+}
+
+async function excludeDerived<T>(ctx: QueryCtx | MutationCtx, rows: T[], idOf: (row: T) => Id<"interactions"> | undefined | null): Promise<T[]> {
+  const cache = new Map<string, boolean>();
+  const kept: T[] = [];
+  for (const row of rows) if (!(await isDerivedInteraction(ctx, cache, idOf(row)))) kept.push(row);
+  return kept;
 }
 
 export const captureFromInteraction = internalMutation({
@@ -308,10 +330,11 @@ export const assistantContext = internalQuery({
   handler: async (ctx, args) => {
     const [customer, conversation] = await Promise.all([ctx.db.get(args.customerId), ctx.db.get(args.conversationId)]);
     if (!customer || customer.deletedAt !== undefined || !conversation || customer.businessId !== args.businessId || conversation.businessId !== args.businessId || conversation.customerId !== customer._id) return { knowledge: [], memories: [] };
-    const [knowledge, memories] = await Promise.all([
+    const [knowledge, rawMemories] = await Promise.all([
       ctx.db.query("businessKnowledge").withIndex("by_business_status_updated", (builder) => builder.eq("businessId", args.businessId).eq("status", "active")).order("desc").take(40),
       ctx.db.query("customerMemories").withIndex("by_customer_state_updated", (builder) => builder.eq("customerId", args.customerId).eq("state", "verified")).order("desc").take(20),
     ]);
+    const memories = await excludeDerived(ctx, rawMemories, (memory) => memory.sourceInteractionId);
     return {
       knowledge: knowledge.filter((entry) => entry.verifiedAt !== undefined && entry.sourceType !== "conversation" && !["price", "payment"].includes(entry.kind) && (entry.expiresAt === undefined || entry.expiresAt > args.now)).map((entry) => ({ title: entry.title, kind: entry.kind, content: entry.content, confidence: entry.confidence, verifiedAt: entry.verifiedAt ?? null })),
       memories: memories.filter((memory) => memory.businessId === args.businessId && (memory.key === "preferred_size" || memory.key === "preferred_colour") && memoryState(memory) === "verified" && (memory.expiresAt === undefined || memory.expiresAt > args.now)).map((memory) => ({ key: memory.key, value: memory.value, state: memory.state, confidence: memory.confidence })),
@@ -339,7 +362,23 @@ export const dashboard = query({
       ctx.db.query("ownerRescueRequests").withIndex("by_business_state_created", (builder) => builder.eq("businessId", args.businessId).eq("state", "delivery_unknown")).take(500),
       ctx.db.query("customerMemories").withIndex("by_business_state_updated", (builder) => builder.eq("businessId", args.businessId).eq("state", "verified")).take(500),
     ]);
-    return { openCommitments: openCommitments.length, overdueCommitments: overdueCommitments.length, openExceptions: openExceptions.length + waitingExceptions.length, urgentExceptions: [...openExceptions, ...waitingExceptions].filter((entry) => entry.severity === "high" || entry.severity === "critical").length, pendingPaymentProofs: notStartedProofs.length + pendingProofs.length + unavailableProofs.length + notFoundProofs.length + mismatchProofs.length, ownerQuestions: openOwnerQuestions.length + sendingOwnerQuestions.length + unknownOwnerQuestions.length, verifiedMemories: verifiedMemories.length };
+    const counts = await Promise.all([
+      excludeDerived(ctx, openCommitments, (entry) => entry.sourceInteractionId),
+      excludeDerived(ctx, overdueCommitments, (entry) => entry.sourceInteractionId),
+      excludeDerived(ctx, openExceptions, (entry) => entry.interactionId),
+      excludeDerived(ctx, waitingExceptions, (entry) => entry.interactionId),
+      excludeDerived(ctx, notStartedProofs, (entry) => entry.interactionId),
+      excludeDerived(ctx, pendingProofs, (entry) => entry.interactionId),
+      excludeDerived(ctx, unavailableProofs, (entry) => entry.interactionId),
+      excludeDerived(ctx, notFoundProofs, (entry) => entry.interactionId),
+      excludeDerived(ctx, mismatchProofs, (entry) => entry.interactionId),
+      excludeDerived(ctx, openOwnerQuestions, (entry) => entry.interactionId),
+      excludeDerived(ctx, sendingOwnerQuestions, (entry) => entry.interactionId),
+      excludeDerived(ctx, unknownOwnerQuestions, (entry) => entry.interactionId),
+      excludeDerived(ctx, verifiedMemories, (entry) => entry.sourceInteractionId),
+    ]);
+    const [keptOpenCommitments, keptOverdueCommitments, keptOpenExceptions, keptWaitingExceptions, keptNotStartedProofs, keptPendingProofs, keptUnavailableProofs, keptNotFoundProofs, keptMismatchProofs, keptOpenOwnerQuestions, keptSendingOwnerQuestions, keptUnknownOwnerQuestions, keptVerifiedMemories] = counts;
+    return { openCommitments: keptOpenCommitments.length, overdueCommitments: keptOverdueCommitments.length, openExceptions: keptOpenExceptions.length + keptWaitingExceptions.length, urgentExceptions: [...keptOpenExceptions, ...keptWaitingExceptions].filter((entry) => entry.severity === "high" || entry.severity === "critical").length, pendingPaymentProofs: keptNotStartedProofs.length + keptPendingProofs.length + keptUnavailableProofs.length + keptNotFoundProofs.length + keptMismatchProofs.length, ownerQuestions: keptOpenOwnerQuestions.length + keptSendingOwnerQuestions.length + keptUnknownOwnerQuestions.length, verifiedMemories: keptVerifiedMemories.length };
   },
 });
 
@@ -367,15 +406,29 @@ export const workQueue = query({
       ctx.db.query("paymentProofs").withIndex("by_business_verification_updated", (builder) => builder.eq("businessId", args.businessId).eq("verificationState", "not_found")).order("desc").take(100),
       ctx.db.query("paymentProofs").withIndex("by_business_verification_updated", (builder) => builder.eq("businessId", args.businessId).eq("verificationState", "mismatch")).order("desc").take(100),
     ]);
-    const rescues = [...unknownRescues, ...sendingRescues, ...openRescues];
-    const customerIds = new Set([...openCommitments, ...overdueCommitments, ...openExceptions, ...waitingExceptions, ...rescues, ...notStartedProofs, ...pendingProofs, ...unavailableProofs, ...notFoundProofs, ...mismatchProofs].map((entry) => entry.customerId));
+    const [visibleOpenCommitments, visibleOverdueCommitments, visibleOpenExceptions, visibleWaitingExceptions, visibleOpenRescues, visibleSendingRescues, visibleUnknownRescues, visibleNotStartedProofs, visiblePendingProofs, visibleUnavailableProofs, visibleNotFoundProofs, visibleMismatchProofs] = await Promise.all([
+      excludeDerived(ctx, openCommitments, (entry) => entry.sourceInteractionId),
+      excludeDerived(ctx, overdueCommitments, (entry) => entry.sourceInteractionId),
+      excludeDerived(ctx, openExceptions, (entry) => entry.interactionId),
+      excludeDerived(ctx, waitingExceptions, (entry) => entry.interactionId),
+      excludeDerived(ctx, openRescues, (entry) => entry.interactionId),
+      excludeDerived(ctx, sendingRescues, (entry) => entry.interactionId),
+      excludeDerived(ctx, unknownRescues, (entry) => entry.interactionId),
+      excludeDerived(ctx, notStartedProofs, (entry) => entry.interactionId),
+      excludeDerived(ctx, pendingProofs, (entry) => entry.interactionId),
+      excludeDerived(ctx, unavailableProofs, (entry) => entry.interactionId),
+      excludeDerived(ctx, notFoundProofs, (entry) => entry.interactionId),
+      excludeDerived(ctx, mismatchProofs, (entry) => entry.interactionId),
+    ]);
+    const rescues = [...visibleUnknownRescues, ...visibleSendingRescues, ...visibleOpenRescues];
+    const customerIds = new Set([...visibleOpenCommitments, ...visibleOverdueCommitments, ...visibleOpenExceptions, ...visibleWaitingExceptions, ...rescues, ...visibleNotStartedProofs, ...visiblePendingProofs, ...visibleUnavailableProofs, ...visibleNotFoundProofs, ...visibleMismatchProofs].map((entry) => entry.customerId));
     const names = new Map<string, string>();
     for (const customerId of customerIds) { const customer = await ctx.db.get(customerId); names.set(customerId, customer?.name ?? "Customer"); }
     return {
-      commitments: [...overdueCommitments, ...openCommitments].map((entry) => ({ id: entry._id, customerId: entry.customerId, customerName: names.get(entry.customerId) ?? "Customer", summary: entry.summary, kind: entry.kind, dueAt: entry.dueAt ?? null, state: entry.state })),
-      exceptions: [...waitingExceptions, ...openExceptions].map((entry) => ({ id: entry._id, customerId: entry.customerId, customerName: names.get(entry.customerId) ?? "Customer", summary: entry.summary, kind: entry.kind, severity: entry.severity, state: entry.state, ownerQuestion: entry.ownerQuestion ?? null })),
+      commitments: [...visibleOverdueCommitments, ...visibleOpenCommitments].map((entry) => ({ id: entry._id, customerId: entry.customerId, customerName: names.get(entry.customerId) ?? "Customer", summary: entry.summary, kind: entry.kind, dueAt: entry.dueAt ?? null, state: entry.state })),
+      exceptions: [...visibleWaitingExceptions, ...visibleOpenExceptions].map((entry) => ({ id: entry._id, customerId: entry.customerId, customerName: names.get(entry.customerId) ?? "Customer", summary: entry.summary, kind: entry.kind, severity: entry.severity, state: entry.state, ownerQuestion: entry.ownerQuestion ?? null })),
       rescues: rescues.map((entry) => ({ id: entry._id, customerId: entry.customerId, customerName: names.get(entry.customerId) ?? "Customer", question: entry.question, contextSummary: entry.contextSummary, state: entry.state, ownerAnswer: entry.ownerAnswer ?? null, deliveryError: entry.deliveryError ?? null, createdAt: entry.createdAt })),
-      payments: [...mismatchProofs, ...notFoundProofs, ...unavailableProofs, ...pendingProofs, ...notStartedProofs].map((entry) => ({ id: entry._id, customerId: entry.customerId, customerName: names.get(entry.customerId) ?? "Customer", receiptState: entry.receiptState, verificationState: entry.verificationState, amount: entry.extractedAmount ?? null, reason: entry.verificationReason ?? null, createdAt: entry.createdAt })),
+      payments: [...visibleMismatchProofs, ...visibleNotFoundProofs, ...visibleUnavailableProofs, ...visiblePendingProofs, ...visibleNotStartedProofs].map((entry) => ({ id: entry._id, customerId: entry.customerId, customerName: names.get(entry.customerId) ?? "Customer", receiptState: entry.receiptState, verificationState: entry.verificationState, amount: entry.extractedAmount ?? null, reason: entry.verificationReason ?? null, createdAt: entry.createdAt })),
     };
   },
 });
@@ -426,7 +479,7 @@ export const conversationIntelligence = query({
     if (!customer || customer.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" });
     const conversations = await ctx.db.query("conversations").withIndex("by_customer", (builder) => builder.eq("customerId", customer._id)).order("desc").take(20);
     const conversation = conversations.reduce<(typeof conversations)[number] | null>((latest, current) => !latest || current.lastEventAt > latest.lastEventAt ? current : latest, null);
-    const [observed, verified, disputed, forgotten, openCommitments, overdueCommitments, payments, latestOutcome, qualification] = await Promise.all([
+    const [observed, verified, disputed, forgotten, openCommitments, overdueCommitments, rawPayments, rawLatestOutcome, qualification] = await Promise.all([
       ctx.db.query("customerMemories").withIndex("by_customer_state_updated", (builder) => builder.eq("customerId", customer._id).eq("state", "observed")).order("desc").take(50),
       ctx.db.query("customerMemories").withIndex("by_customer_state_updated", (builder) => builder.eq("customerId", customer._id).eq("state", "verified")).order("desc").take(50),
       ctx.db.query("customerMemories").withIndex("by_customer_state_updated", (builder) => builder.eq("customerId", customer._id).eq("state", "disputed")).order("desc").take(20),
@@ -434,16 +487,29 @@ export const conversationIntelligence = query({
       ctx.db.query("conversationCommitments").withIndex("by_customer_state_updated", (builder) => builder.eq("customerId", customer._id).eq("state", "open")).order("desc").take(50),
       ctx.db.query("conversationCommitments").withIndex("by_customer_state_updated", (builder) => builder.eq("customerId", customer._id).eq("state", "overdue")).order("desc").take(50),
       ctx.db.query("paymentProofs").withIndex("by_customer_created", (builder) => builder.eq("customerId", customer._id)).order("desc").take(20),
-      conversation ? ctx.db.query("conversationOutcomes").withIndex("by_conversation_occurred", (builder) => builder.eq("conversationId", conversation._id)).order("desc").first() : null,
+      conversation ? ctx.db.query("conversationOutcomes").withIndex("by_conversation_occurred", (builder) => builder.eq("conversationId", conversation._id)).order("desc").take(50) : Promise.resolve([]),
       conversation ? ctx.db.query("leadQualifications").withIndex("by_conversation", (builder) => builder.eq("conversationId", conversation._id)).unique() : null,
     ]);
+    const cache = new Map<string, boolean>();
+    const [memories, commitments, payments] = await Promise.all([
+      excludeDerived(ctx, [...verified, ...observed, ...disputed, ...forgotten], (memory) => memory.sourceInteractionId),
+      excludeDerived(ctx, [...overdueCommitments, ...openCommitments], (item) => item.sourceInteractionId),
+      excludeDerived(ctx, rawPayments, (proof) => proof.interactionId),
+    ]);
+    let latestOutcome: (typeof rawLatestOutcome)[number] | null = null;
+    for (const candidate of rawLatestOutcome) {
+      if (!(await isDerivedInteraction(ctx, cache, candidate.decisiveInteractionId))) { latestOutcome = candidate; break; }
+    }
+    const visibleQualification = qualification
+      ? { ...qualification, answers: (await excludeDerived(ctx, qualification.answers, (answer) => answer.sourceInteractionId)) }
+      : null;
     return {
       conversationId: conversation?._id ?? null,
-      memories: [...verified, ...observed, ...disputed, ...forgotten].map((memory) => ({ id: memory._id, key: memory.key, value: memory.state === "forgotten" ? "" : memory.value, state: memoryState(memory), confidence: memory.confidence })),
-      commitments: [...overdueCommitments, ...openCommitments].map((item) => ({ id: item._id, summary: item.summary, state: item.state, dueAt: item.dueAt ?? null })),
+      memories: memories.map((memory) => ({ id: memory._id, key: memory.key, value: memory.state === "forgotten" ? "" : memory.value, state: memoryState(memory), confidence: memory.confidence })),
+      commitments: commitments.map((item) => ({ id: item._id, summary: item.summary, state: item.state, dueAt: item.dueAt ?? null })),
       payments: payments.map((proof) => ({ id: proof._id, receiptState: paymentState(proof) !== proof.verificationState ? "review_required" : proof.receiptState, verificationState: paymentState(proof), amount: proof.extractedAmount ?? null, reason: paymentState(proof) !== proof.verificationState ? "Older verification needs manual review." : proof.verificationReason ?? null, createdAt: proof.createdAt })),
       latestOutcome: latestOutcome ? { id: latestOutcome._id, outcome: latestOutcome.outcome, value: latestOutcome.value ?? null, objection: latestOutcome.objection ?? null, sourceCampaignId: latestOutcome.sourceCampaignId ?? null, sourceAdId: latestOutcome.sourceAdId ?? null, occurredAt: latestOutcome.occurredAt } : null,
-      qualification: qualification ? { status: qualification.status, score: qualification.score, answers: qualification.answers.map((answer) => ({ field: answer.field, value: answer.value })), missingFields: qualification.missingFields, fitReason: qualification.fitReason ?? null, updatedAt: qualification.updatedAt } : null,
+      qualification: visibleQualification ? { status: visibleQualification.status, score: visibleQualification.score, answers: visibleQualification.answers.map((answer) => ({ field: answer.field, value: answer.value })), missingFields: visibleQualification.missingFields, fitReason: visibleQualification.fitReason ?? null, updatedAt: visibleQualification.updatedAt } : null,
     };
   },
 });
@@ -454,6 +520,7 @@ export const verifyMemory = mutation({
     await requireBusiness(ctx, args.businessId);
     const memory = await ctx.db.get(args.memoryId);
     if (!memory || memory.businessId !== args.businessId || memory.state === "forgotten") throw new ConvexError({ code: "NOT_FOUND" });
+    if (await isDerivedInteraction(ctx, new Map(), memory.sourceInteractionId)) throw new ConvexError({ code: "NOT_FOUND" });
     await ctx.db.patch(memory._id, { state: args.state, verifiedAt: args.state === "verified" ? Date.now() : undefined, approvedValue: args.state === "verified" ? memory.value : undefined, ...(args.state === "forgotten" ? { value: "", sourceInteractionId: undefined, confidence: 0 } : {}), updatedAt: Date.now() });
     return null;
   },
@@ -461,12 +528,12 @@ export const verifyMemory = mutation({
 
 export const completeCommitment = mutation({
   args: { businessId: v.id("businesses"), commitmentId: v.id("conversationCommitments"), state: v.union(v.literal("completed"), v.literal("cancelled")) }, returns: v.null(),
-  handler: async (ctx, args) => { await requireBusiness(ctx, args.businessId); const item = await ctx.db.get(args.commitmentId); if (!item || item.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" }); await ctx.db.patch(item._id, { state: args.state, completedAt: Date.now(), updatedAt: Date.now() }); return null; },
+  handler: async (ctx, args) => { await requireBusiness(ctx, args.businessId); const item = await ctx.db.get(args.commitmentId); if (!item || item.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" }); if (await isDerivedInteraction(ctx, new Map(), item.sourceInteractionId)) throw new ConvexError({ code: "NOT_FOUND" }); await ctx.db.patch(item._id, { state: args.state, completedAt: Date.now(), updatedAt: Date.now() }); return null; },
 });
 
 export const resolveException = mutation({
   args: { businessId: v.id("businesses"), exceptionId: v.id("commerceExceptions"), state: exceptionState, approvedResolution: v.optional(v.string()) }, returns: v.null(),
-  handler: async (ctx, args) => { await requireBusiness(ctx, args.businessId); const item = await ctx.db.get(args.exceptionId); if (!item || item.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" }); await ctx.db.patch(item._id, { state: args.state, ...(args.approvedResolution ? { approvedResolution: clean(args.approvedResolution, 1_000) } : {}), ...(args.state === "resolved" ? { resolvedAt: Date.now() } : {}), updatedAt: Date.now() }); return null; },
+  handler: async (ctx, args) => { await requireBusiness(ctx, args.businessId); const item = await ctx.db.get(args.exceptionId); if (!item || item.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" }); if (await isDerivedInteraction(ctx, new Map(), item.interactionId)) throw new ConvexError({ code: "NOT_FOUND" }); await ctx.db.patch(item._id, { state: args.state, ...(args.approvedResolution ? { approvedResolution: clean(args.approvedResolution, 1_000) } : {}), ...(args.state === "resolved" ? { resolvedAt: Date.now() } : {}), updatedAt: Date.now() }); return null; },
 });
 
 export const reviewPaymentProof = mutation({
@@ -476,6 +543,7 @@ export const reviewPaymentProof = mutation({
     await requireBusiness(ctx, args.businessId);
     const proof = await ctx.db.get(args.proofId);
     if (!proof || proof.businessId !== args.businessId) throw new ConvexError({ code: "NOT_FOUND" });
+    if (await isDerivedInteraction(ctx, new Map(), proof.interactionId)) throw new ConvexError({ code: "NOT_FOUND" });
     if (paymentState(proof) === "verified") throw new ConvexError({ code: "VERIFIED_PAYMENT_IMMUTABLE" });
     await ctx.db.patch(proof._id, {
       receiptState: args.decision === "reject" ? "rejected" : "review_required",
@@ -527,9 +595,14 @@ export const productionOutcomeVerification = internalQuery({
   args: {},
   returns: v.object({ featureVersion: v.string(), hasRecordedOutcomes: v.boolean(), latestOutcomeAt: v.union(v.number(), v.null()), sampledBusinessOutcomes: v.number(), sampledPaidValue: v.number(), sampledAdSources: v.number() }),
   handler: async (ctx) => {
-    const latest = await ctx.db.query("conversationOutcomes").withIndex("by_occurred").order("desc").first();
+    const cache = new Map<string, boolean>();
+    const candidates = await ctx.db.query("conversationOutcomes").withIndex("by_occurred").order("desc").take(50);
+    let latest: (typeof candidates)[number] | null = null;
+    for (const candidate of candidates) {
+      if (!(await isDerivedInteraction(ctx, cache, candidate.decisiveInteractionId))) { latest = candidate; break; }
+    }
     if (!latest) return { featureVersion: "private-outcomes-owner-rescue-v2", hasRecordedOutcomes: false, latestOutcomeAt: null, sampledBusinessOutcomes: 0, sampledPaidValue: 0, sampledAdSources: 0 };
-    const rows = await ctx.db.query("conversationOutcomes").withIndex("by_business_occurred", (builder) => builder.eq("businessId", latest.businessId)).order("desc").take(2_000);
+    const rows = await excludeDerived(ctx, await ctx.db.query("conversationOutcomes").withIndex("by_business_occurred", (builder) => builder.eq("businessId", latest.businessId)).order("desc").take(2_000), (row) => row.decisiveInteractionId);
     const currentByConversation = new Map<string, (typeof rows)[number]>();
     for (const row of rows) if (!currentByConversation.has(row.conversationId)) currentByConversation.set(row.conversationId, row);
     const current = [...currentByConversation.values()];
@@ -562,7 +635,7 @@ export const recordOutcome = mutation({
       args.decisiveInteractionId ? ctx.db.get(args.decisiveInteractionId) : null,
     ]);
     if (!customer || !conversation || customer.businessId !== args.businessId || conversation.businessId !== args.businessId || conversation.customerId !== customer._id) throw new ConvexError({ code: "NOT_FOUND" });
-    if (decisiveInteraction && (decisiveInteraction.businessId !== args.businessId || decisiveInteraction.customerId !== customer._id || decisiveInteraction.conversationId !== conversation._id)) throw new ConvexError({ code: "INVALID_OUTCOME_EVIDENCE" });
+    if (decisiveInteraction && (decisiveInteraction.businessId !== args.businessId || decisiveInteraction.customerId !== customer._id || decisiveInteraction.conversationId !== conversation._id || decisiveInteraction.appointmentDerived)) throw new ConvexError({ code: "INVALID_OUTCOME_EVIDENCE" });
     if (args.value !== undefined && (!Number.isFinite(args.value) || args.value < 0 || args.value > 1_000_000_000)) throw new ConvexError({ code: "INVALID_OUTCOME_VALUE" });
     const now = Date.now();
     const existing = await ctx.db.query("conversationOutcomes").withIndex("by_conversation_occurred", (builder) => builder.eq("conversationId", conversation._id)).order("desc").first();
@@ -592,7 +665,8 @@ export const insights = query({
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId);
     const since = args.since ?? 0;
-    const rows = await ctx.db.query("conversationOutcomes").withIndex("by_business_occurred", (builder) => builder.eq("businessId", args.businessId).gte("occurredAt", since)).order("desc").take(2_000);
+    const rawRows = await ctx.db.query("conversationOutcomes").withIndex("by_business_occurred", (builder) => builder.eq("businessId", args.businessId).gte("occurredAt", since)).order("desc").take(2_000);
+    const rows = await excludeDerived(ctx, rawRows, (row) => row.decisiveInteractionId);
     const currentByConversation = new Map<string, (typeof rows)[number]>();
     for (const row of rows) if (!currentByConversation.has(row.conversationId)) currentByConversation.set(row.conversationId, row);
     const currentRows = [...currentByConversation.values()];

@@ -99,6 +99,62 @@ describe("automatic lead qualification", () => {
     vi.unstubAllEnvs();
   });
 
+  it("ignores qualification answers sourced from appointment-derived messages", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "qualification-derived-answers");
+    const first = await interaction(harness, source, undefined, "I need catering in Lagos.");
+    const seeded = await harness.run(async (ctx) => {
+      const derivedId = await ctx.db.insert("interactions", {
+        businessId: source.businessId,
+        customerId: first.customerId,
+        conversationId: first.conversationId,
+        sessionId: source.sessionId,
+        role: "owner",
+        content: "Reminder: your appointment is tomorrow.",
+        timestamp: Date.now(),
+        appointmentDerived: true,
+      });
+      const now = Date.now();
+      await ctx.db.insert("leadQualifications", {
+        businessId: source.businessId,
+        customerId: first.customerId,
+        conversationId: first.conversationId,
+        status: "qualified",
+        answers: [{ field: "need", value: "Derived reminder text", confidence: 0.95, sourceInteractionId: derivedId, updatedAt: now }],
+        missingFields: [],
+        questionAttempts: [],
+        score: 100,
+        fitState: "fit",
+        fitConfidence: 0.95,
+        lastAssessedInteractionId: first.interactionId,
+        qualifiedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+      return { derivedId };
+    });
+    const candidate = await harness.query(internal.leadQualification.assessmentCandidate, { interactionId: first.interactionId });
+    expect(candidate?.currentStatus).toBe("qualifying");
+    expect(candidate?.currentAnswers).toEqual([]);
+    const next = await interaction(harness, source, first, "I am in Lagos.");
+    const applied = await harness.mutation(internal.leadQualification.applyAssessment, {
+      interactionId: next.interactionId,
+      salesIntent: true,
+      optOut: false,
+      answers: [{ field: "location", value: "Lagos", confidence: 0.9 }],
+      fit: "uncertain",
+      fitConfidence: 0.5,
+      fitReason: "Still missing details.",
+    });
+    expect(applied?.status).toBe("qualifying");
+    expect(applied?.answers.some((answer: { sourceInteractionId: string }) => answer.sourceInteractionId === seeded.derivedId)).toBe(false);
+    const [qualification] = await harness.run((ctx) => ctx.db.query("leadQualifications").collect());
+    expect(qualification.status).toBe("qualifying");
+    expect(qualification.qualifiedAt).toBeUndefined();
+    const insights = await source.owner.query(api.leadQualification.insights, { businessId: source.businessId });
+    expect(insights).toMatchObject({ qualified: 0, active: 1 });
+  });
+
   it("honors a customer opting out and asks no further question", async () => {
     const harness = createHarness();
     const source = await aiTenant(harness, "qualification-optout");

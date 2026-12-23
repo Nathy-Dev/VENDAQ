@@ -80,10 +80,13 @@ character limit), paste this 974-character answer:
 > calendar.freebusy: returns busy intervals for that calendar when offering
 > slots — only start/end times, never event titles, guests, or descriptions.
 >
-> calendar.events: creates the appointment on confirmation, updates it on
-> reschedule, deletes it on cancellation. It holds the service, time, and
-> internal reference; a supplied customer email becomes an attendee for the
-> invite and reminders. Existing events are never listed or read.
+> calendar.events: creates the appointment event when a customer confirms, updates it
+> when the appointment is rescheduled, and deletes it when either party
+> cancels. Events contain the service, customer name, time, and an internal
+> appointment reference in the event's private properties. If the customer
+> provides an email address, it is added as an attendee so Google can send the
+> invitation. Pipelixr never calls events.list or events.get to read existing
+> events.
 >
 > Limited scopes cannot support this: freebusy cannot write, calendarlist is
 > needed for owner selection, and events is the narrowest write scope for the
@@ -110,13 +113,14 @@ character limit), paste this 974-character answer:
 
 ### `calendar.events`
 
-> Pipelixr creates the appointment event when a customer confirms, updates it
-> when the appointment is rescheduled, and deletes it when either party
-> cancels. Events contain the business name, service, time, and an internal
-> appointment reference in the event's private properties. If the customer
-> provides an email address, it is added as an attendee so Google can send the
-> invitation and the owner's configured reminders. Pipelixr does not call
-> events.list or events.get to read the owner's existing events.
+> Pipelixr creates, updates, and deletes only the appointment events it books.
+> The event title is the service and customer name; the description says it was
+> booked through Pipelixr and includes the guest email only if the customer
+> supplied one; an internal appointment ID is stored in private extended
+> properties. Google Calendar email reminders are set at 2 hours, 1 hour, 30
+> minutes, and 10 minutes, with a 10-minute popup, and Pipelixr also sends
+> matching WhatsApp reminders. Pipelixr does not call events.list or events.get
+> to read the owner's existing events.
 
 ### `openid email`
 
@@ -128,17 +132,25 @@ character limit), paste this 974-character answer:
 
 Use this where the form asks how Google user data is handled:
 
-> Google user data is encrypted in transit and at rest. OAuth access and
-> refresh tokens are encrypted with application-managed keys and are never
-> written to logs. Free/busy responses are not retained. Calendar access is
-> used solely to provide appointment booking; it is not used for advertising,
-> profiling, credit decisions, or sale, and is not shared except with Google as
-> the API provider or as required by law. Business owners can disconnect at any
-> time in Settings → Appointments, which deletes the stored tokens and stops
-> all Calendar API access, or revoke access at
-> https://myaccount.google.com/permissions. Pipelixr's use of Google API data
-> adheres to the Google API Services User Data Policy, including the Limited
-> Use requirements.
+> Google user data is encrypted in transit using TLS and sensitive credentials
+> are encrypted at rest with AES-GCM using versioned 256-bit application-managed
+> keys; OAuth access and refresh tokens are never written to logs or AI prompts.
+> Access is least-privilege (the five scopes above, never the broad Calendar
+> scope), tenant-scoped, and limited to the owner-selected calendar. Free/busy
+> responses are not retained as calendar history. Google Calendar data is never
+> sent to OpenAI, Groq, Convex AI Gateway, or any other AI/ML provider and is
+> never used to train, improve, or create AI models; appointment availability,
+> confirmations, reminders, reschedules, and cancellations are produced by
+> deterministic code, and appointment-derived messages are excluded from AI
+> context and seller-intelligence capture. Calendar access is used solely to
+> provide appointment booking; it is not used for advertising, profiling,
+> credit decisions, or sale, and is not shared except with Google as the API
+> provider, hosting/security subprocessors under equivalent obligations, or as
+> required by law. Business owners can disconnect at any time in Settings →
+> Appointments, which deletes the stored tokens and stops all Calendar API
+> access, or revoke access at https://myaccount.google.com/permissions.
+> Pipelixr's use of Google API data adheres to the Google API Services User Data
+> Policy, including the Limited Use requirements.
 
 ## 5. Demo video script
 
@@ -197,9 +209,9 @@ that describes this use."
 ### 1:30–2:00 — Choose the calendar
 
 Pipelixr returns to **Settings → Appointments** with the banner "Google
-Calendar connected". Click **Load calendars**. Show the list of writable
-calendars, select the demo calendar, and point at the connected account email
-and selected calendar name.
+Calendar connected". Click **Refresh calendars**. Show the list of writable
+calendars, select the demo calendar with **Use this calendar**, and point at
+the connected account email and selected calendar name.
 
 Narration: "After consent, Pipelixr returns to the owner's settings. The owner
 chooses which of their writable calendars should receive bookings. Only this
@@ -208,7 +220,9 @@ one calendar is used."
 ### 2:00–2:25 — Turn booking on
 
 Show the saved service, weekly availability, auto-confirm, and reminder
-options. Click **Turn booking on**. Show the status changes to **On**.
+options. Turn on the **Appointment booking** switch in the card header. Show
+the booking status changes to on (toast: "Booking is on. Customers can book in
+WhatsApp.").
 
 Narration: "With a service, weekly hours, and a calendar, the owner turns
 booking on. Pipelixr will now answer booking requests inside WhatsApp."
@@ -233,15 +247,17 @@ for the invitation, and receives a confirmed booking in the same chat."
 
 Open Google Calendar in the demo account and show the new event:
 
-- Title and service
+- Title: service and customer name (for example, `Consultation — Ada Buyer`)
 - Date and time matching the WhatsApp confirmation
-- Customer email as an attendee
-- "Booked through Pipelixr" and the guest email in the description
-- Reminders at 2 hours, 1 hour, 30 minutes, and 10 minutes
+- Customer email as an attendee (if supplied)
+- Description: "Booked through Pipelixr." plus "Guest: <email>" if supplied
+- Google email reminders at 2 hours, 1 hour, 30 minutes, and 10 minutes, plus
+  a 10-minute popup; Pipelixr also sends matching WhatsApp reminders
 
 Narration: "Pipelixr created the event on the owner-selected calendar. The
-customer is an attendee, so Google can deliver the invitation and reminders.
-The event also carries the four reminder intervals the owner configured."
+customer is an attendee, so Google can deliver the invitation. The event also
+carries reminders, and Pipelixr sends matching WhatsApp reminders so customers
+see them even if Google notifications are off."
 
 ### 3:40–4:10 — Reschedule and cancel
 
@@ -286,10 +302,11 @@ commitment."
 3. Description: include the scopes, the privacy policy URL, and a one-line
    summary from section 3.
 4. Audience: **Not made for kids**.
-5. Visibility: **Unlisted**.
-6. Copy the unlisted link and paste it into the Google verification form.
-7. Keep the video available until verification is complete. Do not delete or
-   change its visibility while Google is reviewing.
+5. Visibility: **Public** (not Unlisted or Private).
+6. Copy the public link and make sure it opens in a signed-out/incognito
+   browser, then paste it into the Google verification form.
+7. Keep the video available and publicly accessible until verification is
+   complete. Do not delete or change its visibility while Google is reviewing.
 
 ## 7. Final submission checklist
 
@@ -298,10 +315,11 @@ commitment."
 - [ ] Authorized redirect URI exactly matches the value in Convex.
 - [ ] Consent screen shows Pipelixr and `www.pipelixr.com`.
 - [ ] All three Calendar scopes are listed and justified individually.
-- [ ] Video is unlisted, anyone with the link can view it, the narration is in
-      English, and it shows the consent screen, the calendar selection, a
-      booking, the created event, reminders, reschedule, cancellation,
-      disconnect, and the privacy policy.
+- [ ] Video is **Public** (not Unlisted), anyone can view it without signing
+      in, the narration is in English, and it shows the consent screen, the
+      calendar selection, a booking, the created event, reminders, reschedule,
+      cancellation, disconnect, and the privacy policy (including Limited Use
+      and data-protection disclosures).
 - [ ] No real customer data, tokens, client secrets, or private events appear in
       the video.
 - [ ] Scope justification text matches what the video demonstrates.

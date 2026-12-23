@@ -97,8 +97,13 @@ export async function recordResponseTime(ctx: MutationCtx, args: {
 }) {
   const exists = await ctx.db.query("responseTimeSamples").withIndex("by_response_interaction", (builder) => builder.eq("responseInteractionId", args.responseInteractionId)).unique();
   if (exists) return;
+  // Appointment notices and reminders can be derived from Google Calendar
+  // free/busy data, so they never count as a seller response or pair with a
+  // message for product analytics.
+  const responseInteraction = await ctx.db.get(args.responseInteractionId);
+  if (!responseInteraction || responseInteraction.businessId !== args.businessId || responseInteraction.appointmentDerived) return;
   const candidates = await ctx.db.query("interactions").withIndex("by_conversation", (builder) => builder.eq("conversationId", args.conversationId).lt("timestamp", args.responseAt)).order("desc").take(20);
-  const inbound = candidates.find((interaction) => interaction.role === "customer");
+  const inbound = candidates.find((interaction) => interaction.role === "customer" && !interaction.appointmentDerived);
   if (!inbound || inbound.businessId !== args.businessId) return;
   const alreadyAnswered = await ctx.db.query("responseTimeSamples").withIndex("by_inbound_interaction", (builder) => builder.eq("inboundInteractionId", inbound._id)).unique();
   if (alreadyAnswered) return;
@@ -166,7 +171,7 @@ export const replyFeedback = mutation({
     const interaction = await ctx.db.get(args.interactionId);
     if (!interaction || interaction.businessId !== args.businessId || interaction.role !== "owner" || !interaction.assistantDispatchId) throw new ConvexError({ code: "NOT_ASSISTANT_REPLY" });
     const dispatch = await ctx.db.get(interaction.assistantDispatchId);
-    if (!dispatch || dispatch.businessId !== args.businessId || dispatch.interactionId === interaction._id || (dispatch.kind ?? "assistant_reply") !== "assistant_reply") throw new ConvexError({ code: "NOT_ASSISTANT_REPLY" });
+    if (!dispatch || dispatch.businessId !== args.businessId || dispatch.interactionId === interaction._id || (dispatch.kind ?? "assistant_reply") !== "assistant_reply" || dispatch.appointmentDerived || interaction.appointmentDerived) throw new ConvexError({ code: "NOT_ASSISTANT_REPLY" });
     const existing = await ctx.db.query("assistantReplyFeedback").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).unique();
     const values = { businessId: args.businessId, interactionId: interaction._id, dispatchId: dispatch._id, rating: args.rating, recordedBy: identity.subject, recordedAt: Date.now() };
     if (existing) { await ctx.db.patch(existing._id, values); return existing._id; }

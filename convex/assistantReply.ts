@@ -573,14 +573,21 @@ export const finish = internalMutation({
       }
       const interactionId = await ctx.db.insert("interactions", { businessId: dispatch.businessId, customerId: dispatch.customerId, ...(inbound?.conversationId ? { conversationId: inbound.conversationId } : {}), sessionId: dispatch.sessionId, role: "owner", content: dispatch.content, timestamp: now, receivedAt: now, aiProcessingEpoch: inbound?.aiProcessingEpoch ?? null, isGroup: dispatch.isGroup, messageType: "text", aiProcessedAt: now, assistantDispatchId: dispatch._id, ...appointmentMarker, ...(providerEventKey ? { providerEventKey } : {}), ...(args.providerMessageId ? { whatsappMessageId: args.providerMessageId } : {}), ...(!isMeta && !args.providerMessageId && textProviderMessageId ? { whatsappMessageId: textProviderMessageId } : {}), expiresAt: now + foundationPolicy().messageRetentionDays * 86_400_000 });
       if (args.media?.length) await insertMediaMirrors(now);
-      if (inbound?.conversationId) await recordResponseTime(ctx, { businessId: dispatch.businessId, conversationId: inbound.conversationId, responseInteractionId: interactionId, responseAt: now, source: sellerReply ? "owner" : "assistant" });
-      if (customer) await ctx.db.patch(customer._id, { lastInteraction: Math.max(customer.lastInteraction, now + insertedMedia.length), lastOutboundAt: now + insertedMedia.length });
+      // Appointment notices and reminders are derived from Google Calendar
+      // free/busy data. They must not count as seller responses, close missed
+      // opportunities, or pair with a customer message in analytics.
+      if (!dispatch.appointmentDerived && inbound?.conversationId) await recordResponseTime(ctx, { businessId: dispatch.businessId, conversationId: inbound.conversationId, responseInteractionId: interactionId, responseAt: now, source: sellerReply ? "owner" : "assistant" });
+      if (customer) await ctx.db.patch(customer._id, { lastInteraction: Math.max(customer.lastInteraction, now + insertedMedia.length), ...(dispatch.appointmentDerived ? {} : { lastOutboundAt: now + insertedMedia.length }) });
       if (inbound?.conversationId) {
         const conversation = await ctx.db.get(inbound.conversationId);
         const added = 1 + insertedMedia.length;
-        if (conversation) await ctx.db.patch(conversation._id, { revision: conversation.revision + added, lastEventAt: Math.max(conversation.lastEventAt, now + insertedMedia.length), lastOwnerAt: Math.max(conversation.lastOwnerAt ?? 0, now + insertedMedia.length), messageCount: conversation.messageCount + added });
-        if (allowAnalysis && dispatch.qualificationQuestionField) await ctx.scheduler.runAfter(0, internal.leadQualification.recordQuestionAsked, { conversationId: inbound.conversationId, interactionId: inbound._id, field: dispatch.qualificationQuestionField, askedAt: now });
+        if (conversation) await ctx.db.patch(conversation._id, { revision: conversation.revision + added, lastEventAt: Math.max(conversation.lastEventAt, now + insertedMedia.length), ...(dispatch.appointmentDerived ? {} : { lastOwnerAt: Math.max(conversation.lastOwnerAt ?? 0, now + insertedMedia.length) }), messageCount: conversation.messageCount + added });
+        if (!dispatch.appointmentDerived && allowAnalysis && dispatch.qualificationQuestionField) await ctx.scheduler.runAfter(0, internal.leadQualification.recordQuestionAsked, { conversationId: inbound.conversationId, interactionId: inbound._id, field: dispatch.qualificationQuestionField, askedAt: now });
       }
+      // Deterministic appointment replies are never analysed as conversation
+      // intelligence and do not create an AI activity entry or close seller
+      // response evidence.
+      if (dispatch.appointmentDerived) return null;
       const missed = await ctx.db.query("missedRevenueOpportunities").withIndex("by_interaction", (builder) => builder.eq("interactionId", dispatch.interactionId)).unique();
       if (missed && missed.state !== "answered") {
         if (missed.scheduledId) { const scheduled = await ctx.db.system.get(missed.scheduledId); if (scheduled?.state.kind === "pending") await ctx.scheduler.cancel(missed.scheduledId); }
@@ -589,9 +596,6 @@ export const finish = internalMutation({
       const opportunity = await ctx.db.query("communityOpportunities").withIndex("by_interaction", (builder) => builder.eq("interactionId", dispatch.interactionId)).unique();
       if (opportunity && opportunity.state === "open") await ctx.db.patch(opportunity._id, { state: "in_progress", updatedAt: now });
       if (sellerReply) return null;
-      // Deterministic appointment replies are never analysed as conversation
-      // intelligence and do not create an AI activity entry.
-      if (dispatch.appointmentDerived) return null;
       if (allowAnalysis && !dispatch.isGroup) await ctx.scheduler.runAfter(0, internal.commerceIntelligence.captureFromInteraction, { interactionId });
       await ctx.db.insert("aiActivityLog", { businessId: dispatch.businessId, type: "smart_reply", interactionId, customerId: dispatch.customerId, summary: dispatch.kind === "owner_rescue" ? "Sent the business owner's approved answer to a customer" : dispatch.kind === "follow_up" ? "Sent an automatic follow-up to a customer who had gone quiet" : dispatch.isGroup ? "Replied in an authorized WhatsApp group" : "Replied to a customer on WhatsApp", model: process.env.GROQ_LLM_MODEL?.trim() || "configured-model", timestamp: now });
     }
@@ -607,7 +611,26 @@ export const applyMetaStatus = internalMutation({
     if (session?.provider !== "meta" || session.generation !== args.generation || session.state !== "connected") return null;
     const callbackId = ctx.db.normalizeId("assistantDispatches", args.dispatchRef);
     const dispatch = callbackId ? await ctx.db.get(callbackId) : await ctx.db.query("assistantDispatches").withIndex("by_business_provider_message", (builder) => builder.eq("businessId", session.businessId).eq("providerMessageId", args.messageId)).first();
-    if (!dispatch || dispatch.businessId !== session.businessId || dispatch.sessionId !== session._id || dispatch.metaGeneration !== session.generation || !["submitting", "unknown", "accepted"].includes(dispatch.state) || (dispatch.providerMessageId && dispatch.providerMessageId !== args.messageId)) return null;
+    if (!dispatch) {
+      // Appointment notices and reminders use their own provider reference
+      // (`notice:<appointmentId>:...` / `reminder:<reminderId>:...`) rather
+      // than an assistant dispatch row. Record delivery failures against the
+      // appointment or reminder so the owner sees them in the agenda.
+      const reference = /^(notice|reminder):([^:]+):/.exec(args.dispatchRef);
+      if (!reference || args.status !== "failed") return null;
+      const errorCode = `META_DELIVERY_FAILED${args.errorCode !== undefined ? `_${args.errorCode}` : ""}`;
+      if (reference[1] === "notice") {
+        const appointmentId = ctx.db.normalizeId("appointments", reference[2]);
+        const appointment = appointmentId ? await ctx.db.get(appointmentId) : null;
+        if (appointment && appointment.businessId === session.businessId) await ctx.db.patch(appointment._id, { lastNoticeError: errorCode, updatedAt: Date.now() });
+      } else {
+        const reminderId = ctx.db.normalizeId("appointmentReminders", reference[2]);
+        const reminder = reminderId ? await ctx.db.get(reminderId) : null;
+        if (reminder && reminder.businessId === session.businessId) await ctx.db.patch(reminder._id, { state: "failed", errorCode, updatedAt: Date.now() });
+      }
+      return null;
+    }
+    if (dispatch.businessId !== session.businessId || dispatch.sessionId !== session._id || dispatch.metaGeneration !== session.generation || !["submitting", "unknown", "accepted"].includes(dispatch.state) || (dispatch.providerMessageId && dispatch.providerMessageId !== args.messageId)) return null;
     if (args.at < Math.floor(dispatch.createdAt / 1000) * 1000) return null;
     const rank = { sent: 1, failed: 2, delivered: 3, read: 4 };
     if (dispatch.metaDeliveryState && rank[dispatch.metaDeliveryState] >= rank[args.status]) return null;

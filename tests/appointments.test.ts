@@ -923,7 +923,7 @@ describe("appointment assistant turn", () => {
     expect(await harness.run((ctx) => ctx.db.query("appointments").collect())).toHaveLength(1);
   });
 
-  it("cancels instead of acknowledging an email the model echoed from the history", async () => {
+  it("cancels deterministically without sending the conversation history to an AI provider", async () => {
     const harness = createHarness();
     const source = await bookingSetup(harness, "appointment-assistant-cancel-echo");
     const ciphertext = await encryptSecret("synthetic-access-token", `business:${source.businessId}:google-access-token`);
@@ -937,20 +937,18 @@ describe("appointment assistant turn", () => {
     });
     vi.stubEnv("GROQ_API_KEY", "synthetic-groq-key");
     vi.stubEnv("GROQ_LLM_MODEL", "synthetic-model");
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      void init;
       const url = String(input);
-      if (url === "https://api.groq.com/openai/v1/chat/completions") {
-        // The model sees the whole chat and repeats the address the customer
-        // sent earlier, even though the new message is only "cancel".
-        return Response.json({ choices: [{ message: { content: JSON.stringify({ intent: "none", email: "nathydev01@gmail.com" }) } }] });
-      }
       if (url.endsWith("/freeBusy")) return Response.json({ calendars: { primary: { busy: [] } } });
       return Response.json({ id: "google-event-cancel", start: {}, end: {} });
-    }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
     const chat = await newChat(harness, source, { content: "Can I book a haircut tomorrow at 3pm?" });
     const booked = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: chat.interactionId });
     const emailTurn = await newTurn(harness, source, chat, "nathydev01@gmail.com");
     await harness.action(internal.appointments.handleAssistantTurn, { interactionId: emailTurn });
+    fetchMock.mockClear();
 
     const cancelTurn = await newTurn(harness, source, chat, "cancel");
     const reply = await harness.action(internal.appointments.handleAssistantTurn, { interactionId: cancelTurn });
@@ -958,6 +956,9 @@ describe("appointment assistant turn", () => {
     expect(reply.reply).toContain("is cancelled");
     expect(reply.reply).not.toContain("calendar invitation");
     expect((await harness.run((ctx) => ctx.db.get(booked.appointmentId!)))?.state).toBe("cancelled_by_customer");
+    const requestUrls = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(requestUrls.some((url) => url.includes("groq") || url.includes("openai") || url.includes("anthropic"))).toBe(false);
+    expect(requestUrls.some((url) => url.endsWith("/freeBusy"))).toBe(false);
   });
 });
 

@@ -202,6 +202,7 @@ ${current.caption ? `Customer caption: ${current.caption}\n\n` : ""}Return a con
           model,
           input: [{ role: "user", content: [{ type: "input_text", text: prompt }, { type: "input_image", image_url: `data:${image.mimetype};base64,${bytesToBase64(image.bytes)}`, detail: "low" }] }],
           max_output_tokens: 700,
+          store: false,
         }),
         signal: AbortSignal.timeout(45_000),
       });

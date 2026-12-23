@@ -41,6 +41,10 @@ async function createTask(ctx: MutationCtx, args: {
 }) {
   const existing = await ctx.db.query("followUpTasks").withIndex("by_business_action_key", (builder) => builder.eq("businessId", args.business._id).eq("actionKey", args.actionKey)).unique();
   if (existing) return existing._id;
+  if (args.triggerInteractionId) {
+    const trigger = await ctx.db.get(args.triggerInteractionId);
+    if (!trigger || trigger.businessId !== args.business._id || trigger.appointmentDerived) return null;
+  }
   const policy = policyForBusiness(args.business);
   const availableAt = await cappedAvailableAt(ctx, args.business._id, args.requestedAt, policy);
   const draft = renderSafeSuggestion(args.template, args.customer.name, args.business.name);
@@ -140,6 +144,7 @@ export const actionQueue = query({
       const customer = await ctx.db.get(task.customerId);
       if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined) continue;
       const interaction = task.triggerInteractionId ? await ctx.db.get(task.triggerInteractionId) : null;
+      if (interaction?.appointmentDerived) continue;
       const routablePhone = /^(\d+)@s\.whatsapp\.net$/.exec(customer.phone)?.[1] ?? null;
       rows.push({ taskId: task._id, customerId: customer._id, customerName: customer.name ?? "Unnamed customer", identity: customer.phone, reason: task.reason, reasonText: task.reasonSnapshot ?? (task.reason === "buying_signal" ? "Buying signal exceeded the response window." : task.reason === "awaiting_payment" ? "Order is awaiting payment." : "Conversation went quiet after an inquiry."), journeyStage: task.journeyStage ?? customer.funnelStage ?? "engaged", triggerMessage: interaction?.content ?? "Seller-recorded order state", draftText: task.draftText, availableAt: task.availableAt, priorityScore: actionPriority(task.reason, task.availableAt, now), estimatedValue: task.estimatedValue ?? 0, routablePhone, sourceTaskHasSendClaim: task.manuallySentAt !== undefined });
     }
@@ -156,6 +161,10 @@ export const digestPreview = query({
     const tasks = await ctx.db.query("followUpTasks").withIndex("by_business_status_available", (builder) => builder.eq("businessId", args.businessId).eq("status", "pending").lte("availableAt", now)).take(10);
     const lines = ["PIPELIXR action digest"];
     for (const task of tasks) {
+      if (task.triggerInteractionId) {
+        const trigger = await ctx.db.get(task.triggerInteractionId);
+        if (!trigger || trigger.appointmentDerived) continue;
+      }
       const customer = await ctx.db.get(task.customerId);
       if (customer && task.reason !== "viewed_no_dm") lines.push(`• ${customer.name ?? "Unnamed customer"}: ${task.reasonSnapshot ?? task.reason.replaceAll("_", " ")}`);
     }

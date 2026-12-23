@@ -248,7 +248,7 @@ export const queue = query({
     for (const task of tasks) {
       if (!task.opportunityId || !task.triggerInteractionId || !task.triggerAt || !task.availableAt || !task.draftText || !task.draftSource || !task.aiState) continue;
       const [customer, interaction] = await Promise.all([ctx.db.get(task.customerId), ctx.db.get(task.triggerInteractionId)]);
-      if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined || !interaction || interaction.businessId !== args.businessId) continue;
+      if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined || !interaction || interaction.businessId !== args.businessId || interaction.appointmentDerived) continue;
       const routablePhone = /^(\d+)@s\.whatsapp\.net$/.exec(customer.phone)?.[1] ?? null;
       output.push({ taskId: task._id, customerId: customer._id, customerName: customer.name ?? "Unnamed customer", identity: customer.phone, triggerMessage: interaction.content, triggerAt: task.triggerAt, availableAt: task.availableAt, journeyStage: task.journeyStage ?? customer.funnelStage ?? "engaged", draftText: task.draftText, draftSource: task.draftSource, aiState: task.aiState, guardrailCode: task.guardrailCode ?? null, routablePhone, autoState: task.autoState ?? "none" });
     }

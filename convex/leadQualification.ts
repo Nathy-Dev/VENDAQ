@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { requireBusiness } from "./lib/authorization";
@@ -46,6 +46,17 @@ function asField(value: unknown): QualificationField | null {
 function boundedConfidence(value: unknown): number {
   const numeric = typeof value === "number" ? value : Number(value);
   return Number.isFinite(numeric) ? Math.max(0, Math.min(1, numeric)) : 0;
+}
+
+async function filterDerivedAnswers<T extends { sourceInteractionId: Id<"interactions"> }>(ctx: QueryCtx | MutationCtx, answers: T[]) {
+  const kept: T[] = [];
+  let dropped = false;
+  for (const answer of answers) {
+    const interaction = await ctx.db.get(answer.sourceInteractionId);
+    if (interaction && !interaction.appointmentDerived) kept.push(answer);
+    else dropped = true;
+  }
+  return { answers: kept, dropped };
 }
 
 function parseJson(value: string): Record<string, unknown> {
@@ -132,10 +143,12 @@ export const assessmentCandidate = internalQuery({
     ]);
     if (!canProcessInboxMessage(business, interaction) || !(business.leadQualificationEnabled ?? true) || !customer || customer.businessId !== business._id || customer.isGroup || !conversation || conversation.businessId !== business._id || conversation.customerId !== customer._id) return null;
     const messages = await ctx.db.query("interactions").withIndex("by_conversation", (builder) => builder.eq("conversationId", conversation._id)).order("desc").take(12);
+    const existingAnswers = await filterDerivedAnswers(ctx, existing?.answers ?? []);
+    const currentStatus = existing?.status === "qualified" && existingAnswers.dropped ? "qualifying" as const : existing?.status ?? null;
     return {
       interactionId: interaction._id, businessId: business._id, customerId: customer._id, conversationId: conversation._id,
       content: interaction.content, systemPrompt: business.businessSystemPrompt ?? "", criteria: business.leadQualificationCriteria?.trim() || DEFAULT_CRITERIA,
-      requiredFields: requiredFields(business.leadQualificationRequiredFields), currentStatus: existing?.status ?? null, currentAnswers: existing?.answers ?? [],
+      requiredFields: requiredFields(business.leadQualificationRequiredFields), currentStatus, currentAnswers: existingAnswers.answers,
       history: messages.reverse().filter((message) => message.role !== "system" && !message.appointmentDerived && message.businessId === business._id && canProcessInboxMessage(business, message)).map((message) => ({ role: message.role as "customer" | "owner", content: message.content.slice(0, 1_000) })),
     };
   },
@@ -172,8 +185,10 @@ export const applyAssessment = internalMutation({
     if (!existing && !args.salesIntent && !args.optOut && args.answers.length === 0) return null;
     const now = Date.now();
     const fields = requiredFields(business.leadQualificationRequiredFields);
+    const existingAnswers = await filterDerivedAnswers(ctx, existing?.answers ?? []);
+    const previouslyQualified = existing?.status === "qualified" && !existingAnswers.dropped;
     const answers = new Map<QualificationField, { field: QualificationField; value: string; confidence: number; sourceInteractionId: typeof interaction._id; updatedAt: number }>();
-    for (const answer of existing?.answers ?? []) answers.set(answer.field, answer);
+    for (const answer of existingAnswers.answers) answers.set(answer.field, answer);
     for (const answer of args.answers) {
       const field = asField(answer.field);
       const value = clean(answer.value, 240);
@@ -184,12 +199,12 @@ export const applyAssessment = internalMutation({
     }
     const storedAnswers = DEFAULT_FIELDS.flatMap((field) => answers.get(field) ? [answers.get(field)!] : []);
     const missingFields = fields.filter((field) => (answers.get(field)?.confidence ?? 0) < 0.55);
-    const currentFit = existing?.status === "qualified" ? "fit" as const : args.fit;
-    const fitConfidence = existing?.status === "qualified" ? Math.max(existing.fitConfidence, 0.8) : boundedConfidence(args.fitConfidence);
+    const currentFit = previouslyQualified ? "fit" as const : args.fit;
+    const fitConfidence = previouslyQualified ? Math.max(existing?.fitConfidence ?? 0, 0.8) : boundedConfidence(args.fitConfidence);
     const answeredRatio = fields.length ? (fields.length - missingFields.length) / fields.length : 1;
     const score = Math.round(answeredRatio * 70 + (currentFit === "fit" ? 30 : currentFit === "uncertain" ? 15 : 0));
     let status: "qualifying" | "qualified" | "not_qualified" | "opted_out" | "stalled";
-    if (existing?.status === "qualified") status = "qualified";
+    if (previouslyQualified) status = "qualified";
     else if (args.optOut) status = "opted_out";
     else if (currentFit === "not_fit" && fitConfidence >= 0.8) status = "not_qualified";
     else if (missingFields.length === 0 && currentFit === "fit" && fitConfidence >= 0.6) status = "qualified";
@@ -205,11 +220,12 @@ export const applyAssessment = internalMutation({
     const update = {
       status, answers: storedAnswers, missingFields, questionAttempts: attempts, score, fitState: currentFit, fitConfidence,
       fitReason: clean(args.fitReason, 500) || undefined, lastAssessedInteractionId: interaction._id, updatedAt: now,
-      ...(status === "qualified" && !existing?.qualifiedAt ? { qualifiedAt: now } : {}),
+      ...(status === "qualified" && !previouslyQualified ? { qualifiedAt: now } : {}),
+      ...(status !== "qualified" && existing?.qualifiedAt !== undefined ? { qualifiedAt: undefined } : {}),
     };
     if (existing) await ctx.db.patch(existing._id, update);
     else await ctx.db.insert("leadQualifications", { businessId: business._id, customerId: customer._id, conversationId: conversation._id, ...update, createdAt: now });
-    if (status === "qualified" && existing?.status !== "qualified") {
+    if (status === "qualified" && !previouslyQualified) {
       const outcome = await ctx.db.query("conversationOutcomes").withIndex("by_conversation_occurred", (builder) => builder.eq("conversationId", conversation._id)).order("desc").first();
       if (!outcome) await ctx.db.insert("conversationOutcomes", { businessId: business._id, customerId: customer._id, conversationId: conversation._id, outcome: "qualified", decisiveInteractionId: interaction._id, recordedBy: "system", occurredAt: now, createdAt: now });
       else if (outcome.recordedBy === "system" && outcome.outcome === "qualified") await ctx.db.patch(outcome._id, { decisiveInteractionId: interaction._id, occurredAt: now });
@@ -306,8 +322,9 @@ export const insights = query({
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId);
     const statuses = await Promise.all((["qualifying", "qualified", "not_qualified", "stalled", "opted_out"] as const).map((status) => ctx.db.query("leadQualifications").withIndex("by_business_status_updated", (builder) => builder.eq("businessId", args.businessId).eq("status", status)).order("desc").take(2_000)));
-    const [active, qualified, notQualified, stalled, optedOut] = statuses;
-    const rows = statuses.flat();
+    const visible = await Promise.all(statuses.map((rows) => Promise.all(rows.map(async (row) => (await filterDerivedAnswers(ctx, row.answers)).dropped ? null : row))));
+    const [active, qualified, notQualified, stalled, optedOut] = visible.map((rows) => rows.filter((row): row is NonNullable<typeof row> => row !== null));
+    const rows = [...active, ...qualified, ...notQualified, ...stalled, ...optedOut];
     const missing = new Map<QualificationField, number>();
     for (const row of [...active, ...stalled]) for (const field of row.missingFields) missing.set(field, (missing.get(field) ?? 0) + 1);
     return {

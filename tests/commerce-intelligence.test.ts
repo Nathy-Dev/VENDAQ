@@ -237,6 +237,72 @@ describe("one-to-one commerce intelligence", () => {
     expect(await harness.run((ctx) => ctx.db.query("conversationOutcomes").collect())).toEqual([]);
   });
 
+  it("hides legacy memories, commitments, and outcomes derived from appointment messages", async () => {
+    const harness = createHarness();
+    const source = await aiTenant(harness, "derived-intelligence-reads");
+    const base = await directInteraction(harness, source, "I wear size 42.");
+    const seeded = await harness.run(async (ctx) => {
+      const derivedId = await ctx.db.insert("interactions", {
+        businessId: source.businessId,
+        customerId: base.customerId,
+        conversationId: base.conversationId,
+        sessionId: source.sessionId,
+        role: "owner",
+        content: "Reminder: your appointment is at 3pm.",
+        timestamp: Date.now(),
+        appointmentDerived: true,
+      });
+      const memoryId = await ctx.db.insert("customerMemories", {
+        businessId: source.businessId,
+        customerId: base.customerId,
+        key: "preferred_size",
+        value: "44",
+        category: "preference",
+        sourceInteractionId: derivedId,
+        state: "verified",
+        confidence: 0.95,
+        lastObservedAt: Date.now(),
+        verifiedAt: Date.now(),
+        approvedValue: "44",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      const commitmentId = await ctx.db.insert("conversationCommitments", {
+        businessId: source.businessId,
+        customerId: base.customerId,
+        conversationId: base.conversationId,
+        sourceInteractionId: derivedId,
+        actor: "business",
+        kind: "appointment",
+        summary: "Derived appointment reminder",
+        state: "open",
+        confidence: 0.9,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      await ctx.db.insert("conversationOutcomes", {
+        businessId: source.businessId,
+        customerId: base.customerId,
+        conversationId: base.conversationId,
+        outcome: "paid",
+        value: 50_000,
+        decisiveInteractionId: derivedId,
+        recordedBy: "system",
+        occurredAt: Date.now(),
+        createdAt: Date.now(),
+      });
+      return { memoryId, commitmentId };
+    });
+    const context = await harness.query(internal.commerceIntelligence.assistantContext, { businessId: source.businessId, customerId: base.customerId, conversationId: base.conversationId, now: Date.now() });
+    expect(context.memories).toEqual([]);
+    await expect(source.owner.mutation(api.commerceIntelligence.verifyMemory, { businessId: source.businessId, memoryId: seeded.memoryId, state: "verified" })).rejects.toThrow();
+    await expect(source.owner.mutation(api.commerceIntelligence.completeCommitment, { businessId: source.businessId, commitmentId: seeded.commitmentId, state: "completed" })).rejects.toThrow();
+    const insights = await source.owner.query(api.commerceIntelligence.insights, { businessId: source.businessId });
+    expect(insights).toMatchObject({ total: 0, paid: 0, recordedValue: 0 });
+    const dashboard = await source.owner.query(api.commerceIntelligence.dashboard, { businessId: source.businessId });
+    expect(dashboard).toMatchObject({ openCommitments: 0, verifiedMemories: 0 });
+  });
+
   it("counts value only for paid private-chat results", async () => {
     const harness = createHarness();
     const source = await tenant(harness, "paid-only-value");

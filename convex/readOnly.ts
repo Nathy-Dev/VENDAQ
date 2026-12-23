@@ -47,7 +47,7 @@ export const missedRevenueReport = query({
     for (const opportunity of opportunities) {
       const interaction = await ctx.db.get(opportunity.interactionId);
       const customer = await ctx.db.get(opportunity.customerId);
-      if (!interaction || !customer || interaction.businessId !== args.businessId || customer.businessId !== args.businessId || customer.deletedAt !== undefined) continue;
+      if (!interaction || interaction.appointmentDerived || !customer || interaction.businessId !== args.businessId || customer.businessId !== args.businessId || customer.deletedAt !== undefined) continue;
       report.push({ opportunityId: opportunity._id, interactionId: interaction._id, customerId: customer._id, customerName: customer.name ?? "Unnamed customer", identity: customer.phone, message: interaction.content, triggerAt: opportunity.triggerAt, dueAt: opportunity.dueAt, responseWindowMinutes: opportunity.responseWindowMinutes, classifierVersion: opportunity.classifierVersion, classifierConfidence: opportunity.classifierConfidence, ruleIds: opportunity.ruleIds });
     }
     return report;
@@ -62,7 +62,7 @@ export const labelQueue = query({
     const interactions = await ctx.db.query("interactions").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(100);
     const output: LabelQueueRow[] = [];
     for (const interaction of interactions) {
-      if (interaction.role !== "customer" || !interaction.classifierLabel || !interaction.classifierVersion) continue;
+      if (interaction.appointmentDerived || interaction.role !== "customer" || !interaction.classifierLabel || !interaction.classifierVersion) continue;
       const customer = await ctx.db.get(interaction.customerId);
       if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined) continue;
       const label = await ctx.db.query("messageLabels").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).unique();
@@ -80,7 +80,7 @@ export const setLabel = mutation({
     await requireBusiness(ctx, args.businessId);
     const identity = await requireIdentity(ctx);
     const interaction = await ctx.db.get(args.interactionId);
-    if (!interaction || interaction.businessId !== args.businessId || interaction.role !== "customer") throw new ConvexError({ code: "NOT_FOUND" });
+    if (!interaction || interaction.appointmentDerived || interaction.businessId !== args.businessId || interaction.role !== "customer") throw new ConvexError({ code: "NOT_FOUND" });
     const customer = await ctx.db.get(interaction.customerId);
     if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined) throw new ConvexError({ code: "NOT_FOUND" });
     const existing = await ctx.db.query("messageLabels").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).unique();
