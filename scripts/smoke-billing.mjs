@@ -8,6 +8,12 @@ const plans = {
   scale: { benefits: { assistedConversationLimit: 5000, enabledGroupLimit: 25, automation: true }, monthly: 5_990_000, annual: 59_900_000 },
 };
 
+const planContent = {
+  starter: { description: "For sellers getting their inbox and follow-ups organized.", highlights: ["One connected WhatsApp number", "Lead capture, sales actions, and recorded orders", "AI-assisted reply drafts for one-to-one chats"] },
+  growth: { description: "For sellers handling more conversations as their business grows.", highlights: ["One connected WhatsApp number", "Lead capture, sales actions, and recorded orders", "Optional replies for authorized chats on supported connections", "Up to 5 opted-in groups on supported connections"] },
+  scale: { description: "For busy businesses that need room for more customer conversations.", highlights: ["One connected WhatsApp number", "Lead capture, sales actions, and recorded orders", "Optional replies for authorized chats on supported connections", "Up to 25 opted-in groups on supported connections"] },
+};
+
 function timestamp(sequence) {
   const bytes = Buffer.alloc(8);
   bytes.writeBigUInt64LE(BigInt(sequence));
@@ -15,7 +21,7 @@ function timestamp(sequence) {
 }
 
 function fixture() {
-  const state = { starterMonthly: plans.starter.monthly, priceRevision: 0, coupons: [], calls: [] };
+  const state = { starterMonthly: plans.starter.monthly, priceRevision: 0, coupons: [], calls: [], content: structuredClone(planContent), contentRevisions: { starter: 0, growth: 0, scale: 0 } };
   const watchers = new Set();
   const policy = { checkoutEnabled: true, trialDays: 14, trialChatLimit: 100, graceDays: 7, contactEmail: "billing@example.test" };
   const now = Date.now();
@@ -24,7 +30,7 @@ function fixture() {
   function catalog() {
     return { policy, plans: Object.fromEntries(Object.entries(plans).map(([key, plan]) => {
       const enabled = key !== "scale";
-      return [key, { benefits: plan.benefits, prices: {
+      return [key, { benefits: plan.benefits, content: state.content[key], prices: {
         monthly: { amountKobo: key === "starter" ? state.starterMonthly : plan.monthly, enabled, available: enabled },
         annual: { amountKobo: plan.annual, enabled, available: enabled },
       } }];
@@ -41,14 +47,14 @@ function fixture() {
       };
       case "billingAdmin:settings": {
         const current = catalog();
-        return { catalog: current, policyRevision: 0, paymentConnectionReady: true, paymentMode: "test", plans: Object.entries(current.plans).map(([plan, { prices }]) => ({ plan, revision: 0, prices: Object.entries(prices).map(([billingInterval, price]) => ({ ...price, billingInterval, revision: plan === "starter" && billingInterval === "monthly" ? state.priceRevision : 0, connected: price.available })) })) };
+        return { catalog: current, policyRevision: 0, paymentConnectionReady: true, paymentMode: "test", plans: Object.entries(current.plans).map(([plan, { content, prices }]) => ({ plan, revision: 0, content: { ...content, revision: state.contentRevisions[plan] }, prices: Object.entries(prices).map(([billingInterval, price]) => ({ ...price, billingInterval, revision: plan === "starter" && billingInterval === "monthly" ? state.priceRevision : 0, connected: price.available })) })) };
       }
       case "billingAdmin:coupons": return { ...emptyPage, page: args.code ? state.coupons.filter(({ code }) => args.code === code) : state.coupons };
       case "billingAdmin:history": case "billingMoney:payments": case "billingMoney:disputes": case "billingMoney:needsAttention": return emptyPage;
       case "billingAccounts:find": return [{ id: businessId, name: "Amara’s Shop" }];
-      case "billingAccounts:details": return { id: businessId, name: "Amara’s Shop", plan: "trial", status: "trialing", assistedConversationLimit: 100, assistedConversationsUsed: 1, trialEndsAt: deadline, currentPeriodEnd: deadline, canExtendTrial: true };
+      case "billingAccounts:details": return { id: businessId, name: "Amara’s Shop", plan: "trial", status: "trialing", readOnly: false, aiAvailable: true, aiAllowanceExhausted: false, trialPendingActivation: false, scheduledChange: null, assistedConversationLimit: 100, assistedConversationsUsed: 1, trialEndsAt: deadline, currentPeriodEnd: deadline, renews: false, canExtendTrial: true, updatedAt: 0 };
       case "foundation:workspace": return { businessId, name: "Amara’s Shop", timezone: "Africa/Lagos", readOnly: false };
-      case "billing:overview": return { catalog: catalog(), plan: "trial", status: "trialing", amountKobo: 0, trialEndsAt: deadline, assistedConversationLimit: 100, assistedConversationsUsed: 1, canUsePaidFeatures: true, checkoutOptions: [{ plan: "starter", billingInterval: "monthly" }] };
+      case "billing:overview": return { catalog: catalog(), plan: "trial", status: "trialing", billingInterval: null, amountKobo: 0, readOnly: false, canUsePaidFeatures: true, aiAvailable: true, aiAllowanceExhausted: false, trialPendingActivation: false, automation: true, trialEndsAt: deadline, currentPeriodEnd: deadline, graceEndsAt: null, usagePeriodEnd: deadline, cancelAtPeriodEnd: false, scheduledChange: null, canSchedulePlanChange: false, canCancel: false, renewalSyncPending: false, requiresPlanChangeSupport: false, prepaid: false, assistedConversationLimit: 100, assistedConversationsUsed: 1, checkoutOptions: [{ plan: "starter", billingInterval: "monthly" }], checkout: null };
       case "billing:previewCheckout": {
         const coupon = state.coupons.find(({ code, enabled, listAmountKobo }) => code === args.couponCode && enabled && listAmountKobo === state.starterMonthly);
         return coupon ? { pricing: { listAmountKobo: coupon.listAmountKobo, amountKobo: coupon.amountKobo, renewalAmountKobo: coupon.mode === "prepaid" ? null : coupon.amountKobo } } : { code: "COUPON_NOT_AVAILABLE" };
@@ -67,6 +73,7 @@ function fixture() {
     state.calls.push({ path, args });
     switch (path) {
       case "billingAdmin:publishPrice": setPrice(args.amountKobo); break;
+      case "billingAdmin:savePlanContent": state.content[args.plan] = args.content; state.contentRevisions[args.plan]++; break;
       case "billingAdmin:createCoupon": state.coupons.unshift({ ...args, _id: `synthetic-${args.code}`, enabled: true, redeemed: 0, reserved: 0, amountKobo: args.listAmountKobo - Math.floor(args.listAmountKobo * args.discount / 100) }); break;
       case "billingAdmin:saveCouponRules": state.coupons.find(({ _id }) => _id === args.id).enabled = args.enabled; break;
       case "productAnalytics:touchWorkspace": break;
@@ -152,6 +159,14 @@ export async function checkAuthenticatedBilling(browser, width, origin, checkAcc
     await monthly.getByText("Price published for new purchases.").waitFor();
     assert.equal(await monthly.getByLabel("Price in naira").inputValue(), "10500.5");
     assert.equal(billing.calls.find(({ path }) => path === "billingAdmin:publishPrice").args.amountKobo, 1_050_050);
+    const presentation = starter.locator("details").filter({ hasText: "What this plan sells" });
+    await presentation.locator("summary").click();
+    await presentation.getByLabel("Plan description").fill("Updated wording for sellers getting organized.");
+    await presentation.getByLabel("Highlights (one per line)").fill("One connected WhatsApp number\nClear follow-ups and recorded orders");
+    await presentation.getByRole("button", { name: "Review presentation" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Save plan presentation" }).click();
+    await presentation.getByText("Plan presentation saved. It’s live on the website and seller Billing.").waitFor();
+    assert.deepEqual(billing.calls.find(({ path }) => path === "billingAdmin:savePlanContent").args.content, { description: "Updated wording for sellers getting organized.", highlights: ["One connected WhatsApp number", "Clear follow-ups and recorded orders"] });
     await checkAccessibility(page, "Admin billing prices");
 
     await tools.getByRole("link", { name: "Coupons" }).press("Enter");

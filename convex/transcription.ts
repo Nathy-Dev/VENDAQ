@@ -23,7 +23,7 @@ export const prepare = internalQuery({
     if (!interaction || interaction.role !== "customer" || interaction.messageType !== "audio" || !interaction.sessionId || interaction.transcriptionState === "completed" || interaction.transcriptionState !== "pending") return null;
     const [session, business, customer] = await Promise.all([ctx.db.get(interaction.sessionId), ctx.db.get(interaction.businessId), ctx.db.get(interaction.customerId)]);
     if (!canProcessInboxMessage(business, interaction) || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || !customer || customer.deletedAt !== undefined) return null;
-    if (!(await billingAccess(ctx, business)).canUsePaidFeatures) return null;
+    if (!(await billingAccess(ctx, business)).aiAvailable) return null;
     if (interaction.isGroup ?? customer.isGroup ?? false) {
       if (!business.groupAutoReplyEnabled) return null;
       const group = await ctx.db.query("managedGroups").withIndex("by_business_group", (builder) => builder.eq("businessId", business._id).eq("groupJid", customer.phone)).unique();

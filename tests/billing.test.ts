@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 import { api, internal } from "../convex/_generated/api";
-import { createHarness, tenant, type Harness } from "./harness";
+import { createHarness, registeredGoogle, tenant, type Harness } from "./harness";
 import { annualUsageWindow, BILLING_PLANS, PAYMENT_GRACE_DAYS, TRIAL_ASSISTED_CONVERSATIONS, periodEndFrom } from "../convex/lib/billingPlans";
 import { billingAccess, reserveAssistedConversation } from "../convex/lib/billingAccess";
 import { decryptSecret } from "../convex/lib/crypto";
@@ -59,8 +59,86 @@ describe("production billing", () => {
     const harness = createHarness();
     const source = await tenant(harness, "trial-created");
     const overview = await source.owner.query(api.billing.overview, { now: Date.now() });
-    expect(overview).toMatchObject({ businessId: source.businessId, plan: "trial", status: "trialing", automation: true, assistedConversationLimit: TRIAL_ASSISTED_CONVERSATIONS, readOnly: false });
+    expect(overview).toMatchObject({ businessId: source.businessId, plan: "trial", status: "trialing", automation: true, assistedConversationLimit: TRIAL_ASSISTED_CONVERSATIONS, readOnly: false, trialPendingActivation: true, aiAvailable: true, aiAllowanceExhausted: false });
+    expect(overview?.trialEndsAt).toBe(Date.now() + 14 * 86_400_000);
     expect(await harness.run((ctx) => ctx.db.query("businessSubscriptions").collect())).toHaveLength(1);
+  });
+
+  it("starts the trial clock on first activation and expires dormant trials at the setup deadline", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "trial-activation");
+    const initial = await source.owner.query(api.billing.overview, { now: Date.now() });
+    expect(initial).toMatchObject({ status: "trialing", trialPendingActivation: true, readOnly: false, aiAvailable: true });
+    expect(initial?.trialEndsAt).toBe(Date.now() + 14 * 86_400_000);
+    vi.advanceTimersByTime(3 * 86_400_000);
+    expect(await source.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ trialPendingActivation: true, trialEndsAt: initial?.trialEndsAt });
+    const chat = await conversation(harness, source.businessId, "activate");
+    const business = await harness.run((ctx) => ctx.db.get(source.businessId));
+    expect(await harness.run((ctx) => reserveAssistedConversation(ctx, { business: business!, conversationId: chat }))).toBe(true);
+    const startedAt = Date.now();
+    expect(await source.owner.query(api.billing.overview, { now: startedAt })).toMatchObject({ trialPendingActivation: false, trialEndsAt: startedAt + 14 * 86_400_000, currentPeriodEnd: startedAt + 14 * 86_400_000, assistedConversationsUsed: 1, aiAvailable: true });
+    const dormant = await tenant(harness, "trial-dormant");
+    vi.setSystemTime(startedAt + 14 * 86_400_000);
+    const dormantOwner = await registeredGoogle(harness, "trial-dormant");
+    expect(await dormantOwner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ businessId: dormant.businessId, readOnly: true, trialPendingActivation: false, aiAvailable: false, aiAllowanceExhausted: false });
+  });
+
+  it("starts the trial clock once when WhatsApp connects", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "trial-connect");
+    const initial = await source.owner.query(api.billing.overview, { now: Date.now() });
+    expect(initial).toMatchObject({ trialPendingActivation: true, trialEndsAt: Date.now() + 14 * 86_400_000 });
+    await harness.run((ctx) => ctx.db.patch(source.sessionId, { state: "pending" }));
+    vi.advanceTimersByTime(2 * 86_400_000);
+    const connectedAt = Date.now();
+    await harness.mutation(internal.foundation.updateSession, { sessionId: source.sessionId, generation: 1, state: "connected", health: true });
+    const started = await source.owner.query(api.billing.overview, { now: connectedAt });
+    expect(started).toMatchObject({ trialPendingActivation: false, trialEndsAt: connectedAt + 14 * 86_400_000, currentPeriodEnd: connectedAt + 14 * 86_400_000, aiAvailable: true });
+    vi.advanceTimersByTime(4 * 86_400_000);
+    await harness.mutation(internal.foundation.updateSession, { sessionId: source.sessionId, generation: 1, state: "connected", health: true });
+    expect(await source.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ trialEndsAt: connectedAt + 14 * 86_400_000, currentPeriodEnd: connectedAt + 14 * 86_400_000 });
+  });
+
+  it("keeps paid features active when the AI allowance is exhausted", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "allowance-separation");
+    await harness.mutation(internal.billing.prepareCheckout, { ownerId: "google:allowance-separation", reference: "px_allowance", plan: "growth", billingInterval: "monthly" });
+    await harness.mutation(internal.billing.reconcileVerifiedPayment, { reference: "px_allowance", amountKobo: BILLING_PLANS.growth.monthlyAmountKobo, currency: "NGN", paidAt: Date.now() });
+    const business = await harness.run((ctx) => ctx.db.get(source.businessId));
+    const access = await harness.run((ctx) => billingAccess(ctx, business!));
+    await harness.run((ctx) => ctx.db.insert("billingUsagePeriods", { businessId: source.businessId, periodStart: access.periodStart, periodEnd: access.periodEnd, metric: "assisted_conversation", quantity: access.assistedConversationLimit, updatedAt: Date.now() }));
+    expect(await harness.run((ctx) => billingAccess(ctx, business!))).toMatchObject({ canUsePaidFeatures: true, readOnly: false, aiAvailable: false, aiAllowanceExhausted: true, automation: true, assistedConversationsUsed: 1500, assistedConversationLimit: 1500 });
+    const chat = await conversation(harness, source.businessId, "exhausted");
+    expect(await harness.run((ctx) => reserveAssistedConversation(ctx, { business: business!, conversationId: chat }))).toBe(false);
+    expect(await source.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ canUsePaidFeatures: true, aiAvailable: false, aiAllowanceExhausted: true, readOnly: false, automation: true });
+  });
+
+  it("schedules a self-serve plan change at period end without charging or shortening access", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "scheduled-change");
+    const amountKobo = BILLING_PLANS.starter.monthlyAmountKobo;
+    await harness.mutation(internal.billing.prepareCheckout, { ownerId: "google:scheduled-change", reference: "px_scheduled", ...starterCheckout });
+    await harness.mutation(internal.billing.reconcileVerifiedPayment, { reference: "px_scheduled", amountKobo, currency: "NGN", paidAt: Date.now(), providerSubscriptionCode: "SUB_scheduled", providerEmailToken: "scheduled-token" });
+    const disable = vi.mocked(fetch).mockResolvedValue(Response.json({ status: true, data: {} }));
+    const before = await source.owner.query(api.billing.overview, { now: Date.now() });
+    expect(before).toMatchObject({ plan: "starter", status: "active", canSchedulePlanChange: true, scheduledChange: null, requiresPlanChangeSupport: true });
+    await source.owner.action(api.billing.schedulePlanChange, { plan: "growth", billingInterval: "monthly" });
+    expect(disable).toHaveBeenCalledTimes(1);
+    expect(disable).toHaveBeenCalledWith("https://api.paystack.co/subscription/disable", expect.objectContaining({ method: "POST", body: JSON.stringify({ code: "SUB_scheduled", token: "scheduled-token" }) }));
+    expect(await source.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "starter", status: "cancel_at_period_end", cancelAtPeriodEnd: true, readOnly: false, aiAvailable: true, canSchedulePlanChange: true, scheduledChange: { plan: "growth", billingInterval: "monthly", requestedAt: Date.now() } });
+    await source.owner.action(api.billing.schedulePlanChange, { plan: "growth", billingInterval: "monthly" });
+    expect(disable).toHaveBeenCalledTimes(1);
+    await source.owner.action(api.billing.cancelSubscription, {});
+    expect(disable).toHaveBeenCalledTimes(1);
+    expect(await source.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ scheduledChange: null, cancelAtPeriodEnd: true, status: "cancel_at_period_end" });
+    await source.owner.action(api.billing.schedulePlanChange, { plan: "growth", billingInterval: "monthly" });
+    expect(disable).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(before!.currentPeriodEnd! + 1);
+    const growthAmount = BILLING_PLANS.growth.monthlyAmountKobo;
+    expect(await harness.mutation(internal.billing.prepareCheckout, { ownerId: "google:scheduled-change", reference: "px_scheduled_growth", plan: "growth", billingInterval: "monthly" })).toEqual({ ready: true, providerPlanCode: "PLN_growth", pricing: { listAmountKobo: growthAmount, amountKobo: growthAmount, renewalAmountKobo: growthAmount } });
+    await harness.mutation(internal.billing.reconcileVerifiedPayment, { reference: "px_scheduled_growth", amountKobo: growthAmount, currency: "NGN", paidAt: Date.now(), providerPlanCode: "PLN_growth", providerSubscriptionCode: "SUB_scheduled_growth", providerEmailToken: "growth-token" });
+    const refreshed = await registeredGoogle(harness, "scheduled-change");
+    expect(await refreshed.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "growth", status: "active", scheduledChange: null, cancelAtPeriodEnd: false, amountKobo: growthAmount });
   });
 
   it("requires current billing terms before checkout eligibility", async () => {

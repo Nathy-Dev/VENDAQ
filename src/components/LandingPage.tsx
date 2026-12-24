@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { BILLING_PLAN_KEYS, BILLING_PLANS, type BillingInterval, type PublicBillingCatalog } from "../../convex/lib/billingCatalog";
-import { nairaFromKobo, planDescriptions, planFeatures } from "@/lib/plan-presentation";
+import { billingChargeNote, nairaFromKobo } from "@/lib/plan-presentation";
 import {
   ArrowRight, Boxes, CakeSlice, Check, ChevronDown, Clock3, House, ListFilter, Menu, MessageCircleMore,
   ShieldCheck, Shirt, Sparkles, Target,
@@ -40,6 +40,7 @@ const questions = [
   { question: "Can it understand Pidgin, voice notes, and images?", answer: "Pipelixr can work with English and Pidgin conversations, transcribe supported voice notes, and analyse supported product images and payment receipts. Unclear, unsupported, or sensitive cases can be held for review instead of forcing a confident reply." },
   { question: "How does the WhatsApp connection work?", answer: "Depending on what’s available in your workspace, you can connect an eligible WhatsApp Business app number through the official Meta Cloud API, or pair a number with Evolution Go using a QR or pairing code. Evolution Go is an unofficial provider: WhatsApp may restrict or ban the number, and you must accept that risk before pairing." },
   { question: "What counts as an AI-assisted customer chat?", answer: "A customer conversation counts once each usage period when Pipelixr assists it. Paid allowances reset monthly, including on annual plans. The free trial has a single allowance." },
+  { question: "When does the free trial start?", answer: "The trial clock starts when you connect WhatsApp or Pipelixr assists your first customer chat, whichever comes first. You can set up your workspace and add business details before then. A setup deadline applies so a trial can’t be saved indefinitely." },
   { question: "Can I control replies and customer data?", answer: "Yes. You choose where replies are allowed, can pause automation, and can review connection health. Your workspace shows its retention settings and privacy controls, including requests to delete a contact’s related workspace records." },
 ];
 
@@ -269,7 +270,7 @@ export default function LandingPage({ billing }: { billing: PublicBillingCatalog
             <div>
               <span className={styles.overline}>Simple, naira-first pricing</span>
               <h2 id="pricing-title">Start with the inbox you have. Scale when the conversations grow.</h2>
-              <p>{billing && trialDays > 0 ? `New workspaces start with a free ${trialDays}-day Growth trial, including ${billing.policy.trialChatLimit.toLocaleString("en-NG")} AI-assisted customer chats. No card and no automatic renewal.` : "You don’t need a card to create a workspace. Review your options before choosing a paid plan."}</p>
+              <p>{billing && trialDays > 0 ? `New workspaces start with a free ${trialDays}-day Growth trial, including ${billing.policy.trialChatLimit.toLocaleString("en-NG")} AI-assisted customer chats. The clock starts when you connect WhatsApp or assist your first chat. No card and no automatic renewal.` : "You don’t need a card to create a workspace. Review your options before choosing a paid plan."}</p>
             </div>
             {billing && <div className={styles.billingToggle} role="group" aria-label="Billing interval">
               <button type="button" aria-pressed={billingInterval === "monthly"} onClick={() => setBillingInterval("monthly")}>Monthly</button>
@@ -287,7 +288,7 @@ export default function LandingPage({ billing }: { billing: PublicBillingCatalog
                 <article className={`${styles.pricingCard} ${featured ? styles.featuredPlan : ""}`} key={planKey}>
                   {featured && trialDays > 0 && <span className={styles.popularLabel}>Try this plan free</span>}
                   <div className={styles.planTop}><h3>{name}</h3></div>
-                  <p className={styles.planDescription}>{planDescriptions[planKey]}</p>
+                  <p className={styles.planDescription}>{plan.content.description}</p>
                   <div className={styles.price}>
                     <strong>{price.enabled ? nairaFromKobo(amount) : planKey === "scale" ? "Talk to us" : "Not offered"}</strong>
                     {price.enabled && <span>/{billingInterval === "monthly" ? "month" : "year"}</span>}
@@ -296,14 +297,14 @@ export default function LandingPage({ billing }: { billing: PublicBillingCatalog
                   <div className={styles.planDivider} />
                   <strong className={styles.planAllowance}>{plan.benefits.assistedConversationLimit.toLocaleString("en-NG")} AI-assisted customer chats per month</strong>
                   <ul className={styles.planFeatures}>
-                    {planFeatures(plan.benefits).map((feature) => <li key={feature}><Check size={15} aria-hidden="true" />{feature}</li>)}
+                    {plan.content.highlights.map((feature) => <li key={feature}><Check size={15} aria-hidden="true" />{feature}</li>)}
                   </ul>
                   {!price.enabled && planKey === "scale" ? <a href={`mailto:${billing.policy.contactEmail}`} className={styles.planButton}>Ask about Scale <ArrowRight size={15} aria-hidden="true" /></a> : <Link className={`${styles.planButton} ${featured ? styles.planButtonFeatured : ""}`} href="/signup">{signupLabel} <ArrowRight size={15} aria-hidden="true" /></Link>}
                 </article>
               );
             })}
           </div> : <p className={styles.pricingFootnote}>Prices aren’t available right now. <Link href="/login">Sign in to check Billing</Link> or visit again shortly.</p>}
-          <p className={styles.pricingFootnote}>{billing && !billing.policy.checkoutEnabled ? "New online payments are paused. " : ""}Subscriptions renew until cancelled. Group and reply features depend on your WhatsApp provider and permissions. Paystack processes payments in Nigerian naira. <Link href="/legal/billing">Read the Billing and Refund Terms</Link>.</p>
+          <p className={styles.pricingFootnote}>{billing && !billing.policy.checkoutEnabled ? "New online payments are paused. " : ""}Subscriptions renew until cancelled. Group and reply features depend on your WhatsApp provider and permissions. Paystack processes payments in Nigerian naira. {billingChargeNote} <Link href="/legal/billing">Read the Billing and Refund Terms</Link>.</p>
         </section>
 
         <section id="safety" className={styles.controlSection} aria-labelledby="control-title">

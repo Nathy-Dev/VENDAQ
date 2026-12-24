@@ -10,7 +10,7 @@ import { connectionState, metaSyncState, pairingMethod, sessionDocument } from "
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { newTrial } from "./lib/billingSettings";
-import { workspaceIsReadOnly } from "./lib/billingAccess";
+import { activateTrialIfPending, workspaceIsReadOnly } from "./lib/billingAccess";
 import { recordBusinessActivity, recordConnectionTransition } from "./productAnalytics";
 
 // Signed Meta deliveries that matched no binding, or a binding that was not
@@ -318,6 +318,7 @@ export const updateSession = internalMutation({
       ...(args.state !== "pending" ? { qrCiphertext: undefined, qrExpiresAt: undefined, pairingCodeCiphertext: undefined, pairingCodeExpiresAt: undefined } : {}),
     });
     await ctx.db.patch(session.businessId, { whatsappStatus: args.state === "connected" ? "connected" : args.state === "error" ? "error" : args.state === "pending" ? "pending" : "disconnected" });
+    if (args.state === "connected") await activateTrialIfPending(ctx, session.businessId, now);
     if (session.state !== args.state || args.code) await recordConnectionTransition(ctx, { businessId: session.businessId, sessionId: session._id, previousState: session.state, currentState: args.state, code: args.code, at: now });
     return null;
   },

@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { BILLING_PLANS, DEFAULT_BILLING_POLICY, type PublicBillingCatalog } from "../convex/lib/billingCatalog";
+import { BILLING_PLANS, DEFAULT_BILLING_POLICY, defaultPlanContent, type PublicBillingCatalog } from "../convex/lib/billingCatalog";
 
 vi.mock("next-auth/react", () => ({
   signIn: vi.fn(),
@@ -15,7 +15,8 @@ import LandingPage from "../src/components/LandingPage";
 
 function plan(planKey: keyof typeof BILLING_PLANS, enabled = true) {
   const { monthlyAmountKobo, annualAmountKobo, assistedConversationLimit, automation, enabledGroupLimit } = BILLING_PLANS[planKey];
-  return { benefits: { assistedConversationLimit, automation, enabledGroupLimit }, prices: {
+  const benefits = { assistedConversationLimit, automation, enabledGroupLimit };
+  return { benefits, content: defaultPlanContent(planKey, benefits), prices: {
     monthly: { amountKobo: monthlyAmountKobo, enabled, available: enabled }, annual: { amountKobo: annualAmountKobo, enabled, available: enabled },
   } };
 }
@@ -74,8 +75,20 @@ describe("public UI", () => {
     expect(html).toContain("₦9,900");
     expect(html).toContain("₦24,900");
     expect(html).toContain("No card and no automatic renewal");
+    expect(html).toContain("The clock starts when you connect WhatsApp");
+    expect(html).toContain("One connected WhatsApp number");
     expect(html).not.toContain("Up to 3 WhatsApp numbers");
     expect(html).not.toContain("Most popular");
+  });
+
+  it("renders admin-managed plan presentation and full-charge clarity", () => {
+    const custom = structuredClone(billing);
+    custom.plans.growth.content = { description: "Custom wording for growing sellers.", highlights: ["Custom highlight one", "Custom highlight two"] };
+    const html = renderToStaticMarkup(<LandingPage billing={custom} />);
+    expect(html).toContain("Custom wording for growing sellers.");
+    expect(html).toContain("Custom highlight one");
+    expect(html).toContain("full charge in Nigerian naira");
+    expect(html).toContain("Any applicable tax is shown before you pay");
   });
 
   it("renders the published price and stops advertising disabled trials", () => {

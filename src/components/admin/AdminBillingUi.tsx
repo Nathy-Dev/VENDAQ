@@ -66,7 +66,7 @@ const billingErrors: Record<string, string> = {
   BILLING_DISPUTE_EXISTS: "This payment has a dispute. Review it under Payments first to avoid refunding twice.",
   BILLING_INVALID_COUPON: "Enter a code with 3–32 letters, numbers, or hyphens. Start with a letter or number.",
   BILLING_INVALID_EMAIL: "Enter a valid email address customers can use for billing help.",
-  BILLING_INVALID_VALUE: "Check the amounts, dates, and limits you entered. Use whole numbers for days, chats, and coupon uses.",
+  BILLING_INVALID_VALUE: "Check the amounts, dates, limits, and wording you entered. Plan descriptions need 10–200 characters and highlights need 1–8 unique lines of 3–120 characters.",
   BILLING_NOT_FOUND: "This record isn’t available. Return to the list and select it again.",
   BILLING_PLAN_MISMATCH: "Paystack couldn’t confirm this price. Nothing was published.",
   BILLING_PRICE_PREPARING: "This price is already being prepared. Wait a minute and try again.",
@@ -78,6 +78,8 @@ const billingErrors: Record<string, string> = {
   BILLING_TIMEOUT_NOT_CONFIGURED: "Paystack’s checkout time limit isn’t set. Ask your payment administrator to set it before opening checkout.",
   CHECKOUT_IN_PROGRESS: "This business has an open checkout. Check its status under Payments before changing access.",
   INVALID_REFERENCE: "Enter the payment reference exactly as it appears in Billing or on the Paystack receipt.",
+  PLAN_CHANGE_SAME_PLAN: "This business is already on that plan and billing period.",
+  PLAN_CHANGE_UNAVAILABLE: "This plan change isn’t available for the business’s current subscription.",
 };
 
 type Confirmation = {

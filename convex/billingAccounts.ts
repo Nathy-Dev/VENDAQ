@@ -38,12 +38,14 @@ export const details = query({
     const renews = subscriptionMayRenew(subscription);
     return {
       id: business._id, name: business.name, plan: access.plan, status: access.status, readOnly: access.readOnly,
+      aiAvailable: access.aiAvailable, aiAllowanceExhausted: access.aiAllowanceExhausted, trialPendingActivation: access.trialPendingActivation,
       assistedConversationLimit: access.assistedConversationLimit, assistedConversationsUsed: access.assistedConversationsUsed,
       currentPeriodEnd: subscription?.currentPeriodEnd ?? null, trialEndsAt: subscription?.trialEndsAt ?? null, graceEndsAt: subscription?.graceEndsAt ?? null,
       amountKobo: subscription?.amountKobo ?? 0, interval: subscription?.billingInterval ?? null, renews,
+      scheduledChange: subscription?.scheduledChange ?? null,
       canStopRenewal: renews && Boolean(subscription?.providerSubscriptionCode && subscription.providerEmailTokenCiphertext),
       canEmailCardLink: renews && Boolean(subscription?.providerSubscriptionCode),
-      canExtendTrial: Boolean(subscription?.trialStartedAt !== undefined && subscription.amountKobo === 0) && !grant && !checkout,
+      canExtendTrial: Boolean(subscription && subscription.amountKobo === 0 && subscription.trialEndsAt !== undefined) && !grant && !checkout,
       canGrantAccess: !checkout && (access.readOnly || Boolean(grant)) && !renews,
       complimentary: grant ? { plan: grant.plan, endsAt: grant.endsAt } : null, pendingReference: checkout?.reference ?? null,
       subscriptionId: subscription?._id ?? null, updatedAt: subscription?.updatedAt ?? 0,
@@ -79,7 +81,7 @@ export const changeAccess = mutation({
     } else {
       if (await openCheckout(ctx, business._id, now)) throw billingFailure("CHECKOUT_IN_PROGRESS");
       if (args.change === "extend_trial") {
-        if (!subscription || subscription.amountKobo > 0 || subscription.trialStartedAt === undefined || grant) throw billingFailure("BILLING_ACCESS_CHANGE_UNAVAILABLE");
+        if (!subscription || subscription.amountKobo > 0 || subscription.trialEndsAt === undefined || grant) throw billingFailure("BILLING_ACCESS_CHANGE_UNAVAILABLE");
         end = Math.max(subscription.trialEndsAt ?? now, now) + days * dayMs;
         if (end > now + 90 * dayMs) throw billingFailure("BILLING_INVALID_VALUE");
         await ctx.db.patch(subscription._id, { trialEndsAt: end, currentPeriodEnd: end, status: "trialing", updatedAt });

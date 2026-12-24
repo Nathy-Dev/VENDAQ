@@ -58,6 +58,29 @@ describe("admin billing controls", () => {
     vi.stubEnv("SITE_URL", "https://workspace.example.test");
   });
 
+  it("lets an operator update plan presentation without changing entitlements", async () => {
+    const harness = createHarness();
+    const operator = await admin(harness);
+    const seller = await tenant(harness, "plan-content");
+    const before = await operator.query(api.billingAdmin.settings, {});
+    expect(before.plans.find((row) => row.plan === "starter")?.content).toMatchObject({ revision: 0, description: "For sellers getting their inbox and follow-ups organized." });
+    await expect(seller.owner.mutation(api.billingAdmin.savePlanContent, { plan: "starter", revision: 0, content: { description: "Custom wording for starter sellers.", highlights: ["One connected WhatsApp number"] } })).rejects.toThrow("ADMIN_FORBIDDEN");
+    await expect(operator.mutation(api.billingAdmin.savePlanContent, { plan: "starter", revision: 0, content: { description: "short", highlights: ["One connected WhatsApp number"] } })).rejects.toThrow("BILLING_INVALID_VALUE");
+    await expect(operator.mutation(api.billingAdmin.savePlanContent, { plan: "starter", revision: 0, content: { description: "Valid custom wording for starter sellers.", highlights: ["Same line", "same line"] } })).rejects.toThrow("BILLING_INVALID_VALUE");
+    await operator.mutation(api.billingAdmin.savePlanContent, { plan: "starter", revision: 0, content: { description: "  Custom   wording for starter sellers.  ", highlights: [" One connected WhatsApp number ", "Lead capture and recorded orders"] } });
+    const catalog = await harness.query(api.billing.catalog, {});
+    expect(catalog.plans.starter.content).toEqual({ description: "Custom wording for starter sellers.", highlights: ["One connected WhatsApp number", "Lead capture and recorded orders"] });
+    expect(catalog.plans.starter.benefits).toMatchObject({ assistedConversationLimit: 300, automation: false, enabledGroupLimit: 0 });
+    const after = await operator.query(api.billingAdmin.settings, {});
+    expect(after.plans.find((row) => row.plan === "starter")?.content).toEqual({ description: "Custom wording for starter sellers.", highlights: ["One connected WhatsApp number", "Lead capture and recorded orders"], revision: 1 });
+    await expect(operator.mutation(api.billingAdmin.savePlanContent, { plan: "starter", revision: 0, content: { description: "Another custom wording for starter sellers.", highlights: ["One connected WhatsApp number"] } })).rejects.toThrow("BILLING_SETTINGS_CHANGED");
+    await operator.mutation(api.billingAdmin.savePlanContent, { plan: "starter", revision: 1, content: { description: "Custom wording for starter sellers.", highlights: ["One connected WhatsApp number", "Lead capture and recorded orders"] } });
+    expect((await operator.query(api.billingAdmin.settings, {})).plans.find((row) => row.plan === "starter")?.content.revision).toBe(1);
+    const history = await operator.query(api.billingAdmin.history, { paginationOpts: page });
+    expect(history.page[0]).toMatchObject({ label: "Updated plan presentation" });
+    expect(history.page[0].detail).toContain("Entitlements unchanged");
+  });
+
   it("publishes new prices and benefits without repricing existing checkout or renewing customers", async () => {
     const harness = createHarness();
     const seller = await tenant(harness, "published-old");

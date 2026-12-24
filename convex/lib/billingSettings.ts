@@ -1,7 +1,7 @@
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { amountFor, BILLING_INTERVALS, BILLING_PLAN_KEYS, BILLING_PLANS, DEFAULT_BILLING_POLICY, MAX_BILLING_AMOUNT_KOBO, MIN_BILLING_AMOUNT_KOBO, type BillingInterval, type BillingPlan, type CheckoutPricing, type PlanBenefits, type PublicBillingCatalog } from "./billingCatalog";
+import { amountFor, BILLING_INTERVALS, BILLING_PLAN_KEYS, BILLING_PLANS, DEFAULT_BILLING_POLICY, defaultPlanContent, MAX_BILLING_AMOUNT_KOBO, MIN_BILLING_AMOUNT_KOBO, type BillingInterval, type BillingPlan, type CheckoutPricing, type PlanBenefits, type PublicBillingCatalog } from "./billingCatalog";
 import { planCodeFor, siteUrl } from "./billingPlans";
 import { paystackConfigured } from "./paystack";
 
@@ -50,6 +50,15 @@ export async function benefitsFor(ctx: ReadCtx, plan: BillingPlan) {
   return (await benefitsRecord(ctx, plan))?.benefits ?? legacyBenefits(plan);
 }
 
+export function contentRecord(ctx: ReadCtx, plan: BillingPlan) {
+  return ctx.db.query("billingPlanContent").withIndex("by_plan", (index) => index.eq("plan", plan)).unique();
+}
+
+export async function contentFor(ctx: ReadCtx, plan: BillingPlan) {
+  const stored = await contentRecord(ctx, plan);
+  return stored?.content ?? defaultPlanContent(plan, await benefitsFor(ctx, plan));
+}
+
 export function priceRecord(ctx: ReadCtx, plan: BillingPlan, interval: BillingInterval) {
   return ctx.db.query("billingPrices").withIndex("by_plan_interval", (index) => index.eq("plan", plan).eq("billingInterval", interval)).unique();
 }
@@ -68,23 +77,27 @@ export async function catalogFor(ctx: ReadCtx): Promise<PublicBillingCatalog> {
   const policy = await billingPolicyFor(ctx);
   const canCheckout = billingProviderReady() && policy.checkoutEnabled;
   const plans = await Promise.all(BILLING_PLAN_KEYS.map(async (plan) => {
-    const [benefits, ...prices] = await Promise.all([benefitsFor(ctx, plan), ...BILLING_INTERVALS.map(async (interval) => {
+    const [benefits, storedContent, ...prices] = await Promise.all([benefitsFor(ctx, plan), contentRecord(ctx, plan), ...BILLING_INTERVALS.map(async (interval) => {
       const { amountKobo, enabled, providerPlanCode } = await priceFor(ctx, plan, interval);
       return { amountKobo, enabled, available: enabled && canCheckout && Boolean(providerPlanCode) };
     })] as const);
-    return [plan, { benefits, prices: { monthly: prices[0], annual: prices[1] } }] as const;
+    const content = storedContent?.content ?? defaultPlanContent(plan, benefits);
+    return [plan, { benefits, content, prices: { monthly: prices[0], annual: prices[1] } }] as const;
   }));
   return { policy, plans: { starter: plans[0][1], growth: plans[1][1], scale: plans[2][1] } };
 }
 
 export async function newTrial(ctx: ReadCtx, now: number) {
   const [policy, growth] = await Promise.all([billingPolicyFor(ctx), benefitsFor(ctx, "growth")]);
-  const trialEnd = now + policy.trialDays * dayMs;
+  // The trial clock starts when the seller connects WhatsApp or assists their
+  // first customer chat. Until then, trialEndsAt is the setup deadline, so a
+  // dormant signup cannot bank an unlimited free trial.
+  const setupDeadline = now + policy.trialDays * dayMs;
   return {
     provider: "paystack" as const, plan: "growth" as const, billingInterval: "monthly" as const,
     status: policy.trialDays > 0 ? "trialing" as const : "expired" as const,
-    currency: "NGN" as const, amountKobo: 0, trialStartedAt: policy.trialDays > 0 ? now : undefined,
-    trialEndsAt: policy.trialDays > 0 ? trialEnd : undefined, currentPeriodStart: now, currentPeriodEnd: trialEnd,
+    currency: "NGN" as const, amountKobo: 0,
+    trialEndsAt: policy.trialDays > 0 ? setupDeadline : undefined, currentPeriodStart: now, currentPeriodEnd: setupDeadline,
     benefits: { ...growth, assistedConversationLimit: policy.trialChatLimit }, cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
   };
 }

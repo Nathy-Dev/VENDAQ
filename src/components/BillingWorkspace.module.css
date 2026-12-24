@@ -3,6 +3,9 @@
 .notice { padding: 13px 15px; border: 1px solid #cde8da; border-radius: 9px; background: #f3fbf7; color: #216a49; font-size: 13px; }
 .warning { display: flex; gap: 12px; padding: 16px; border: 1px solid #edd7a8; border-radius: 10px; background: #fffaf0; color: #805b13; }
 .warning p { margin-top: 4px; font-size: 12px; line-height: 1.6; }
+.warning a { color: inherit; text-decoration: underline; }
+.taxNote { color: var(--dash-text-muted); font-size: 11px; line-height: 1.6; }
+.planHint { margin: 0; color: var(--dash-text-muted); font-size: 12px; line-height: 1.6; }
 .controls { display: flex; justify-content: center; }
 .checkoutDisclosure { display: grid; gap: 8px; padding: 17px 19px; border: 1px solid var(--dash-border); border-radius: 10px; background: #fff; }
 .checkoutDisclosure strong { font-size: 14px; }

@@ -25,11 +25,12 @@ function useBillingDraft<Fields extends object>(revision: number, saved: Fields)
 
 export function BillingPlans({ settings }: { settings: Settings }) {
   return <div className={styles.stack}>
-    <p className={styles.note}><CircleAlert size={16} aria-hidden="true" /><span>Changes apply to new orders. Existing subscriptions and checkouts keep their original price and benefits. Turn off online sales for a price to stop new purchases without cancelling customers.</span></p>
-    {settings.plans.map(({ plan, prices, revision }) => <BillingPanel key={plan} title={BILLING_PLANS[plan].name} description={plan === "scale" ? "Keep Scale sales-assisted, or publish a price to let customers buy it online." : undefined} icon={CreditCard}>
+    <p className={styles.note}><CircleAlert size={16} aria-hidden="true" /><span>Changes apply to new orders. Existing subscriptions and checkouts keep their original price and benefits. Turn off online sales for a price to stop new purchases without cancelling customers. Plan descriptions and highlights update immediately on the website and seller Billing without changing what a plan includes.</span></p>
+    {settings.plans.map(({ plan, prices, revision, content }) => <BillingPanel key={plan} title={BILLING_PLANS[plan].name} description={plan === "scale" ? "Keep Scale sales-assisted, or publish a price to let customers buy it online." : undefined} icon={CreditCard}>
       <div className={styles.grid}>
         {prices.map((price) => <PriceForm key={price.billingInterval} plan={plan} price={price} ready={settings.paymentConnectionReady} />)}
       </div>
+      <PlanContentForm plan={plan} content={content} />
       <BenefitsForm plan={plan} revision={revision} benefits={settings.catalog.plans[plan].benefits} />
     </BillingPanel>)}
   </div>;
@@ -61,6 +62,42 @@ function PriceForm({ plan, price, ready }: { plan: BillingPlan; price: Price; re
     </form>
     <BillingOperation operation={operation} />
   </section>;
+}
+
+function PlanContentForm({ plan, content }: { plan: BillingPlan; content: Settings["plans"][number]["content"] }) {
+  const save = useMutation(api.billingAdmin.savePlanContent);
+  const [{ description, highlights }, edit] = useBillingDraft(content.revision, { description: content.description, highlights: content.highlights.join("\n") });
+  const operation = useBillingOperation();
+  const cleanDescription = description.trim().replace(/\s+/g, " ");
+  const lines = highlights.split("\n").map((line) => line.trim().replace(/\s+/g, " ")).filter(Boolean);
+  const duplicate = new Set(lines.map((line) => line.toLowerCase())).size !== lines.length;
+  const descriptionValid = cleanDescription.length >= 10 && cleanDescription.length <= 200;
+  const highlightsValid = lines.length >= 1 && lines.length <= 8 && lines.every((line) => line.length >= 3 && line.length <= 120) && !duplicate;
+  const valid = descriptionValid && highlightsValid;
+  const dirty = cleanDescription !== content.description || lines.length !== content.highlights.length || lines.some((line, index) => line !== content.highlights[index]);
+  return <details className={styles.subcard}>
+    <summary><span>What this plan sells</span><ChevronDown size={16} aria-hidden="true" /></summary>
+    <form className={styles.form} onSubmit={(event) => {
+      event.preventDefault();
+      if (!valid || !dirty || operation.busy) return;
+      operation.confirm({ title: `Update ${BILLING_PLANS[plan].name} plan presentation?`, description: "Customers will see this wording on the website and seller Billing. Plan limits, prices, and existing subscriptions are not changed.", label: "Save plan presentation", run: async () => {
+        await save({ plan, revision: content.revision, content: { description: cleanDescription, highlights: lines } });
+        return "Plan presentation saved. It’s live on the website and seller Billing.";
+      } });
+    }}>
+      <label className={styles.field}>Plan description<textarea rows={3} maxLength={240} value={description} onChange={(event) => edit({ description: event.target.value })} placeholder="Tell customers who this plan is for." /><small>{cleanDescription.length}/200 characters. Shown under the plan name.</small></label>
+      {!descriptionValid && <small className={styles.fieldError}>Use 10–200 characters for the plan description.</small>}
+      <label className={styles.field}>Highlights (one per line)<textarea rows={5} maxLength={1200} value={highlights} onChange={(event) => edit({ highlights: event.target.value })} placeholder={"One connected WhatsApp number\nLead capture and recorded orders"} /><small>{lines.length}/8 highlights. Each line needs 3–120 characters and must be unique.</small></label>
+      {!highlightsValid && <small className={styles.fieldError}>Add 1–8 highlights, one per line. Each needs 3–120 characters and must be different.</small>}
+      <div className={styles.preview} aria-live="polite">
+        <strong>What customers will see</strong>
+        <p>{cleanDescription || "Plan description"}</p>
+        <ul>{lines.map((line, index) => <li key={`${line}-${index}`}>{line}</li>)}</ul>
+      </div>
+      <div><button className={styles.secondary} disabled={!valid || !dirty || operation.busy}>Review presentation</button></div>
+    </form>
+    <BillingOperation operation={operation} />
+  </details>;
 }
 
 function BenefitsForm({ plan, benefits, revision }: { plan: BillingPlan; benefits: PublicBillingCatalog["plans"][BillingPlan]["benefits"]; revision: number }) {

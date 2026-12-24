@@ -32,7 +32,7 @@ Start at `/admin/billing`:
 | To do this | Open |
 | --- | --- |
 | See billing health and open a business that needs attention | **Overview** |
-| Change what new customers pay or what a plan includes | **Plans & prices** |
+| Change what new customers pay, what a plan includes, or the wording shown under **What this plan sells** | **Plans & prices** |
 | Find a code, create a discount, pause or resume it, or edit its expiry and usage limit | **Coupons** |
 | Find a business, extend access, stop a renewal, or send a card-update email | **Customer billing** |
 | Check a payment, refund it, review an exception, or check a dispute | **Payments & refunds** |

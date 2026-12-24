@@ -2,7 +2,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { eventFields, sessionFields, supportCategory, supportSeverity, supportStatus } from "./lib/validators";
-import { billingBenefits, billingCouponMode, billingDiscountKind, billingInterval, billingPlan, billingPolicy, refundState } from "./lib/billingValidators";
+import { billingBenefits, billingCouponMode, billingDiscountKind, billingInterval, billingPlan, billingPlanContent, billingPolicy, refundState } from "./lib/billingValidators";
 import { catalogAvailability, catalogItemKind, catalogMedia, catalogQuoteMode, catalogVariant } from "./lib/catalog";
 
 export default defineSchema({
@@ -900,6 +900,9 @@ export default defineSchema({
   billingPlanBenefits: defineTable({
     plan: billingPlan, benefits: billingBenefits, revision: v.number(),
   }).index("by_plan", ["plan"]),
+  billingPlanContent: defineTable({
+    plan: billingPlan, content: billingPlanContent, revision: v.number(),
+  }).index("by_plan", ["plan"]),
   billingPrices: defineTable({
     plan: billingPlan, billingInterval, amountKobo: v.number(), enabled: v.boolean(), providerPlanCode: v.optional(v.string()), revision: v.number(),
   }).index("by_plan_interval", ["plan", "billingInterval"]),
@@ -940,6 +943,7 @@ export default defineSchema({
     currency: v.literal("NGN"),
     amountKobo: v.number(),
     benefits: v.optional(billingBenefits),
+    scheduledChange: v.optional(v.object({ plan: billingPlan, billingInterval, requestedAt: v.number() })),
     billingMode: v.optional(billingCouponMode),
     complimentary: v.optional(v.object({ plan: billingPlan, benefits: billingBenefits, startsAt: v.number(), endsAt: v.number() })),
     currentPeriodStart: v.optional(v.number()),

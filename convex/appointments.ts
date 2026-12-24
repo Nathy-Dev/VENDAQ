@@ -817,7 +817,7 @@ async function bookingGate(ctx: QueryCtx | MutationCtx, interactionId: Id<"inter
   if (!customer || customer.deletedAt !== undefined || customer.businessId !== business._id || customer.isGroup) return null;
   if (!conversation || conversation.businessId !== business._id || conversation.customerId !== customer._id) return null;
   const access = await billingAccess(ctx, business);
-  if (!access.canUsePaidFeatures || !access.automation) return null;
+  if (!access.aiAvailable || !access.automation) return null;
   const [services, availability, integration, session] = await Promise.all([
     ctx.db.query("bookingServices").withIndex("by_business_active", (builder) => builder.eq("businessId", business._id).eq("isActive", true)).take(50),
     ctx.db.query("bookingAvailability").withIndex("by_business", (builder) => builder.eq("businessId", business._id)).take(100),

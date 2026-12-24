@@ -8,6 +8,7 @@ import { decryptSecret, encryptSecret, randomToken, sha256 } from "./lib/crypto"
 import { text } from "./lib/events";
 import { exchangeMetaCode, graph, metaId, MetaError, metaSignupConfig, metaSignupConfigValidator, metaSubscriptionConfirmed, verifyMetaNumber, META_ACTIVATION_RECOVERY_MS, META_ATTEMPT_MS, META_DISCLOSURE, META_HEALTH_MS } from "./lib/meta";
 import { canChooseConnectionProvider, foundationPolicy } from "./lib/policy";
+import { activateTrialIfPending } from "./lib/billingAccess";
 import { connectionState } from "./lib/validators";
 
 const sessionArgs = { sessionId: v.id("whatsappSessions"), generation: v.number() };
@@ -112,10 +113,14 @@ async function activate(ctx: MutationCtx, args: { sessionId: Doc<"whatsappSessio
   const session = await ctx.db.get(args.sessionId);
   if (!session || session.provider !== "meta" || session.generation !== args.generation || !["pending", "connected"].includes(session.state)) return false;
   // Activation is idempotent so recovery and the browser callback can race.
-  if (session.state === "connected") return true;
+  if (session.state === "connected") {
+    await activateTrialIfPending(ctx, session.businessId);
+    return true;
+  }
   const now = Date.now();
   await ctx.db.patch(session._id, { state: "connected", operationLeaseUntil: undefined, updatedAt: now, lastError: undefined, lastHealthAt: now, nextHealthAt: now + META_HEALTH_MS });
   await ctx.db.patch(session.businessId, { whatsappStatus: "connected", whatsappMode: "official" });
+  await activateTrialIfPending(ctx, session.businessId, now);
   // Deliveries dropped before this binding went live are history once the
   // binding is live again; a stale count would tell a reconnected seller their
   // current messages are still being lost.

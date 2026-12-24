@@ -3,9 +3,9 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
 import { requireAdmin } from "./lib/adminAuthorization";
-import { BILLING_INTERVALS, BILLING_PLAN_KEYS, BILLING_PLANS, discountedAmount, type BillingInterval, type BillingPlan } from "./lib/billingCatalog";
-import { benefitsFor, benefitsRecord, billingAmount, billingFailure, billingInteger, billingPolicyFor, billingProviderReady, catalogFor, cleanCouponCode, couponByCode, policyRecord, priceFor, priceRecord, recordBillingChange } from "./lib/billingSettings";
-import { billingBenefits, billingCouponMode, billingDiscountKind, billingInterval, billingPlan, billingPolicy } from "./lib/billingValidators";
+import { BILLING_INTERVALS, BILLING_PLAN_KEYS, BILLING_PLANS, defaultPlanContent, discountedAmount, type BillingInterval, type BillingPlan, type PlanContent } from "./lib/billingCatalog";
+import { benefitsFor, benefitsRecord, billingAmount, billingFailure, billingInteger, billingPolicyFor, billingProviderReady, catalogFor, cleanCouponCode, contentRecord, couponByCode, policyRecord, priceFor, priceRecord, recordBillingChange } from "./lib/billingSettings";
+import { billingBenefits, billingCouponMode, billingDiscountKind, billingInterval, billingPlan, billingPlanContent, billingPolicy } from "./lib/billingValidators";
 import { paystackInterval, paystackPlanMatches, paystackRequest, paystackRequestTimeoutMs, providerObject } from "./lib/paystack";
 
 const priceFields = { plan: billingPlan, billingInterval, amountKobo: v.number(), enabled: v.boolean(), revision: v.number() };
@@ -21,11 +21,11 @@ export const settings = query({
     await requireAdmin(ctx);
     const [catalog, policy, plans] = await Promise.all([
       catalogFor(ctx), policyRecord(ctx), Promise.all(BILLING_PLAN_KEYS.map(async (plan) => {
-        const [benefits, ...prices] = await Promise.all([benefitsRecord(ctx, plan), ...BILLING_INTERVALS.map(async (interval) => {
+        const [benefits, content, ...prices] = await Promise.all([benefitsRecord(ctx, plan), contentRecord(ctx, plan), ...BILLING_INTERVALS.map(async (interval) => {
           const { amountKobo, enabled, revision, providerPlanCode } = await priceFor(ctx, plan, interval);
           return { billingInterval: interval, amountKobo, enabled, revision, connected: Boolean(providerPlanCode) };
         })] as const);
-        return { plan, revision: benefits?.revision ?? 0, prices };
+        return { plan, revision: benefits?.revision ?? 0, content: { ...(content?.content ?? defaultPlanContent(plan, benefits?.benefits ?? { assistedConversationLimit: BILLING_PLANS[plan].assistedConversationLimit, enabledGroupLimit: BILLING_PLANS[plan].enabledGroupLimit, automation: BILLING_PLANS[plan].automation })), revision: content?.revision ?? 0 }, prices };
       })),
     ]);
     return { catalog, policyRevision: policy?.revision ?? 0, plans, paymentConnectionReady: billingProviderReady(), paymentMode: process.env.PAYSTACK_SECRET_KEY?.startsWith("sk_live_") ? "live" as const : "test" as const };
@@ -76,6 +76,36 @@ export const saveBenefits = mutation({
     if (previous) await ctx.db.patch(previous._id, { benefits, revision: args.revision + 1 });
     else await ctx.db.insert("billingPlanBenefits", { plan: args.plan, benefits, revision: 1 });
     await recordBillingChange(ctx, actor.subject, "Updated plan benefits", `${BILLING_PLANS[args.plan].name}: ${before.assistedConversationLimit} → ${benefits.assistedConversationLimit} chats, ${before.enabledGroupLimit} → ${benefits.enabledGroupLimit} groups, automatic replies ${benefits.automation ? "on" : "off"}. New purchases only.`);
+    return null;
+  },
+});
+
+function cleanPlanContent(content: PlanContent): PlanContent {
+  const description = content.description.trim().replace(/\s+/g, " ");
+  if (description.length < 10 || description.length > 200) throw billingFailure("BILLING_INVALID_VALUE");
+  if (content.highlights.length < 1 || content.highlights.length > 8) throw billingFailure("BILLING_INVALID_VALUE");
+  const seen = new Set<string>();
+  const highlights = content.highlights.map((raw) => {
+    const value = raw.trim().replace(/\s+/g, " ");
+    if (value.length < 3 || value.length > 120 || seen.has(value.toLowerCase())) throw billingFailure("BILLING_INVALID_VALUE");
+    seen.add(value.toLowerCase());
+    return value;
+  });
+  return { description, highlights };
+}
+
+export const savePlanContent = mutation({
+  args: { plan: billingPlan, content: billingPlanContent, revision: v.number() },
+  handler: async (ctx, args) => {
+    const actor = await requireAdmin(ctx);
+    const previous = await contentRecord(ctx, args.plan);
+    if ((previous?.revision ?? 0) !== args.revision) throw billingFailure("BILLING_SETTINGS_CHANGED");
+    const content = cleanPlanContent(args.content);
+    const before = previous?.content ?? defaultPlanContent(args.plan, await benefitsFor(ctx, args.plan));
+    if (before.description === content.description && before.highlights.length === content.highlights.length && before.highlights.every((line, index) => line === content.highlights[index])) return null;
+    if (previous) await ctx.db.patch(previous._id, { content, revision: args.revision + 1 });
+    else await ctx.db.insert("billingPlanContent", { plan: args.plan, content, revision: 1 });
+    await recordBillingChange(ctx, actor.subject, "Updated plan presentation", `${BILLING_PLANS[args.plan].name}: "${content.description}" - ${content.highlights.length} highlight${content.highlights.length === 1 ? "" : "s"}. Live on the website and seller Billing. Entitlements unchanged.`);
     return null;
   },
 });

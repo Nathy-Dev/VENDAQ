@@ -38,7 +38,7 @@ async function sellerReplyTarget(ctx: QueryCtx | MutationCtx, business: Doc<"bus
   const inboundAt = conversation?.metaInboundAt;
   if (!conversation || conversation.businessId !== business._id || conversation.metaInboundGeneration !== binding.generation || !inboundAt || inboundAt <= Date.now() - META_SERVICE_WINDOW_MS || !await canSendServiceMessage(ctx, customer)) return null;
   const access = await billingAccess(ctx, business);
-  if (!access.canUsePaidFeatures || access.readOnly) return null;
+  if (!access.canUsePaidFeatures) return null;
   return { binding, conversation, expiresAt: inboundAt + META_SERVICE_WINDOW_MS };
 }
 
@@ -123,7 +123,7 @@ export const candidateForInteraction = internalQuery({
     const conversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
     if (!canProcessInboxMessage(business, interaction) || !customer || customer.deletedAt !== undefined || customer.businessId !== business._id || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId) return null;
     const access = await billingAccess(ctx, business);
-    if (!access.canUsePaidFeatures || !access.automation) return null;
+    if (!access.aiAvailable || !access.automation) return null;
     if (conversation && (conversation.businessId !== business._id || conversation.customerId !== customer._id)) return null;
     if (!metaCanReply(session, interaction, conversation, customer.phone)) return null;
     let systemPrompt = business.businessSystemPrompt?.trim() ?? "";
@@ -800,7 +800,7 @@ export const ownerRescueCandidate = internalQuery({
     const [business, customer, conversation, interaction] = await Promise.all([ctx.db.get(rescue.businessId), ctx.db.get(rescue.customerId), ctx.db.get(rescue.conversationId), ctx.db.get(rescue.interactionId)]);
     if (!interaction || !canProcessInboxMessage(business, interaction) || (business.killSwitch ?? true) || !(business.customerAutoReplyEnabled ?? false)) return null;
     const access = await billingAccess(ctx, business);
-    if (!access.canUsePaidFeatures || !access.automation) return null;
+    if (!access.aiAvailable || !access.automation) return null;
     const systemPrompt = business.businessSystemPrompt?.trim() ?? "";
     if (systemPrompt.length < BUSINESS_SYSTEM_PROMPT_MIN_LENGTH || !customer || customer.businessId !== business._id || customer.isGroup || customer.deletedAt !== undefined) return null;
     if (!conversation || conversation.businessId !== business._id || conversation.customerId !== customer._id || interaction.businessId !== business._id || interaction.customerId !== customer._id || interaction.conversationId !== conversation._id || interaction.role !== "customer") return null;
@@ -829,7 +829,7 @@ export const reserveOwnerRescue = internalMutation({
     const [business, customer, interaction] = await Promise.all([ctx.db.get(rescue.businessId), ctx.db.get(rescue.customerId), ctx.db.get(rescue.interactionId)]);
     if (!interaction || !canProcessInboxMessage(business, interaction) || (business.killSwitch ?? true) || !(business.customerAutoReplyEnabled ?? false) || (business.businessSystemPrompt?.trim().length ?? 0) < BUSINESS_SYSTEM_PROMPT_MIN_LENGTH) return null;
     const access = await billingAccess(ctx, business);
-    if (!access.canUsePaidFeatures || !access.automation) return null;
+    if (!access.aiAvailable || !access.automation) return null;
     if (!customer || customer.businessId !== business._id || customer.isGroup || customer.deletedAt !== undefined || interaction.businessId !== business._id || interaction.customerId !== customer._id || interaction.role !== "customer" || !interaction.sessionId) return null;
     const session = await ctx.db.get(interaction.sessionId);
     if (!session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId) return null;
@@ -857,7 +857,7 @@ export const prepareOwnerRescue = internalAction({
   handler: async (ctx, args) => {
     const current = await ctx.runQuery(internal.assistantReply.ownerRescueCandidate, args);
     if (!current) {
-      await ctx.runMutation(internal.assistantReply.releaseOwnerRescue, { rescueId: args.rescueId, message: "Pipelixr did not send this answer because WhatsApp or customer-reply authorization is not ready. Reply directly in WhatsApp." });
+      await ctx.runMutation(internal.assistantReply.releaseOwnerRescue, { rescueId: args.rescueId, message: "Pipelixr did not send this answer because your plan allowance, WhatsApp connection, or customer-reply authorization is not ready. Reply directly in WhatsApp." });
       return null;
     }
     try {

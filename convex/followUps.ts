@@ -96,6 +96,7 @@ export async function automaticDeliveryCheck(ctx: QueryCtx | MutationCtx, task: 
   if (!session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId) return { ok: false, reason: "NOT_CONNECTED" };
   const access = await billingAccess(ctx, business);
   if (!access.canUsePaidFeatures || !access.automation) return { ok: false, reason: "BILLING_PAUSED" };
+  if (!access.aiAvailable) return { ok: false, reason: "AI_ALLOWANCE_EXHAUSTED" };
   // The live policy, not the snapshot taken at scheduling time: quiet-hour and
   // working-hour changes must take effect for pending follow-ups too, which is
   // what the settings screen promises. The snapshot stays on the task for audit.

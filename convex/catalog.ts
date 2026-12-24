@@ -373,7 +373,7 @@ export const turnCandidate = internalQuery({
     if (!customer || customer.deletedAt !== undefined || customer.businessId !== business._id || customer.isGroup) return null;
     if (!conversation || conversation.businessId !== business._id || conversation.customerId !== customer._id) return null;
     const access = await billingAccess(ctx, business);
-    if (!access.canUsePaidFeatures || !access.automation) return null;
+    if (!access.aiAvailable || !access.automation) return null;
     const items = await ctx.db.query("catalogItems")
       .withIndex("by_business_active_sort", (builder) => builder.eq("businessId", business._id).eq("isActive", true))
       .order("asc")

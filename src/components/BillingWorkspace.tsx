@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, CreditCard } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { BILLING_PLAN_KEYS, BILLING_PLANS, type BillingInterval, type BillingPlan, type CheckoutPricing } from "../../convex/lib/billingCatalog";
-import { nairaFromKobo, planDescriptions, planFeatures } from "@/lib/plan-presentation";
+import { billingChargeNote, nairaFromKobo } from "@/lib/plan-presentation";
 import { convexErrorCode } from "@/lib/convex-errors";
 import { billingSupportHref } from "@/lib/workspace-ui";
 import { PageHeader, Panel, Pill, Segmented, Stat, StatGrid, buttonClass } from "./dashboard-ui";
@@ -26,6 +26,14 @@ const couponMessages: Record<string, string> = {
   BILLING_UNAVAILABLE: "This billing option isn’t available online right now.",
 };
 
+const planChangeMessages: Record<string, string> = {
+  PLAN_CHANGE_SAME_PLAN: "You’re already on this plan for that billing period. Choose another plan or billing period.",
+  PLAN_CHANGE_UNAVAILABLE: "This change isn’t available for your current subscription. Your plan stays as it is.",
+  BILLING_PROVIDER_SYNC_PENDING: "Paystack hasn’t confirmed your subscription details yet. Try again shortly. Nothing was changed.",
+  BILLING_UNAVAILABLE: "This plan isn’t available online right now.",
+  CHECKOUT_IN_PROGRESS: "An earlier checkout is still open. Check its payment status first.",
+};
+
 export default function BillingWorkspace({ timezone }: { timezone: string }) {
   const [billingNow, setBillingNow] = useState(() => Date.now());
   const overview = useQuery(api.billing.overview, { now: billingNow });
@@ -33,6 +41,7 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
   const acceptLegal = useMutation(api.compliance.acceptLegal);
   const verifyCheckout = useAction(api.billing.verifyCheckout);
   const cancelSubscription = useAction(api.billing.cancelSubscription);
+  const schedulePlanChange = useAction(api.billing.schedulePlanChange);
   const searchParams = useSearchParams();
   const reference = searchParams.get("reference") ?? searchParams.get("trxref");
   const checkedReference = useRef<string | null>(null);
@@ -43,12 +52,14 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
   const [selectedPlan, setSelectedPlan] = useState<BillingPlan | null>(null);
   const [couponInput, setCouponInput] = useState("");
   const [couponCode, setCouponCode] = useState("");
-  const [busy, setBusy] = useState<"checkout" | "cancel" | "verify" | null>(null);
+  const [busy, setBusy] = useState<"checkout" | "cancel" | "verify" | "schedule" | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [checkoutFeedback, setCheckoutFeedback] = useState<Feedback>(null);
   const [acceptedPricing, setAcceptedPricing] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmSchedule, setConfirmSchedule] = useState<{ plan: BillingPlan; billingInterval: BillingInterval } | null>(null);
   const couponPreview = useQuery(api.billing.previewCheckout, selectedPlan && couponCode ? { plan: selectedPlan, billingInterval: interval, couponCode } : "skip");
+  const date = (value: number | null) => value ? new Intl.DateTimeFormat("en-NG", { dateStyle: "medium", timeZone: timezone }).format(value) : "—";
 
   useEffect(() => {
     const timer = window.setInterval(() => setBillingNow(Date.now()), 60_000);
@@ -116,7 +127,10 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
     if (operation.current) return;
     operation.current = true;
     setBusy("cancel"); setFeedback(null);
-    try { await cancelSubscription({}); setFeedback({ text: "Renewal cancelled. Any remaining paid access lasts through the current period." }); }
+    try {
+      await cancelSubscription({});
+      setFeedback({ text: overview?.scheduledChange ? "Renewal cancelled and your scheduled plan change was cleared. Any remaining paid access lasts through the current period." : "Renewal cancelled. Any remaining paid access lasts through the current period." });
+    }
     catch { setFeedback({ text: "We couldn’t confirm cancellation. Please contact support before your next renewal date.", error: true }); }
     finally { operation.current = false; setConfirmCancel(false); setBusy(null); }
   }
@@ -124,8 +138,8 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
   if (overview === undefined) return <p className={styles.loading} role="status">Loading billing…</p>;
   if (!overview) return <Panel title="Billing isn’t available" description="Create a business workspace before choosing a plan." action={<Link className={buttonClass.primary} href="/onboarding">Set up workspace</Link>}><p>No payment has been started.</p></Panel>;
 
-  const date = (value: number | null) => value ? new Intl.DateTimeFormat("en-NG", { dateStyle: "medium", timeZone: timezone }).format(value) : "—";
   const currentLabel = overview.plan === "trial" ? "Growth trial" : overview.status === "trialing" && overview.readOnly || overview.plan === "none" ? "No active plan" : overview.plan[0].toUpperCase() + overview.plan.slice(1);
+  const trialSetup = overview.status === "trialing" && overview.trialPendingActivation;
   const periodEnd = overview.status === "past_due" ? overview.graceEndsAt : overview.status === "trialing" ? overview.trialEndsAt : overview.currentPeriodEnd;
   const priceHint = overview.amountKobo > 0 && overview.billingInterval && overview.status !== "complimentary" ? `${nairaFromKobo(overview.amountKobo)}${overview.prepaid ? " paid · no automatic renewal" : ` / ${overview.billingInterval === "monthly" ? "month" : "year"}`}` : undefined;
   const pending = overview.checkout;
@@ -139,17 +153,42 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
   const billingAccepted = approval !== null && acceptedPricing === approval;
   const showReview = canStartCheckout && selectedPrice?.enabled && overview.catalog.policy.checkoutEnabled;
   const periodLabel = interval === "annual" ? "year" : "month";
+  const usagePercent = overview.assistedConversationLimit > 0 ? overview.assistedConversationsUsed / overview.assistedConversationLimit : 0;
+  const nearAiLimit = !overview.readOnly && overview.aiAvailable && usagePercent >= 0.8;
+  const scheduled = overview.scheduledChange;
+  const scheduledPlan = scheduled ? overview.catalog.plans[scheduled.plan] : null;
+  const scheduledPrice = scheduledPlan && scheduled ? scheduledPlan.prices[scheduled.billingInterval] : null;
+  const scheduledPriceText = scheduled && scheduledPrice?.enabled ? `${nairaFromKobo(scheduledPrice.amountKobo)}/${scheduled.billingInterval === "monthly" ? "month" : "year"}` : "the price shown at checkout";
+  const scheduleTargetPrice = confirmSchedule ? overview.catalog.plans[confirmSchedule.plan].prices[confirmSchedule.billingInterval] : null;
+  const scheduleDescription = confirmSchedule ? `Your current plan stays active until ${date(overview.currentPeriodEnd)}. ${overview.prepaid ? "Your prepaid period won’t renew automatically." : overview.cancelAtPeriodEnd ? "Automatic renewal is already off." : "We’ll stop automatic renewal of your current plan."} After that date, choose ${BILLING_PLANS[confirmSchedule.plan].name}${scheduleTargetPrice?.enabled ? ` and pay ${nairaFromKobo(scheduleTargetPrice.amountKobo)}/${confirmSchedule.billingInterval === "monthly" ? "month" : "year"}` : ""} to continue. No charge happens today.` : "";
+  const scheduledEndsAt = overview.currentPeriodEnd;
+
+  async function scheduleChange(plan: BillingPlan, billingInterval: BillingInterval) {
+    if (operation.current) return;
+    operation.current = true;
+    setBusy("schedule"); setFeedback(null);
+    try {
+      await schedulePlanChange({ plan, billingInterval });
+      setFeedback({ text: `Plan change scheduled. Your current access stays active until ${date(scheduledEndsAt)}. ${overview?.prepaid ? "Your prepaid period won’t renew automatically." : "Automatic renewal is off."} Choose ${BILLING_PLANS[plan].name} after that date to continue.` });
+    } catch (error) {
+      const code = convexErrorCode(error);
+      setFeedback({ error: true, text: (code && planChangeMessages[code]) || "We couldn’t schedule the plan change. Check your current plan and try again." });
+    } finally { operation.current = false; setConfirmSchedule(null); setBusy(null); }
+  }
 
   return <div className={styles.page}>
     <PageHeader eyebrow="Workspace" title="Billing" description="Manage your subscription, usage, and renewal. Paystack processes all charges in Nigerian naira." actions={<Link href={billingSupportHref} className={buttonClass.secondary}>Billing help</Link>} />
     <Notice feedback={feedback} />
     {!showReview && <Notice feedback={checkoutFeedback} />}
-    {overview.readOnly && <div className={styles.warning}><div><strong>Your workspace is read-only.</strong><p>Your existing records remain available. A paid plan restores access to sales actions. If automation was paused, review your settings before turning it on.</p></div></div>}
+    {overview.readOnly && <div className={styles.warning}><div><strong>Your workspace is read-only.</strong><p>Your existing records remain available. A paid plan restores access to sales actions and AI features. If automation was paused, review your settings before turning it on.</p></div></div>}
+    {trialSetup && <div className={styles.warning} role="status"><div><strong>Your free trial hasn’t started yet.</strong><p>It begins when you <Link href="/onboarding/connect">connect WhatsApp</Link> or Pipelixr assists your first customer chat. Complete setup by {date(overview.trialEndsAt)} to keep your trial.</p></div></div>}
+    {nearAiLimit && <div className={styles.warning} role="status"><div><strong>You’re close to your AI allowance.</strong><p>{overview.assistedConversationsUsed} of {overview.assistedConversationLimit} AI-assisted chats used this period. AI replies, automation, and analysis pause at the limit; manual replies, records, and settings stay available.</p></div></div>}
+    {overview.aiAllowanceExhausted && <div className={styles.warning} role="status"><div><strong>AI assistance is paused for this period.</strong><p>You’ve used all {overview.assistedConversationLimit} AI-assisted chats. AI replies, automation, and analysis resume {date(overview.usagePeriodEnd)}. Your workspace stays available for manual replies, records, and settings.</p></div></div>}
     <StatGrid>
       <Stat label="Current plan" value={currentLabel} hint={priceHint ? `${statuses[overview.status] ?? overview.status} · ${priceHint}` : overview.readOnly ? "Read-only" : statuses[overview.status]} icon={CreditCard} tone={overview.readOnly ? "warning" : "positive"} />
-      <Stat label="AI-assisted customer chats" value={`${overview.assistedConversationsUsed} / ${overview.assistedConversationLimit}`} hint={overview.plan === "trial" ? "Across the whole trial" : `Usage resets ${date(overview.usagePeriodEnd)}`} />
-      <Stat label={overview.status === "past_due" ? "Time to pay ends" : overview.status === "trialing" ? "Trial ends" : overview.status === "complimentary" ? "Complimentary access ends" : overview.cancelAtPeriodEnd || overview.prepaid ? "Paid access ends" : "Billing period ends"} value={date(periodEnd)} />
-      <Stat label="AI assistance" value={overview.readOnly ? "Paused" : overview.canUsePaidFeatures ? "Available" : "Allowance used"} hint={overview.automation && !overview.readOnly ? "Automation requires an authorized connection" : undefined} />
+      <Stat label="AI-assisted customer chats" value={`${overview.assistedConversationsUsed} / ${overview.assistedConversationLimit}`} hint={trialSetup ? "Trial starts when WhatsApp connects or the first chat is assisted" : overview.plan === "trial" ? "Across the whole trial" : `Usage resets ${date(overview.usagePeriodEnd)}`} />
+      <Stat label={overview.status === "past_due" ? "Time to pay ends" : overview.status === "trialing" ? trialSetup ? "Trial setup deadline" : "Trial ends" : overview.status === "complimentary" ? "Complimentary access ends" : overview.cancelAtPeriodEnd || overview.prepaid ? "Paid access ends" : "Billing period ends"} value={date(periodEnd)} />
+      <Stat label="AI assistance" value={overview.readOnly ? "Paused" : overview.aiAllowanceExhausted ? "Allowance used" : "Available"} hint={overview.readOnly ? "Reactivate a plan to restore AI features" : overview.aiAllowanceExhausted ? `Resets ${date(overview.usagePeriodEnd)}` : overview.automation ? "Automation is on where authorized" : "Manual seller actions stay available"} />
     </StatGrid>
 
     {paymentReference && <Panel title={pending?.state === "initializing" ? "Preparing your checkout" : "Review your payment"} description={pending ? `${BILLING_PLANS[pending.plan].name} · ${nairaFromKobo(pending.amountKobo)} · ${pending.prepaid ? "One-time payment" : pending.billingInterval === "monthly" ? "Monthly subscription" : "Annual subscription"}. Check this payment before starting another.` : "Checking an existing reference will not charge you."}>
@@ -160,18 +199,39 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
       </div>
     </Panel>}
 
-    {overview.requiresPlanChangeSupport ? <Panel title="Need a different plan?" description="You can choose another plan after your current paid access ends. Billing support can help you avoid overlapping payments." action={<Link href={billingSupportHref} className={buttonClass.secondary}>Get help changing plans</Link>}><p>{overview.prepaid ? "Your prepaid period won’t renew automatically." : "If you don’t want your current subscription to renew, cancel renewal below."}</p></Panel> : !overview.catalog.policy.checkoutEnabled ? <Notice feedback={{ text: "New online payments are paused. You can still manage your current subscription or contact billing support." }} /> : !overview.checkoutOptions.length && <Notice feedback={{ text: "Standard online checkout isn’t available right now. If you were given a coupon, select its plan and check the code." }} />}
+    {scheduled && <Panel title={overview.canSchedulePlanChange ? "Plan change scheduled" : "Your scheduled plan"} description={`${BILLING_PLANS[scheduled.plan].name} · ${scheduled.billingInterval === "annual" ? "Annual" : "Monthly"} · ${overview.canSchedulePlanChange ? `starts ${date(overview.currentPeriodEnd)}` : `ready since ${date(overview.currentPeriodEnd)}`}`} action={!overview.canSchedulePlanChange && canStartCheckout && scheduledPrice?.enabled && overview.catalog.policy.checkoutEnabled ? <button type="button" className={buttonClass.primary} disabled={busy !== null} onClick={() => { setInterval(scheduled.billingInterval); review(scheduled.plan); }}>Continue with {BILLING_PLANS[scheduled.plan].name}</button> : !overview.canSchedulePlanChange ? <Link href={billingSupportHref} className={buttonClass.secondary}>Get billing help</Link> : undefined}>
+      {overview.canSchedulePlanChange ? <p>Automatic renewal is off. No charge happens today or at period end. Your current access stays active until {date(overview.currentPeriodEnd)}. After that date, return here and choose {BILLING_PLANS[scheduled.plan].name} to pay {scheduledPriceText} and continue. You can pick a different plan below until then.</p> : <p>No payment was taken automatically. Choose {BILLING_PLANS[scheduled.plan].name} to continue; the price shown at checkout applies.</p>}
+    </Panel>}
+    {overview.requiresPlanChangeSupport && !overview.canSchedulePlanChange && <Panel title="Need a different plan?" description="You can choose another plan after your current paid access ends. Billing support can help you avoid overlapping payments." action={<Link href={billingSupportHref} className={buttonClass.secondary}>Get help changing plans</Link>}><p>{overview.prepaid ? "Your prepaid period won’t renew automatically." : "If you don’t want your current subscription to renew, cancel renewal below."}</p></Panel>}
+    {overview.canSchedulePlanChange && !scheduled && overview.catalog.policy.checkoutEnabled && overview.checkoutOptions.length > 0 && <Notice feedback={{ text: `You can switch plans now for the end of your current paid period (${date(overview.currentPeriodEnd)}). We’ll stop automatic renewal and keep your access until then. No charge today.` }} />}
+    {!overview.catalog.policy.checkoutEnabled && <Notice feedback={{ text: "New online payments are paused. You can still manage your current subscription or contact billing support." }} />}
+    {!overview.requiresPlanChangeSupport && overview.catalog.policy.checkoutEnabled && !overview.checkoutOptions.length && <Notice feedback={{ text: "Standard online checkout isn’t available right now. If you were given a coupon, select its plan and check the code." }} />}
 
     <div className={styles.controls}><Segmented value={interval} onChange={(value) => { if (!busy) { setInterval(value); review(null); } }} label="Billing interval" options={[{ value: "monthly", label: "Monthly" }, { value: "annual", label: "Annual" }]} /></div>
     <div className={styles.planGrid}>
       {BILLING_PLAN_KEYS.map((planKey) => {
         const plan = BILLING_PLANS[planKey];
-        const { benefits, prices } = overview.catalog.plans[planKey];
+        const { benefits, content, prices } = overview.catalog.plans[planKey];
         const price = prices[interval];
-        return <Panel key={planKey} className={planKey === "growth" ? styles.featured : undefined} title={plan.name} description={planDescriptions[planKey]} action={overview.plan === planKey && !overview.readOnly ? <Pill tone="positive">Current plan</Pill> : undefined}>
+        const isCurrent = overview.plan === planKey && !overview.readOnly;
+        const scheduledThis = scheduled?.plan === planKey && scheduled.billingInterval === interval;
+        const samePlanInterval = overview.plan === planKey && overview.billingInterval === interval;
+        const canPickForLater = overview.canSchedulePlanChange && price.enabled && overview.catalog.policy.checkoutEnabled;
+        const pill = scheduledThis ? <Pill tone={overview.canSchedulePlanChange ? "info" : "positive"}>{overview.canSchedulePlanChange ? "Scheduled" : "Scheduled plan"}</Pill> : isCurrent ? <Pill tone="positive">Current plan</Pill> : undefined;
+        let action: ReactNode = null;
+        if (overview.canSchedulePlanChange) {
+          if (scheduledThis) action = <button type="button" className={buttonClass.secondary} disabled>Switches at period end</button>;
+          else if (canPickForLater) {
+            if (samePlanInterval && overview.status === "active" && !scheduled) action = <p className={styles.planHint}>Your current plan. Choose another plan or billing period to schedule a change.</p>;
+            else action = <button type="button" className={buttonClass.secondary} onClick={() => setConfirmSchedule({ plan: planKey, billingInterval: interval })} disabled={busy !== null}>{samePlanInterval ? "Keep this plan at period end" : "Choose at period end"}</button>;
+          } else action = !price.enabled && planKey === "scale" ? <a href={`mailto:${overview.catalog.policy.contactEmail}`} className={buttonClass.secondary}>Ask about Scale</a> : <p className={styles.planHint}>Not offered online right now.</p>;
+        } else if (canStartCheckout && price.enabled && overview.catalog.policy.checkoutEnabled) {
+          action = <button type="button" className={selectedPlan === planKey ? buttonClass.secondary : buttonClass.primary} aria-expanded={selectedPlan === planKey} onClick={(event) => { reviewTrigger.current = event.currentTarget; review(selectedPlan === planKey ? null : planKey); }} disabled={busy !== null}>{`Review ${plan.name}`}</button>;
+        } else if (!price.enabled && planKey === "scale") action = <a href={`mailto:${overview.catalog.policy.contactEmail}`} className={buttonClass.secondary}>Ask about Scale</a>;
+        return <Panel key={planKey} className={planKey === "growth" ? styles.featured : undefined} title={plan.name} description={content.description} action={pill}>
           <div className={styles.price}>{price.enabled ? <>{nairaFromKobo(price.amountKobo)}<span>/{periodLabel}</span></> : planKey === "scale" ? "Talk to us" : "Not offered"}</div>
-          <ul className={styles.features}><li><Check size={15} aria-hidden="true" />{benefits.assistedConversationLimit.toLocaleString("en-NG")} AI-assisted customer chats per month</li>{planFeatures(benefits).map((feature) => <li key={feature}><Check size={15} aria-hidden="true" />{feature}</li>)}</ul>
-          {canStartCheckout && price.enabled && overview.catalog.policy.checkoutEnabled ? <button type="button" className={selectedPlan === planKey ? buttonClass.secondary : buttonClass.primary} aria-expanded={selectedPlan === planKey} onClick={(event) => { reviewTrigger.current = event.currentTarget; review(selectedPlan === planKey ? null : planKey); }} disabled={busy !== null}>{`Review ${plan.name}`}</button> : !price.enabled && planKey === "scale" ? <a href={`mailto:${overview.catalog.policy.contactEmail}`} className={buttonClass.secondary}>Ask about Scale</a> : null}
+          <ul className={styles.features}><li><Check size={15} aria-hidden="true" />{benefits.assistedConversationLimit.toLocaleString("en-NG")} AI-assisted customer chats per month</li>{content.highlights.map((feature) => <li key={feature}><Check size={15} aria-hidden="true" />{feature}</li>)}</ul>
+          {action}
         </Panel>;
       })}
     </div>
@@ -190,6 +250,7 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
           {pricing.listAmountKobo > pricing.amountKobo && <div><span>Coupon savings</span><strong>{nairaFromKobo(pricing.listAmountKobo - pricing.amountKobo)}</strong></div>}
           <div><span>Automatic renewal</span><strong>{pricing.renewalAmountKobo === null ? `No · one prepaid ${periodLabel}` : `${nairaFromKobo(pricing.renewalAmountKobo)} every ${periodLabel} until cancelled`}</strong></div>
         </div>}
+        {pricing && !changedCouponInput && <p className={styles.taxNote}>{billingChargeNote}</p>}
         {!selectedPrice?.available && !hasCoupon && <p>Use an eligible coupon or contact billing support. The regular price can’t be paid online right now.</p>}
         <label><input type="checkbox" checked={billingAccepted} disabled={busy !== null || approval === null} onChange={(event) => setAcceptedPricing(event.target.checked ? approval : null)} /><span>I accept the <Link href="/legal/billing" target="_blank" rel="noopener">Billing and Refund Terms (opens in a new tab)</Link> and the payment shown above.</span></label>
         <div className={styles.paymentActions}><button type="button" className={buttonClass.primary} disabled={busy !== null || !billingAccepted} onClick={() => { if (pricing && approval !== null) void checkout(selectedPlan, pricing, approval); }}>{busy === "checkout" ? "Opening secure checkout…" : "Continue to Paystack"}</button></div>
@@ -199,6 +260,7 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
     {overview.renewalSyncPending && <Panel title="Renewal details aren’t ready" description="Your payment is recorded, but we haven’t confirmed the subscription details needed to cancel online." action={<Link href={billingSupportHref} className={buttonClass.secondary}>Get billing help</Link>}><p>If you want to stop your next renewal, contact billing support. Renewal has not been cancelled.</p></Panel>}
     {overview.canCancel && <section className={styles.manage}><div><strong>Cancel renewal</strong><p>This stops future charges. Any remaining paid access lasts through {date(overview.currentPeriodEnd)}.</p></div><button type="button" className={buttonClass.danger} onClick={() => setConfirmCancel(true)} disabled={busy !== null}>Cancel renewal</button></section>}
     <ConfirmDialog open={confirmCancel} onClose={() => setConfirmCancel(false)} onConfirm={() => void cancel()} title="Cancel your renewal?" description="This stops future subscription charges. Your current paid access is not refunded and lasts until the end of the paid period." confirmLabel="Confirm cancellation" busy={busy === "cancel"} />
+    <ConfirmDialog open={Boolean(confirmSchedule)} onClose={() => { if (busy !== "schedule") setConfirmSchedule(null); }} onConfirm={() => { if (confirmSchedule) void scheduleChange(confirmSchedule.plan, confirmSchedule.billingInterval); }} title={confirmSchedule ? `Switch to ${BILLING_PLANS[confirmSchedule.plan].name} at period end?` : "Schedule plan change"} description={scheduleDescription} confirmLabel="Schedule change" busy={busy === "schedule"} danger={false} />
     <PaymentHistory timezone={timezone} />
     <p className={styles.finePrint}><Link href="/legal/billing">Billing and Refund Terms</Link> · <Link href={billingSupportHref}>Contact billing support</Link> · <a href={`mailto:${overview.catalog.policy.contactEmail}`}>Email billing</a></p>
   </div>;

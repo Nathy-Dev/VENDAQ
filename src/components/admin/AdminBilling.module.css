@@ -35,6 +35,7 @@
 .preview { padding: 13px 14px; border: 1px solid var(--a-accent-border); border-radius: 12px; background: var(--a-accent-soft); display: grid; gap: 4px; }
 .preview strong { color: var(--a-accent-strong); font-size: 12px; text-transform: uppercase; letter-spacing: .07em; }
 .preview p { color: var(--a-text); font-size: 13.5px; font-weight: 550; }
+.preview ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; color: var(--a-text); font-size: 13px; line-height: 1.45; }
 .note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--a-warn-border); border-radius: 12px; background: var(--a-warn-soft); color: var(--a-warn); font-size: 13px; line-height: 1.5; font-weight: 550; }
 .note svg { flex: none; margin-top: 2px; }
 .note span { color: var(--a-warn); }

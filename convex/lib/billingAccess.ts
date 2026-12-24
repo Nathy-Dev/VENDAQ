@@ -1,6 +1,7 @@
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { annualUsageWindow, BILLING_PLANS, TRIAL_ASSISTED_CONVERSATIONS, monthWindow, type BillingPlan } from "./billingPlans";
+import { billingPolicyFor } from "./billingSettings";
 
 type DbCtx = Pick<QueryCtx, "db"> | Pick<MutationCtx, "db">;
 
@@ -21,12 +22,18 @@ export function complimentaryAccess(subscription: Doc<"businessSubscriptions"> |
 export type BillingAccess = {
   plan: BillingPlan | "trial" | "none";
   status: string;
+  /** The subscription is active (trial, paid, grace, or grant). Independent of AI usage. */
   canUsePaidFeatures: boolean;
   readOnly: boolean;
+  /** AI drafting/automation can run: active and below the assisted-chat allowance. */
+  aiAvailable: boolean;
+  aiAllowanceExhausted: boolean;
   assistedConversationLimit: number;
   assistedConversationsUsed: number;
   enabledGroupLimit: number;
+  /** Plan entitlement for automatic replies, gated by active access. */
   automation: boolean;
+  trialPendingActivation: boolean;
   periodStart: number;
   periodEnd: number;
   trialEndsAt: number | null;
@@ -62,22 +69,26 @@ export async function billingAccess(ctx: DbCtx, business: Doc<"businesses">, now
   const window = usageWindow(subscription, now);
   const usage = await ctx.db.query("billingUsagePeriods").withIndex("by_business_metric_period", (q) => q.eq("businessId", business._id).eq("metric", "assisted_conversation").eq("periodStart", window.start)).unique();
   const used = usage?.quantity ?? 0;
-  if (!subscription) return { plan: "none", status: "inactive", canUsePaidFeatures: false, readOnly: true, assistedConversationLimit: 0, assistedConversationsUsed: used, enabledGroupLimit: 0, automation: false, periodStart: window.start, periodEnd: window.end, trialEndsAt: null, graceEndsAt: null };
+  if (!subscription) return { plan: "none", status: "inactive", canUsePaidFeatures: false, readOnly: true, aiAvailable: false, aiAllowanceExhausted: false, assistedConversationLimit: 0, assistedConversationsUsed: used, enabledGroupLimit: 0, automation: false, trialPendingActivation: false, periodStart: window.start, periodEnd: window.end, trialEndsAt: null, graceEndsAt: null };
 
   const { trialActive, readOnly } = subscriptionAccess(subscription, now);
   const grant = complimentaryAccess(subscription, now);
   const entitlement = grant?.benefits ?? subscription.benefits ?? BILLING_PLANS[subscription.plan];
   const limit = trialActive && !grant && !subscription.benefits ? TRIAL_ASSISTED_CONVERSATIONS : entitlement.assistedConversationLimit;
-  const canUsePaidFeatures = !readOnly && used < limit;
+  const active = !readOnly;
+  const aiAvailable = active && used < limit;
   return {
     plan: grant?.plan ?? (trialActive ? "trial" : subscription.plan),
     status: grant ? "complimentary" : subscription.status,
-    canUsePaidFeatures,
+    canUsePaidFeatures: active,
     readOnly,
+    aiAvailable,
+    aiAllowanceExhausted: active && !aiAvailable,
     assistedConversationLimit: limit,
     assistedConversationsUsed: used,
     enabledGroupLimit: entitlement.enabledGroupLimit,
-    automation: entitlement.automation,
+    automation: active && entitlement.automation,
+    trialPendingActivation: trialActive && !grant && subscription.trialStartedAt === undefined,
     periodStart: window.start,
     periodEnd: window.end,
     trialEndsAt: trialActive && !grant ? subscription.trialEndsAt ?? null : null,
@@ -85,10 +96,28 @@ export async function billingAccess(ctx: DbCtx, business: Doc<"businesses">, now
   };
 }
 
+/**
+ * Starts the trial clock on the first meaningful activation: a connected
+ * WhatsApp session or the first AI-assisted conversation. The setup deadline
+ * stored in trialEndsAt prevents dormant signups from starting a trial months
+ * later.
+ */
+export async function activateTrialIfPending(ctx: MutationCtx, businessId: Id<"businesses">, now = Date.now()) {
+  const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (q) => q.eq("businessId", businessId)).unique();
+  if (!subscription || subscription.status !== "trialing" || subscription.amountKobo > 0 || subscription.trialStartedAt !== undefined) return false;
+  if ((subscription.trialEndsAt ?? 0) <= now) return false;
+  const policy = await billingPolicyFor(ctx);
+  if (policy.trialDays <= 0) return false;
+  const trialEnd = now + policy.trialDays * 86_400_000;
+  await ctx.db.patch(subscription._id, { trialStartedAt: now, trialEndsAt: trialEnd, currentPeriodStart: now, currentPeriodEnd: trialEnd, updatedAt: now });
+  return true;
+}
+
 export async function reserveAssistedConversation(ctx: MutationCtx, args: { business: Doc<"businesses">; conversationId: Id<"conversations">; now?: number }): Promise<boolean> {
   const now = args.now ?? Date.now();
+  await activateTrialIfPending(ctx, args.business._id, now);
   const access = await billingAccess(ctx, args.business, now);
-  if (!access.canUsePaidFeatures) return false;
+  if (!access.aiAvailable) return false;
   const existing = await ctx.db.query("billingUsageConversations").withIndex("by_business_period_conversation", (q) => q.eq("businessId", args.business._id).eq("periodStart", access.periodStart).eq("conversationId", args.conversationId)).unique();
   if (existing) return true;
   if (access.assistedConversationsUsed >= access.assistedConversationLimit) return false;

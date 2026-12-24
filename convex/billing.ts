@@ -4,8 +4,8 @@ import { internal } from "./_generated/api";
 import { requireIdentity } from "./lib/authorization";
 import { billingAccess, complimentaryAccess, openCheckout, subscriptionMayRenew } from "./lib/billingAccess";
 import { periodEndFrom, siteUrl } from "./lib/billingPlans";
-import { BILLING_INTERVALS, BILLING_PLAN_KEYS, type CheckoutPricing } from "./lib/billingCatalog";
-import { benefitsFor, billingFailure, billingPolicyFor, catalogFor, checkoutOffer, recordBillingChange, settleCoupon } from "./lib/billingSettings";
+import { BILLING_INTERVALS, BILLING_PLAN_KEYS, type BillingInterval, type BillingPlan, type CheckoutPricing } from "./lib/billingCatalog";
+import { benefitsFor, billingFailure, billingPolicyFor, billingProviderReady, catalogFor, checkoutOffer, priceFor, recordBillingChange, settleCoupon } from "./lib/billingSettings";
 import { billingInterval, billingPlan, checkoutPricing } from "./lib/billingValidators";
 import { requireAdmin, requireRecentBillingAdmin } from "./lib/adminAuthorization";
 import { decryptSecret, encryptSecret, identityDigest, sha256 } from "./lib/crypto";
@@ -42,6 +42,16 @@ function requiresPlanChangeSupport(subscription: Doc<"businessSubscriptions"> | 
     subscriptionMayRenew(subscription) ||
     (subscription.currentPeriodEnd ?? 0) > now || subscription.status === "past_due" && (subscription.graceEndsAt ?? 0) > now
   ));
+}
+
+function planChangeUnavailable(subscription: Doc<"businessSubscriptions">, now: number) {
+  return subscription.amountKobo <= 0 || !["active", "cancel_at_period_end"].includes(subscription.status) || (subscription.currentPeriodEnd ?? 0) <= now;
+}
+
+async function planChangeTarget(ctx: QueryCtx | MutationCtx, plan: BillingPlan, billingInterval: BillingInterval) {
+  const [policy, price] = await Promise.all([billingPolicyFor(ctx), priceFor(ctx, plan, billingInterval)]);
+  if (!policy.checkoutEnabled || !price.enabled || !price.providerPlanCode || !billingProviderReady()) throw billingFailure("BILLING_UNAVAILABLE");
+  return price;
 }
 
 function cleanEmail(identity: { email?: string }): string {
@@ -90,17 +100,21 @@ export const overview = query({
     // This timestamp only controls the reactive display. All mutations,
     // dispatches, quotas, and sweeps independently use trusted server time.
     const displayNow = Number.isFinite(args.now) && args.now > 0 ? args.now : 0;
-    const [access, intent, publicCatalog] = await Promise.all([billingAccess(ctx, business, displayNow), openCheckout(ctx, business._id, displayNow || Date.now()), catalogFor(ctx)]);
-    const grant = complimentaryAccess(subscription, displayNow || Date.now());
+    const now = displayNow || Date.now();
+    const [access, intent, publicCatalog] = await Promise.all([billingAccess(ctx, business, displayNow), openCheckout(ctx, business._id, now), catalogFor(ctx)]);
+    const grant = complimentaryAccess(subscription, now);
     const prepaid = subscription?.billingMode === "prepaid";
+    const canSchedulePlanChange = Boolean(subscription && !planChangeUnavailable(subscription, now));
     return {
       businessId: business._id, plan: access.plan, status: access.status, billingInterval: subscription?.billingInterval ?? null, amountKobo: subscription?.amountKobo ?? 0,
-      readOnly: access.readOnly, canUsePaidFeatures: access.canUsePaidFeatures, automation: access.automation, assistedConversationsUsed: access.assistedConversationsUsed,
+      readOnly: access.readOnly, canUsePaidFeatures: access.canUsePaidFeatures, aiAvailable: access.aiAvailable, aiAllowanceExhausted: access.aiAllowanceExhausted,
+      trialPendingActivation: access.trialPendingActivation, automation: access.automation, assistedConversationsUsed: access.assistedConversationsUsed,
       assistedConversationLimit: access.assistedConversationLimit, enabledGroupLimit: access.enabledGroupLimit, currentPeriodEnd: grant?.endsAt ?? subscription?.currentPeriodEnd ?? null,
       trialEndsAt: access.trialEndsAt, graceEndsAt: access.graceEndsAt, usagePeriodEnd: access.readOnly ? null : access.periodEnd, cancelAtPeriodEnd: subscription?.cancelAtPeriodEnd ?? false,
+      scheduledChange: subscription?.scheduledChange ?? null, canSchedulePlanChange,
       canCancel: Boolean(subscriptionMayRenew(subscription) && subscription?.providerSubscriptionCode && subscription.providerEmailTokenCiphertext),
       renewalSyncPending: subscriptionMayRenew(subscription) && (!subscription?.providerSubscriptionCode || !subscription.providerEmailTokenCiphertext),
-      requiresPlanChangeSupport: requiresPlanChangeSupport(subscription, displayNow || Date.now()), prepaid, catalog: publicCatalog,
+      requiresPlanChangeSupport: requiresPlanChangeSupport(subscription, now), prepaid, catalog: publicCatalog,
       checkoutOptions: BILLING_PLAN_KEYS.flatMap((plan) => BILLING_INTERVALS.filter((interval) => publicCatalog.plans[plan].prices[interval].available).map((billingInterval) => ({ plan, billingInterval }))),
       checkout: intent && (intent.state === "initializing" || intent.state === "pending") ? { reference: intent.reference, plan: intent.plan, billingInterval: intent.billingInterval, amountKobo: intent.amountKobo, prepaid: intent.billingMode === "prepaid", state: intent.state, authorizationUrl: paystackCheckoutUrl(intent.authorizationUrl), expiresAt: intent.expiresAt } : null,
     };
@@ -208,12 +222,12 @@ export const checkoutLegalAccepted = internalQuery({
 
 export const accessForOwner = internalQuery({
   args: { ownerId: v.string() },
-  returns: v.union(v.null(), v.object({ canUsePaidFeatures: v.boolean(), automation: v.boolean() })),
+  returns: v.union(v.null(), v.object({ canUsePaidFeatures: v.boolean(), aiAvailable: v.boolean(), automation: v.boolean() })),
   handler: async (ctx, args) => {
     const business = await ctx.db.query("businesses").withIndex("by_owner", (q) => q.eq("ownerId", args.ownerId)).unique();
     if (!business || business.foundationVersion !== 1) return null;
     const access = await billingAccess(ctx, business);
-    return { canUsePaidFeatures: access.canUsePaidFeatures, automation: access.automation };
+    return { canUsePaidFeatures: access.canUsePaidFeatures, aiAvailable: access.aiAvailable, automation: access.automation };
   },
 });
 
@@ -252,7 +266,7 @@ async function applySuccessfulPayment(ctx: MutationCtx, intent: Doc<"billingChec
   await settleCoupon(ctx, intent, true);
   await ctx.db.insert("billingPayments", { businessId: intent.businessId, provider: "paystack", reference: facts.reference, providerTransactionId: facts.transactionId, amountKobo: facts.amountKobo, currency: "NGN", status: "success", channel: facts.channel, couponCode: intent.couponCode, paidAt: facts.paidAt, createdAt: Date.now() });
   const periodStart = facts.paidAt;
-  const patch = { provider: "paystack" as const, plan: intent.plan, billingInterval: intent.billingInterval, status: "active" as const, providerPlanCode: intent.providerPlanCode, providerCustomerCode: facts.providerCustomerCode, providerSubscriptionCode, providerEmailTokenCiphertext: emailTokenCiphertext, providerBindingKey, currency: "NGN" as const, amountKobo: intent.amountKobo, benefits: intent.benefits, billingMode: intent.billingMode, complimentary: undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEndFrom(periodStart, intent.billingInterval), graceEndsAt: undefined, cancelAtPeriodEnd: false, cancelledAt: undefined, lastPaymentAt: facts.paidAt, updatedAt: Date.now() };
+  const patch = { provider: "paystack" as const, plan: intent.plan, billingInterval: intent.billingInterval, status: "active" as const, providerPlanCode: intent.providerPlanCode, providerCustomerCode: facts.providerCustomerCode, providerSubscriptionCode, providerEmailTokenCiphertext: emailTokenCiphertext, providerBindingKey, currency: "NGN" as const, amountKobo: intent.amountKobo, benefits: intent.benefits, billingMode: intent.billingMode, complimentary: undefined, scheduledChange: undefined, trialStartedAt: undefined, trialEndsAt: undefined, currentPeriodStart: periodStart, currentPeriodEnd: periodEndFrom(periodStart, intent.billingInterval), graceEndsAt: undefined, cancelAtPeriodEnd: false, cancelledAt: undefined, lastPaymentAt: facts.paidAt, updatedAt: Date.now() };
   if (existing) await ctx.db.patch(existing._id, patch);
   else await ctx.db.insert("businessSubscriptions", { businessId: intent.businessId, ...patch, createdAt: Date.now() });
   if (deferred) await finishDeferredBinding(ctx, deferred, { businessId: intent.businessId });
@@ -391,22 +405,47 @@ export const cancellationDetails = internalQuery({
 });
 
 export const markCancellation = internalMutation({
-  args: { subscriptionId: v.id("businessSubscriptions"), subscriptionCode: v.string(), actor: v.optional(v.string()) },
+  args: { subscriptionId: v.id("businessSubscriptions"), subscriptionCode: v.string(), actor: v.optional(v.string()), clearScheduledChange: v.optional(v.boolean()) },
   returns: v.boolean(),
   handler: async (ctx, args) => {
     const subscription = await ctx.db.get(args.subscriptionId);
     if (subscription?.providerSubscriptionCode !== args.subscriptionCode) return false;
+    const now = Date.now();
+    const patch: Partial<Doc<"businessSubscriptions">> = { updatedAt: now };
+    let changed = false;
+    let clearedSchedule = false;
     if (!subscription.cancelAtPeriodEnd) {
-      const now = Date.now();
-      await ctx.db.patch(subscription._id, { status: (subscription.currentPeriodEnd ?? 0) > now ? "cancel_at_period_end" : "cancelled", cancelAtPeriodEnd: true, cancelledAt: now, updatedAt: now });
+      patch.status = (subscription.currentPeriodEnd ?? 0) > now ? "cancel_at_period_end" : "cancelled";
+      patch.cancelAtPeriodEnd = true;
+      patch.cancelledAt = now;
+      changed = true;
     }
-    if (args.actor) await recordBillingChange(ctx, args.actor, "Stopped automatic renewal", "The current paid period was not refunded or shortened.", subscription.businessId);
+    if (args.clearScheduledChange && subscription.scheduledChange) {
+      patch.scheduledChange = undefined;
+      clearedSchedule = true;
+      changed = true;
+    }
+    if (changed) await ctx.db.patch(subscription._id, patch);
+    if (args.actor) await recordBillingChange(ctx, args.actor, clearedSchedule ? "Stopped automatic renewal and cleared a scheduled plan change" : "Stopped automatic renewal", "The current paid period was not refunded or shortened.", subscription.businessId);
+    return true;
+  },
+});
+
+export const clearScheduledChangeForOwner = internalMutation({
+  args: { ownerId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const business = await ctx.db.query("businesses").withIndex("by_owner", (q) => q.eq("ownerId", args.ownerId)).unique();
+    if (!business || business.foundationVersion !== 1) return false;
+    const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (q) => q.eq("businessId", business._id)).unique();
+    if (!subscription?.scheduledChange) return false;
+    await ctx.db.patch(subscription._id, { scheduledChange: undefined, updatedAt: Date.now() });
     return true;
   },
 });
 
 export const cancelPaystackRenewal = internalAction({
-  args: { subscriptionId: v.id("businessSubscriptions"), businessId: v.id("businesses"), subscriptionCode: v.string(), emailTokenCiphertext: v.string(), actor: v.optional(v.string()) },
+  args: { subscriptionId: v.id("businessSubscriptions"), businessId: v.id("businesses"), subscriptionCode: v.string(), emailTokenCiphertext: v.string(), actor: v.optional(v.string()), clearScheduledChange: v.optional(v.boolean()) },
   returns: v.null(),
   handler: async (ctx, details) => {
     const emailToken = await decryptSecret(details.emailTokenCiphertext, `billing:${details.businessId}:paystack-email-token`);
@@ -418,7 +457,7 @@ export const cancelPaystackRenewal = internalAction({
         if (remote.subscription_code !== details.subscriptionCode || !["non-renewing", "cancelled", "completed"].includes(String(remote.status))) throw error;
       } catch { throw error; }
     }
-    if (!await ctx.runMutation(internal.billing.markCancellation, { subscriptionId: details.subscriptionId, subscriptionCode: details.subscriptionCode, actor: details.actor })) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
+    if (!await ctx.runMutation(internal.billing.markCancellation, { subscriptionId: details.subscriptionId, subscriptionCode: details.subscriptionCode, actor: details.actor, clearScheduledChange: details.clearScheduledChange })) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
     return null;
   },
 });
@@ -432,7 +471,72 @@ export const cancelSubscription = action({
     if (!details) throw new ConvexError({ code: "BILLING_PROVIDER_SYNC_PENDING" });
     const { alreadyCancelled, ...target } = details;
     if (!alreadyCancelled) await ctx.runAction(internal.billing.cancelPaystackRenewal, target);
+    await ctx.runMutation(internal.billing.clearScheduledChangeForOwner, { ownerId: identity.subject });
     return { cancelAtPeriodEnd: true };
+  },
+});
+
+export const planChangeDetails = internalQuery({
+  args: { ownerId: v.string(), ...checkoutOption },
+  returns: v.union(v.null(), v.object({
+    subscriptionId: v.id("businessSubscriptions"), businessId: v.id("businesses"),
+    subscriptionCode: v.optional(v.string()), emailTokenCiphertext: v.optional(v.string()),
+    requiresRenewalDisable: v.boolean(), alreadyScheduled: v.boolean(),
+  })),
+  handler: async (ctx, args) => {
+    const business = await ctx.db.query("businesses").withIndex("by_owner", (q) => q.eq("ownerId", args.ownerId)).unique();
+    if (!business || business.foundationVersion !== 1) return null;
+    const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (q) => q.eq("businessId", business._id)).unique();
+    const now = Date.now();
+    if (!subscription || planChangeUnavailable(subscription, now)) throw billingFailure("PLAN_CHANGE_UNAVAILABLE");
+    await planChangeTarget(ctx, args.plan, args.billingInterval);
+    const samePlan = subscription.plan === args.plan && subscription.billingInterval === args.billingInterval;
+    if (samePlan && subscriptionMayRenew(subscription) && !subscription.scheduledChange) throw billingFailure("PLAN_CHANGE_SAME_PLAN");
+    const alreadyScheduled = subscription.scheduledChange?.plan === args.plan && subscription.scheduledChange.billingInterval === args.billingInterval;
+    const requiresRenewalDisable = subscriptionMayRenew(subscription);
+    if (requiresRenewalDisable && (!subscription.providerSubscriptionCode || !subscription.providerEmailTokenCiphertext)) throw billingFailure("BILLING_PROVIDER_SYNC_PENDING");
+    return {
+      subscriptionId: subscription._id, businessId: business._id,
+      subscriptionCode: subscription.providerSubscriptionCode, emailTokenCiphertext: subscription.providerEmailTokenCiphertext,
+      requiresRenewalDisable, alreadyScheduled,
+    };
+  },
+});
+
+export const commitScheduledChange = internalMutation({
+  args: { ownerId: v.string(), ...checkoutOption },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const business = await ctx.db.query("businesses").withIndex("by_owner", (q) => q.eq("ownerId", args.ownerId)).unique();
+    if (!business || business.foundationVersion !== 1) throw billingFailure("BUSINESS_REQUIRED");
+    const subscription = await ctx.db.query("businessSubscriptions").withIndex("by_business", (q) => q.eq("businessId", business._id)).unique();
+    const now = Date.now();
+    if (!subscription || planChangeUnavailable(subscription, now)) throw billingFailure("PLAN_CHANGE_UNAVAILABLE");
+    await planChangeTarget(ctx, args.plan, args.billingInterval);
+    if (subscription.plan === args.plan && subscription.billingInterval === args.billingInterval && subscriptionMayRenew(subscription) && !subscription.scheduledChange) throw billingFailure("PLAN_CHANGE_SAME_PLAN");
+    if (subscription.scheduledChange?.plan === args.plan && subscription.scheduledChange.billingInterval === args.billingInterval) return null;
+    await ctx.db.patch(subscription._id, { scheduledChange: { plan: args.plan, billingInterval: args.billingInterval, requestedAt: now }, updatedAt: now });
+    return null;
+  },
+});
+
+export const schedulePlanChange = action({
+  args: checkoutOption,
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const identity = await requireIdentity(ctx);
+    const details = await ctx.runQuery(internal.billing.planChangeDetails, { ownerId: identity.subject, ...args });
+    if (!details) throw billingFailure("BUSINESS_REQUIRED");
+    if (details.alreadyScheduled) return null;
+    if (details.requiresRenewalDisable) {
+      if (!details.subscriptionCode || !details.emailTokenCiphertext) throw billingFailure("BILLING_PROVIDER_SYNC_PENDING");
+      await ctx.runAction(internal.billing.cancelPaystackRenewal, {
+        subscriptionId: details.subscriptionId, businessId: details.businessId,
+        subscriptionCode: details.subscriptionCode, emailTokenCiphertext: details.emailTokenCiphertext,
+      });
+    }
+    await ctx.runMutation(internal.billing.commitScheduledChange, { ownerId: identity.subject, ...args });
+    return null;
   },
 });
 

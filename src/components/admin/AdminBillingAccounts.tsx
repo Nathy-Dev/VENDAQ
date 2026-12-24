@@ -54,10 +54,12 @@ function AccountDetails({ account, onPayments, verify }: { account: Account; onP
     <BillingPanel title={account.name} description="These controls apply only to this business. Nothing here creates a charge on a customer’s behalf." icon={Building2}>
       <dl className={styles.summary}>
         <div><dt>Plan</dt><dd>{plan}</dd></div>
-        <div><dt>Status</dt><dd>{account.readOnly && account.status === "trialing" ? "Trial ended" : statusLabel(account.status)}</dd></div>
-        <div><dt>{account.status === "past_due" ? "Time to pay ends" : "Current access ends"}</dt><dd>{end ? billingDate.format(end) : "—"}</dd></div>
+        <div><dt>Status</dt><dd>{account.readOnly && account.status === "trialing" ? "Trial ended" : account.trialPendingActivation ? "Trial not started" : statusLabel(account.status)}</dd></div>
+        <div><dt>{account.status === "past_due" ? "Time to pay ends" : account.trialPendingActivation ? "Trial setup deadline" : "Current access ends"}</dt><dd>{end ? billingDate.format(end) : "—"}</dd></div>
         <div><dt>Automatic renewal</dt><dd>{account.renews ? `${money(account.amountKobo)} · ${account.interval && intervalNames[account.interval]}` : "Off"}</dd></div>
+        {account.scheduledChange && <div><dt>Scheduled plan</dt><dd>{BILLING_PLANS[account.scheduledChange.plan].name} · {intervalNames[account.scheduledChange.billingInterval]} · starts {account.currentPeriodEnd ? billingDate.format(account.currentPeriodEnd) : "at period end"}</dd></div>}
         <div><dt>AI-assisted chats</dt><dd>{account.assistedConversationsUsed.toLocaleString("en-NG")} / {account.assistedConversationLimit.toLocaleString("en-NG")}</dd></div>
+        <div><dt>AI assistance</dt><dd>{account.readOnly ? "Paused" : account.aiAllowanceExhausted ? "Allowance used" : "Available"}</dd></div>
       </dl>
       <div className={styles.usageBar} aria-hidden="true"><i style={{ width: `${usage}%` }} /></div>
       <div className={styles.actions}>
