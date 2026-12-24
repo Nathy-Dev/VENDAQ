@@ -304,7 +304,10 @@ export const createCheckout = action({
     if (!prepared.ready) throw new ConvexError({ code: prepared.code });
     const { providerPlanCode, pricing: { amountKobo } } = prepared;
     try {
-      const [planPayload, timeoutSeconds] = await Promise.all([providerPlanCode ? paystackRequest(`/plan/${encodeURIComponent(providerPlanCode)}`) : null, fetchCheckoutTimeout()]);
+      // Check the processor-wide timeout first so a missing configuration fails
+      // fast without leaving a second provider request in flight.
+      const timeoutSeconds = await fetchCheckoutTimeout();
+      const planPayload = providerPlanCode ? await paystackRequest(`/plan/${encodeURIComponent(providerPlanCode)}`) : null;
       if (providerPlanCode && !paystackPlanMatches(providerObject(planPayload?.data), providerPlanCode, amountKobo, args.billingInterval)) throw new ConvexError({ code: "BILLING_PLAN_MISMATCH" });
       if (!await ctx.runMutation(internal.billing.updateCheckout, { reference, state: "pending", timeoutSeconds })) throw new ConvexError({ code: "BILLING_UNAVAILABLE" });
       const payload = await paystackRequest("/transaction/initialize", { method: "POST", body: { email, amount: amountKobo, currency: "NGN", ...(providerPlanCode ? { plan: providerPlanCode } : {}), channels: ["card"], reference, callback_url: `${siteUrl()}/billing?reference=${encodeURIComponent(reference)}`, metadata: { product: "pipelixr", checkout_reference: reference } } });

@@ -182,6 +182,20 @@ describe("production billing", () => {
     expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "trial", checkout: null });
   });
 
+  it("requires a configured Paystack checkout timeout before opening a payment", async () => {
+    const seller = await tenant(createHarness(), "checkout-timeout-missing");
+    await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
+    const request = vi.mocked(fetch);
+    request.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/integration/payment_session_timeout") return Response.json({ status: true, data: { payment_session_timeout: 0 } });
+      throw new Error("UNEXPECTED_PROVIDER_REQUEST");
+    });
+    await expect(seller.owner.action(api.billing.createCheckout, starterCheckout)).rejects.toThrow("BILLING_TIMEOUT_NOT_CONFIGURED");
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "trial", checkout: null });
+  });
+
   it("does not return an unexpected checkout URL to the browser", async () => {
     const seller = await tenant(createHarness(), "checkout-invalid-url");
     await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
