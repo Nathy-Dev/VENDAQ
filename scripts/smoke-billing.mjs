@@ -142,7 +142,8 @@ export async function checkAuthenticatedBilling(browser, width, origin, checkAcc
     await page.getByText("Estimated recurring revenue").waitFor();
     await page.getByRole("region", { name: "Recent payment results" }).getByText("₦8,400.40", { exact: true }).waitFor();
     await checkAccessibility(page, "Admin billing overview");
-    await tools.getByRole("button", { name: "Plans & prices" }).click();
+    await tools.getByRole("link", { name: "Plans & prices" }).click();
+    await page.waitForURL((url) => url.searchParams.get("view") === "plans");
     const starter = page.locator("section").filter({ has: page.getByRole("heading", { name: "Starter", exact: true }) });
     const monthly = starter.locator("section").filter({ has: page.getByRole("heading", { name: "Monthly price" }) });
     await monthly.getByRole("textbox", { name: "Price in naira" }).fill("10500.50");
@@ -153,7 +154,8 @@ export async function checkAuthenticatedBilling(browser, width, origin, checkAcc
     assert.equal(billing.calls.find(({ path }) => path === "billingAdmin:publishPrice").args.amountKobo, 1_050_050);
     await checkAccessibility(page, "Admin billing prices");
 
-    await tools.getByRole("button", { name: "Coupons" }).press("Enter");
+    await tools.getByRole("link", { name: "Coupons" }).press("Enter");
+    await page.waitForURL((url) => url.searchParams.get("view") === "coupons");
     await page.getByRole("textbox", { name: /Coupon code/ }).fill("WELCOME-20");
     await page.getByRole("spinbutton", { name: "Discount (%)" }).fill("20");
     await page.getByText(/8,400\.40 due now.*no renewal/).waitFor();
@@ -175,15 +177,19 @@ export async function checkAuthenticatedBilling(browser, width, origin, checkAcc
     await page.getByRole("button", { name: "Copy code WELCOME-20" }).waitFor();
     await checkAccessibility(page, "Admin coupons");
 
-    await tools.getByRole("button", { name: "Customer billing" }).click();
+    await tools.getByRole("link", { name: "Customer billing" }).click();
+    await page.waitForURL((url) => url.searchParams.get("view") === "businesses");
     await page.getByRole("button", { name: "Manage billing for Amara’s Shop" }).click();
+    await page.waitForURL((url) => url.searchParams.get("business") === businessId);
     await page.getByRole("button", { name: "Extend free trial" }).waitFor();
-    await tools.getByRole("button", { name: "Payments & refunds" }).click();
+    await tools.getByRole("link", { name: "Payments & refunds" }).click();
     await page.getByText("No payments have been recorded here yet.").waitFor();
-    await tools.getByRole("button", { name: "Billing rules" }).click();
+    await tools.getByRole("link", { name: "Billing rules" }).click();
     await page.getByRole("checkbox", { name: "Accept new payments online" }).waitFor();
-    await tools.getByRole("button", { name: "Change history" }).click();
+    await tools.getByRole("link", { name: "Change history" }).click();
     await page.getByText("No billing changes have been made from this dashboard yet.").waitFor();
+    await page.getByRole("navigation", { name: "Billing tools" }).getByRole("link", { name: "Billing overview" }).click();
+    await page.getByText("Estimated recurring revenue").waitFor();
 
     await page.goto(`${origin}/billing`);
     const review = page.getByRole("button", { name: "Review Starter" });

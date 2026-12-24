@@ -35,11 +35,11 @@ previously granted broad scopes cannot be merged into the consent request.
 
 ### 2. New comprehensive demo video (public access)
 
-The video is publicly available (YouTube visibility set to **Public**, not
+The video is publicly available (YouTube visibility set to
 Unlisted) and was recorded after the scope cleanup. We verified it opens in a
 signed-out/incognito browser:
 
-- Public demo video URL: `REQUIRED — paste public URL`
+- Public demo video URL: `https://youtu.be/zICdh0vlKQE`
 
 The video demonstrates the maximum extent of the user-facing features using
 only the requested scopes:
@@ -109,68 +109,71 @@ reach AI providers:
   migration (`appointmentDerivedV1`) that leaves appointments intact and removes
   derived records from seller analytics.
 - OpenAI image analysis requests use `store: false`; the optional Convex AI
-  Gateway path requests zero data retention (`zdr: true`) and stores no agent
-  messages. Google Calendar data is not sent to either path.
+  Gateway code path is disabled and not used in production. Google Calendar data
+  is not sent to any AI provider.
 
 ### 5. Complete list of third-party AI integrations and plans/tiers
 
-Production configuration must be confirmed before sending. Code-supported AI
-providers are:
+Production AI integrations (Google Calendar user data is never sent to any of
+these providers):
 
-| Provider | Use | Model configured in production | Plan/tier in production |
-|---|---|---|---|
-| OpenAI | Image analysis (`OPENAI_VISION_MODEL`, `store: false`) and audio transcription (`OPENAI_TRANSCRIPTION_MODEL`) | `REQUIRED` | `REQUIRED` |
-| Groq | AI reply generation and lead-qualification analysis (`GROQ_LLM_MODEL`) | `REQUIRED` | `REQUIRED` |
-| Convex AI Gateway (if `CONVEX_AI_GATEWAY_MODEL` is set; otherwise disabled) | Optional assistant reply routing with `zdr: true`; upstream provider: `REQUIRED` | `REQUIRED if enabled` | `REQUIRED if enabled` |
+- **OpenAI**
+  - Use: Image analysis (`OPENAI_VISION_MODEL`, sent with `store: false`) and
+    audio transcription (`OPENAI_TRANSCRIPTION_MODEL`) for customer voice notes
+    and business setup audio briefs.
+  - Models configured in production: `gpt-4o-mini` (image analysis) and
+    `gpt-transcribe` (audio transcription)
+  - Plan/tier in production: API pay-as-you-go
 
-If Convex AI Gateway is enabled in production, its upstream model provider
-must be named here with plan/tier. If it is not enabled, state that it is not
-used. None of these providers receives Google Calendar user data.
+- **Groq**
+  - Use: AI reply generation, follow-up drafting, lead-qualification analysis,
+    and business assistant prompt drafting (`GROQ_LLM_MODEL`).
+  - Model configured in production: `openai/gpt-oss-120b`
+  - Plan/tier in production: API pay-as-you-go
 
-Specific production plan/tier labels must be verified by the operator from the
-provider accounts before sending (for example, API pay-as-you-go vs an
-Enterprise plan). Do not send the table with placeholders.
+- **Convex AI Gateway — Not used in production**
+  - Status: Disabled (`CONVEX_AI_GATEWAY_MODEL` is not set). Although an
+    optional code path exists in the codebase with `zdr: true`, it is not
+    enabled and no production traffic is routed through it.
 
 ### 6. Self-hosted or offline AI models
 
 No self-hosted or offline AI model is configured in the Pipelixr codebase. All
 AI processing, when enabled, uses the third-party providers above, and Google
-user data is never sent to any of them for training or improvement. Confirm
-this matches the production deployment before sending. If the operator has
-enabled a self-hosted/offline model in production, replace this paragraph with
-the model details and confirm the privacy policy states that user data stays
-local and is never shared for training.
+user data is never sent to any of them for training or improvement.
 
 ### 7. Test credentials and step-by-step navigation
 
-The test account is active and was checked immediately before submission. It
-has no phone-verification gate and no credit-card gate, and it does not require
-a paid subscription to reach Settings → Appointments or the Google Calendar
-connection flow.
+No pre-shared test credentials are required. The reviewer can create an account
+at https://www.pipelixr.com/signup using either their own Google account or an
+email address and password, then sign in at https://www.pipelixr.com/login.
+The signup flow has no phone-verification gate, no credit-card gate, and does
+not require a paid subscription to reach Settings → Appointments or the Google
+Calendar connection flow.
 
 - Login URL: https://www.pipelixr.com/login
-- Test account email: `REQUIRED — use an operator-controlled reviewer account`
-- Test account password: `REQUIRED — active password or invite flow`
-- Email verification: if verification is required during review, provide a
-  monitored inbox that receives the verification email or a pre-verified
-  account; `REQUIRED — confirm no email verification blocker remains`
+- Signup URL: https://www.pipelixr.com/signup
+- Signup options: **Continue with Google**, or email address plus password
+- Email verification: if email signup is used, complete the verification link
+  sent to that inbox. No phone or payment verification is needed.
 
 Step-by-step:
 
-1. Open https://www.pipelixr.com/login and sign in with the test credentials.
+1. Open https://www.pipelixr.com/signup and create an account with Google or
+   with an email address and password, then sign in.
 2. Complete any legal acceptance prompt if shown.
 3. Open **Settings → Appointments** (or visit
    https://www.pipelixr.com/settings?section=appointments).
 4. Review the **Appointment booking** card. If Google Calendar is disconnected,
-   click **Connect Google Calendar** and use the supplied demo Google account
-   `REQUIRED — reviewer Google account` to consent.
+   click **Connect Google Calendar** and consent with the Google account whose
+   calendar you want the reviewer to use.
 5. After returning to Settings → Appointments, click **Refresh calendars**,
-   select the demo calendar with **Use this calendar**, and turn on the
+   select the calendar with **Use this calendar**, and turn on the
    **Appointment booking** switch.
 6. Open the WhatsApp test conversation for the demo customer and send
    "Can I book a consultation tomorrow?". Choose an offered time and provide the
    demo email `REQUIRED`.
-7. Confirm the event appears in the demo Google Calendar with the attendee,
+7. Confirm the event appears in the connected Google Calendar with the attendee,
    reminders, and "Booked through Pipelixr." description.
 8. Ask to reschedule and then cancel to verify event update/delete.
 9. In Settings → Appointments, click **Disconnect** to show tokens are removed
@@ -188,5 +191,6 @@ This reply must be sent directly in response to the Google verification email
 only after the operator confirms: (1) the updated privacy policy is deployed at
 the URL above, (2) the new video is Public at the URL above and matches the
 narrowed consent screen, (3) Cloud Console Data Access matches the five scopes,
-(4) every `REQUIRED` production fact is filled in, and (5) the test credentials
-are active with no authentication blockers.
+(4) every `REQUIRED` production fact is filled in, and (5) the reviewer signup
+and sign-in flow works with Google or email/password and has no authentication
+blockers.

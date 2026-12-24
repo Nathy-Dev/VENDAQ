@@ -1,58 +1,78 @@
 "use client";
 
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { useState, type ReactNode } from "react";
+import { History } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { PageHeading, RangeControl, type RangeDays } from "./AdminUi";
 import AdminBillingAccounts from "./AdminBillingAccounts";
-import AdminBillingPayments, { type PaymentFilter } from "./AdminBillingPayments";
+import AdminBillingOverview from "./AdminBillingOverview";
+import AdminBillingPayments from "./AdminBillingPayments";
 import { BillingCoupons, BillingPlans, BillingRules } from "./AdminBillingSettings";
-import { BillingMore, BillingPanel, billingDate } from "./AdminBillingUi";
+import { BillingMore, BillingPanel, billingDate, billingNavGroups, billingViewCopy, billingViewHref, parseBillingView, type BillingView } from "./AdminBillingUi";
 import styles from "./AdminBilling.module.css";
 
-const sections = [
-  { id: "overview", label: "Overview" }, { id: "plans", label: "Plans & prices" }, { id: "coupons", label: "Coupons" },
-  { id: "businesses", label: "Customer billing" }, { id: "payments", label: "Payments & refunds" },
-  { id: "rules", label: "Billing rules" }, { id: "history", label: "Change history" },
-] as const;
-type Section = typeof sections[number]["id"];
-
-export default function AdminBilling({ overview, verify }: { overview: (openBusiness: (id: Id<"businesses">) => void) => ReactNode; verify: (onVerified: () => void) => ReactNode }) {
-  const [section, setSection] = useState<Section>("overview");
-  const [businessId, setBusinessId] = useState<Id<"businesses">>();
-  const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>();
+export default function AdminBilling({ verify }: { verify: (onVerified: () => void) => ReactNode }) {
+  const searchParams = useSearchParams();
+  const view = parseBillingView(searchParams.get("view"));
+  const businessId = (searchParams.get("business") as Id<"businesses"> | null) ?? undefined;
+  const reference = searchParams.get("reference") ?? undefined;
+  const [rangeDays, setRangeDays] = useState<RangeDays>(30);
   const settings = useQuery(api.billingAdmin.settings, {});
+  const copy = billingViewCopy[view];
 
-  function navigate(target: Section) {
-    setSection(target);
-    if (target === "businesses") setBusinessId(undefined);
-    if (target === "payments") setPaymentFilter(undefined);
+  function navigate(target: BillingView, extra?: { business?: Id<"businesses">; reference?: string }) {
+    const url = new URL(window.location.href);
+    if (target === "overview") url.searchParams.delete("view"); else url.searchParams.set("view", target);
+    url.searchParams.delete("business");
+    url.searchParams.delete("reference");
+    if (extra?.business) url.searchParams.set("business", extra.business);
+    if (extra?.reference) url.searchParams.set("reference", extra.reference);
+    window.history.pushState(null, "", url);
   }
 
+  const alerts = settings ? [
+    !settings.paymentConnectionReady && { tone: "danger", text: "Paystack setup is needed before customers can pay online." },
+    settings.paymentMode === "test" && { tone: "warning", text: "Test payments only. Customers are not charged real money in this environment." },
+    !settings.catalog.policy.checkoutEnabled && { tone: "warning", text: "New online payments are paused. Existing renewals are unaffected." },
+  ].filter((alert): alert is { tone: string; text: string } => Boolean(alert)) : [];
+
   return <div className={styles.page}>
-    <nav className={styles.tabs} aria-label="Billing tools">
-      {sections.map(({ id, label }) => <button key={id} type="button" aria-pressed={id === section} onClick={() => navigate(id)}>{label}</button>)}
+    <nav className={styles.mobileNav} aria-label="Billing tools">
+      {billingNavGroups.flatMap((group) => group.items).map(({ id, label, icon: Icon }) => <Link key={id} href={billingViewHref(id)} scroll={false} className={styles.mobileNavItem} aria-current={view === id ? "page" : undefined}>
+        <Icon size={15} aria-hidden="true" /><span>{label}</span>
+      </Link>)}
     </nav>
-    {settings && (!settings.catalog.policy.checkoutEnabled || !settings.paymentConnectionReady || settings.paymentMode === "test") && <div className={styles.note}>
-      {!settings.paymentConnectionReady ? <p>Paystack setup is needed before customers can pay online.</p> : settings.paymentMode === "test" && <p>Test payments only. Customers are not charged real money in this environment.</p>}
-      {!settings.catalog.policy.checkoutEnabled && <p>New online payments are paused. Existing renewals are unaffected.</p>}
+    <PageHeading title={copy.title} description={copy.description} controls={view === "overview" ? <RangeControl value={rangeDays} onChange={setRangeDays} /> : undefined} />
+    {alerts.length > 0 && <div className={styles.alerts} role="status">
+      {alerts.map((alert) => <p key={alert.text} className={styles.alert} data-tone={alert.tone}>{alert.text}</p>)}
     </div>}
-    {section === "overview" && overview((id) => { setBusinessId(id); setSection("businesses"); })}
-    {section === "plans" && (settings ? <BillingPlans settings={settings} /> : <p role="status">Loading plans and prices…</p>)}
-    {section === "coupons" && <BillingCoupons settings={settings} />}
-    {section === "businesses" && <AdminBillingAccounts selected={businessId} onSelect={setBusinessId} onPayments={(id, name, reference) => { setPaymentFilter({ businessId: id, businessName: name, reference }); setSection("payments"); }} verify={verify} />}
-    {section === "payments" && <AdminBillingPayments key={`${paymentFilter?.businessId ?? "all"}:${paymentFilter?.reference ?? ""}`} filter={paymentFilter} clear={() => setPaymentFilter(undefined)} verify={verify} />}
-    {section === "rules" && (settings ? <BillingRules settings={settings} /> : <p role="status">Loading billing rules…</p>)}
-    {section === "history" && <BillingHistory />}
+    {view === "overview" && <AdminBillingOverview rangeDays={rangeDays} openBusiness={(id) => navigate("businesses", { business: id })} />}
+    {view === "plans" && (settings ? <BillingPlans settings={settings} /> : <p className={styles.viewLoading} role="status">Loading plans and prices…</p>)}
+    {view === "coupons" && <BillingCoupons settings={settings} />}
+    {view === "businesses" && <AdminBillingAccounts selected={businessId} onSelect={(id) => navigate("businesses", id ? { business: id } : undefined)} onPayments={(id, _name, reference) => navigate("payments", { business: id, reference })} verify={verify} />}
+    {view === "payments" && <AdminBillingPayments key={`${businessId ?? "all"}:${reference ?? ""}`} businessId={businessId} reference={reference} onSearch={(value) => navigate("payments", { business: businessId, reference: value })} onLookup={(value) => navigate("payments", { reference: value })} onClearBusiness={() => navigate("payments")} onClearReference={() => navigate("payments", { business: businessId })} verify={verify} />}
+    {view === "rules" && (settings ? <BillingRules settings={settings} /> : <p className={styles.viewLoading} role="status">Loading billing rules…</p>)}
+    {view === "history" && <BillingHistory />}
   </div>;
 }
 
 function BillingHistory() {
   const { results, status, loadMore } = usePaginatedQuery(api.billingAdmin.history, {}, { initialNumItems: 15 });
-  return <BillingPanel title="Billing change history" description="See what was changed, who changed it, and when. Times are shown in Lagos time.">
-    {status === "LoadingFirstPage" ? <p role="status">Loading changes…</p> : results.length === 0 ? <p>No billing changes have been made from this dashboard yet.</p> : <ul className={styles.rows}>
-      {results.map(({ _id, _creationTime, actor, label, detail, businessName }) => <li key={_id} className={styles.row}><div><strong>{label}</strong><p>{businessName && `${businessName} · `}{detail}</p><small>By {actor} · {billingDate.format(_creationTime)}</small></div></li>)}
-    </ul>}
+  return <BillingPanel title="Billing change history" description="See what was changed, who changed it, and when. Times are shown in Lagos time." icon={History}>
+    {status === "LoadingFirstPage" ? <p role="status">Loading changes…</p> : results.length === 0 ? <p>No billing changes have been made from this dashboard yet.</p> : <ol className={styles.timeline}>
+      {results.map(({ _id, _creationTime, actor, label, detail, businessName }) => <li key={_id} className={styles.timelineItem}>
+        <span className={styles.timelineDot} aria-hidden="true" />
+        <div className={styles.timelineBody}>
+          <strong>{label}</strong>
+          <p>{businessName && `${businessName} · `}{detail}</p>
+          <small>By {actor} · {billingDate.format(_creationTime)}</small>
+        </div>
+      </li>)}
+    </ol>}
     <BillingMore status={status} onMore={() => loadMore(15)} label="Show more changes" />
   </BillingPanel>;
 }

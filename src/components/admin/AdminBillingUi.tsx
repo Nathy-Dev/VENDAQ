@@ -1,12 +1,46 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
+import { Gauge, History, ReceiptText, SlidersHorizontal, Tags, TicketPercent, UsersRound, type LucideIcon } from "lucide-react";
 import { convexErrorCode } from "@/lib/convex-errors";
 import { ConfirmDialog, Notice, type Feedback } from "../WorkspaceFeedback";
 import styles from "./AdminBilling.module.css";
 
 export const billingDate = new Intl.DateTimeFormat("en-NG", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Lagos" });
 export const intervalNames = { monthly: "Monthly", annual: "Annual" };
+
+export type BillingView = "overview" | "plans" | "coupons" | "businesses" | "payments" | "rules" | "history";
+
+export const billingNavGroups: Array<{ label: string; items: Array<{ id: BillingView; label: string; icon: LucideIcon }> }> = [
+  { label: "Monitor", items: [{ id: "overview", label: "Billing overview", icon: Gauge }] },
+  { label: "Catalog", items: [{ id: "plans", label: "Plans & prices", icon: Tags }, { id: "coupons", label: "Coupons", icon: TicketPercent }] },
+  { label: "Customers", items: [{ id: "businesses", label: "Customer billing", icon: UsersRound }, { id: "payments", label: "Payments & refunds", icon: ReceiptText }] },
+  { label: "Platform", items: [{ id: "rules", label: "Billing rules", icon: SlidersHorizontal }, { id: "history", label: "Change history", icon: History }] },
+];
+
+export const billingViews = billingNavGroups.flatMap((group) => group.items.map((item) => item.id));
+
+export function parseBillingView(value: string | null): BillingView {
+  return billingViews.includes(value as BillingView) ? value as BillingView : "overview";
+}
+
+export function billingViewHref(view: BillingView) {
+  return view === "overview" ? "/admin/billing" : `/admin/billing?view=${view}`;
+}
+
+export const billingViewCopy: Record<BillingView, { title: string; description: string }> = {
+  overview: { title: "Billing overview", description: "Track recurring revenue, recent payments, and subscriptions that need attention." },
+  plans: { title: "Plans & prices", description: "Set what new customers pay and what each plan includes. Changes apply to new orders only." },
+  coupons: { title: "Coupons", description: "Create discount codes and control how long they last and how many times they can be used." },
+  businesses: { title: "Customer billing", description: "Find a business to manage its trial, access, subscription, or payment history." },
+  payments: { title: "Payments & refunds", description: "Find payments, send refunds through Paystack, and review payment issues and disputes." },
+  rules: { title: "Billing rules", description: "Set trial, grace-period, and checkout rules, and check the Paystack connection." },
+  history: { title: "Change history", description: "See what billing changes were made, who made them, and when." },
+};
+
+export function billingViewLabel(view: BillingView) {
+  return billingViewCopy[view].title;
+}
 
 export function inputKobo(input: string) {
   const value = input.trim();
@@ -90,13 +124,23 @@ export function BillingOperation({ operation, verify }: { operation: ReturnType<
   </>;
 }
 
-export function BillingPanel({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
-  return <section className={styles.card}><header><h2>{title}</h2>{description && <p>{description}</p>}</header>{children}</section>;
+export function BillingPanel({ title, description, icon: Icon, action, children }: { title: string; description?: string; icon?: LucideIcon; action?: ReactNode; children: ReactNode }) {
+  return <section className={styles.card}>
+    <header className={styles.cardHead}>
+      {Icon && <span className={styles.cardIcon} aria-hidden="true"><Icon size={18} /></span>}
+      <div className={styles.cardHeadText}>
+        <h2>{title}</h2>
+        {description && <p>{description}</p>}
+      </div>
+      {action && <div className={styles.cardAction}>{action}</div>}
+    </header>
+    <div className={styles.cardBody}>{children}</div>
+  </section>;
 }
 
 export function BillingMore({ status, onMore, label }: { status: string; onMore: () => void; label: string }) {
   if (status !== "CanLoadMore" && status !== "LoadingMore") return null;
-  return <div><button type="button" className={styles.secondary} disabled={status === "LoadingMore"} onClick={onMore}>{status === "LoadingMore" ? "Loading…" : label}</button></div>;
+  return <div className={styles.moreRow}><button type="button" className={styles.secondary} disabled={status === "LoadingMore"} onClick={onMore}>{status === "LoadingMore" ? "Loading…" : label}</button></div>;
 }
 
 export function statusLabel(status: string) {

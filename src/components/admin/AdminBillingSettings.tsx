@@ -3,6 +3,7 @@
 import { useAction, useMutation, usePaginatedQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { useEffect, useState } from "react";
+import { ChevronDown, CircleAlert, CreditCard, RefreshCw, Search, SlidersHorizontal, TicketPercent } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { BILLING_PLAN_KEYS, BILLING_PLANS, discountedAmount, MIN_BILLING_AMOUNT_KOBO, MAX_BILLING_AMOUNT_KOBO, type BillingInterval, type BillingPlan, type PublicBillingCatalog } from "../../../convex/lib/billingCatalog";
 import { nairaFromKobo as money } from "@/lib/plan-presentation";
@@ -24,8 +25,8 @@ function useBillingDraft<Fields extends object>(revision: number, saved: Fields)
 
 export function BillingPlans({ settings }: { settings: Settings }) {
   return <div className={styles.stack}>
-    <p className={styles.note}>Changes apply to new orders. Existing subscriptions and checkouts keep their original price and benefits. Turn off online sales for a price to stop new purchases without cancelling customers.</p>
-    {settings.plans.map(({ plan, prices, revision }) => <BillingPanel key={plan} title={BILLING_PLANS[plan].name} description={plan === "scale" ? "Keep Scale sales-assisted, or publish a price to let customers buy it online." : undefined}>
+    <p className={styles.note}><CircleAlert size={16} aria-hidden="true" /><span>Changes apply to new orders. Existing subscriptions and checkouts keep their original price and benefits. Turn off online sales for a price to stop new purchases without cancelling customers.</span></p>
+    {settings.plans.map(({ plan, prices, revision }) => <BillingPanel key={plan} title={BILLING_PLANS[plan].name} description={plan === "scale" ? "Keep Scale sales-assisted, or publish a price to let customers buy it online." : undefined} icon={CreditCard}>
       <div className={styles.grid}>
         {prices.map((price) => <PriceForm key={price.billingInterval} plan={plan} price={price} ready={settings.paymentConnectionReady} />)}
       </div>
@@ -54,8 +55,8 @@ function PriceForm({ plan, price, ready }: { plan: BillingPlan; price: Price; re
     }}>
       <label className={styles.field}>Price in naira<input inputMode="decimal" required value={amount} maxLength={11} onChange={(event) => edit({ amount: event.target.value })} /></label>
       <label className={styles.check}><input type="checkbox" checked={enabled} onChange={(event) => edit({ enabled: event.target.checked })} />Offer this price online</label>
-      {!valid && <small>Enter an amount from ₦100 to ₦1,000,000.</small>}
-      {needsConnection && <small>Connect Paystack under Billing rules before offering this price.</small>}
+      {!valid && <small className={styles.fieldError}>Enter an amount from ₦100 to ₦1,000,000.</small>}
+      {needsConnection && <small className={styles.fieldError}>Connect Paystack under Billing rules before offering this price.</small>}
       <div><button className={styles.primary} disabled={!valid || needsConnection || operation.busy || (kobo === price.amountKobo && enabled === price.enabled && (price.connected || !enabled))}>{enabled && !price.connected ? "Set up this price" : "Review price change"}</button></div>
     </form>
     <BillingOperation operation={operation} />
@@ -67,7 +68,7 @@ function BenefitsForm({ plan, benefits, revision }: { plan: BillingPlan; benefit
   const [{ chats, automation, groups }, edit] = useBillingDraft(revision, { chats: String(benefits.assistedConversationLimit), automation: benefits.automation, groups: String(benefits.enabledGroupLimit) });
   const operation = useBillingOperation();
   return <details className={styles.subcard}>
-    <summary>What this plan includes</summary>
+    <summary><span>What this plan includes</span><ChevronDown size={16} aria-hidden="true" /></summary>
     <form className={styles.form} onSubmit={(event) => {
       event.preventDefault();
       operation.confirm({ title: `Update ${BILLING_PLANS[plan].name} benefits?`, description: `New purchases${plan === "growth" ? " and new Growth trials" : ""} will use these benefits. Current subscribers and trial users keep their existing benefits.`, label: "Save benefits", run: async () => {
@@ -99,7 +100,7 @@ function PolicyForm({ settings }: { settings: Settings }) {
   const { checkoutEnabled, trialDays, trialChatLimit, graceDays, contactEmail } = settings.catalog.policy;
   const [fields, edit] = useBillingDraft(settings.policyRevision, { checkout: checkoutEnabled, trial: String(trialDays), chats: String(trialChatLimit), grace: String(graceDays), email: contactEmail });
   const operation = useBillingOperation();
-  return <BillingPanel title="Billing rules" description="Set what happens when a customer signs up or misses a renewal, and where customers go for help.">
+  return <BillingPanel title="Billing rules" description="Set what happens when a customer signs up or misses a renewal, and where customers go for help." icon={SlidersHorizontal}>
     <form className={styles.form} onSubmit={(event) => {
       event.preventDefault();
       const policy = { checkoutEnabled: fields.checkout, trialDays: Number(fields.trial), trialChatLimit: Number(fields.chats), graceDays: Number(fields.grace), contactEmail: fields.email };
@@ -108,8 +109,9 @@ function PolicyForm({ settings }: { settings: Settings }) {
         return "Billing rules saved.";
       } });
     }}>
-      <label className={styles.check}><input type="checkbox" checked={fields.checkout} onChange={(event) => edit({ checkout: event.target.checked })} />Accept new payments online</label>
-      <p>This does not stop existing subscriptions from renewing or prevent refunds.</p>
+      <div className={styles.switchRow}>
+        <label className={styles.check}><input type="checkbox" checked={fields.checkout} onChange={(event) => edit({ checkout: event.target.checked })} /><span><strong>Accept new payments online</strong><small>This does not stop existing subscriptions from renewing or prevent refunds.</small></span></label>
+      </div>
       <div className={styles.grid}>
         <label className={styles.field}>Free trial length (days)<input type="number" min={0} max={90} required value={fields.trial} onChange={(event) => edit({ trial: event.target.value })} /><small>Enter 0 to stop offering trials to new businesses.</small></label>
         <label className={styles.field}>AI-assisted chats per trial<input type="number" min={1} max={10000} required value={fields.chats} onChange={(event) => edit({ chats: event.target.value })} /></label>
@@ -125,7 +127,7 @@ function PolicyForm({ settings }: { settings: Settings }) {
 function ConnectionPanel({ settings }: { settings: Settings }) {
   const check = useAction(api.billingAccounts.checkPaymentConnection);
   const operation = useBillingOperation();
-  return <BillingPanel title="Payment connection" description="Check whether Paystack can be reached. Running this check will not charge anyone.">
+  return <BillingPanel title="Payment connection" description="Check whether Paystack can be reached. Running this check will not charge anyone." icon={RefreshCw}>
     <div className={styles.row}>
       <span className={styles.flag} data-warning={!settings.paymentConnectionReady || settings.paymentMode === "test"}>{settings.paymentConnectionReady ? settings.paymentMode === "live" ? "Live payments" : "Test payments only" : "Needs setup"}</span>
       <button type="button" className={styles.secondary} disabled={!settings.paymentConnectionReady || operation.busy} onClick={() => void operation.run(async () => {
@@ -149,10 +151,10 @@ export function BillingCoupons({ settings }: { settings?: Settings }) {
   }, []);
   return <div className={styles.stack}>
     {settings ? <CouponForm settings={settings} /> : <p role="status">Loading prices…</p>}
-    <BillingPanel title="Your coupons" description="A held use belongs to an open checkout. It’s counted as used only after payment is confirmed.">
+    <BillingPanel title="Your coupons" description="A held use belongs to an open checkout. It’s counted as used only after payment is confirmed." icon={TicketPercent}>
       <form className={styles.search} onSubmit={(event) => { event.preventDefault(); setCode(input.trim().toUpperCase()); }}>
         <label className={styles.field}>Find by coupon code<input type="search" value={input} maxLength={32} autoComplete="off" placeholder="e.g. WELCOME20" onChange={(event) => setInput(event.target.value)} /></label>
-        <button className={styles.secondary} disabled={!input.trim() && !code}>Find coupon</button>
+        <button className={styles.secondary} disabled={!input.trim() && !code}><Search size={15} aria-hidden="true" />Find coupon</button>
         {code && <button type="button" className={styles.secondary} onClick={() => { setInput(""); setCode(""); }}>Show all coupons</button>}
       </form>
       {status === "LoadingFirstPage" ? <p role="status">Loading coupons…</p> : !results.length ? <p role="status">{code ? `No coupon matches ${code}. Check the full code or show all coupons.` : "No coupons yet. Create one above when you’re ready to offer a discount."}</p> : <ul className={styles.rows}>
@@ -176,7 +178,7 @@ function CouponForm({ settings }: { settings: Settings }) {
   const amount = discountedAmount(price.amountKobo, kind, discountValue);
   const valid = Number.isSafeInteger(discountValue) && discountValue > 0 && (kind === "fixed" || discountValue <= 99) && amount >= MIN_BILLING_AMOUNT_KOBO;
   const period = interval === "monthly" ? "month" : "year";
-  return <BillingPanel title="Create a coupon" description="Choose one plan and billing period. Share the code with customers, who enter it before they pay.">
+  return <BillingPanel title="Create a coupon" description="Choose one plan and billing period. Share the code with customers, who enter it before they pay." icon={TicketPercent}>
     <form className={styles.form} onSubmit={(event) => {
       event.preventDefault();
       if (!valid || !price.enabled) return;
@@ -201,11 +203,11 @@ function CouponForm({ settings }: { settings: Settings }) {
         <label className={styles.field}>Total uses (optional)<input type="number" name="limit" min={1} max={100000} placeholder="No limit" /><small>Always one use per business.</small></label>
         <label className={styles.field}>Expires at (optional, Lagos time)<input type="datetime-local" name="end" /><small>Leave blank for no expiry.</small></label>
       </div>
-      <div className={styles.subcard} aria-live="polite">
+      <div className={styles.preview} aria-live="polite">
         <strong>What the customer sees</strong>
         {!price.enabled ? <p>Turn on online sales for this plan and billing period before creating a coupon.</p> : !valid ? <p>Regular price: {money(price.amountKobo)}. Enter a discount that leaves at least ₦100 to pay.</p> : <p>{money(amount)} due now, saving {money(price.amountKobo - amount)}. {mode === "prepaid" ? `Prepaid for one ${period}, with no renewal.` : `Renews at ${money(amount)} every ${period} until cancelled.`}</p>}
       </div>
-      <p>Expiry, limits, and pausing affect new uses only. If you change the regular price, create a new coupon for that price.</p>
+      <p className={styles.help}>Expiry, limits, and pausing affect new uses only. If you change the regular price, create a new coupon for that price.</p>
       <div><button className={styles.primary} disabled={!valid || !price.enabled || operation.busy}>Review coupon</button></div>
     </form>
     <BillingOperation operation={operation} />
@@ -220,9 +222,9 @@ function CouponRow({ coupon, price, now }: { coupon: Coupon; price?: { amountKob
   const unavailable = price && (!price.enabled || price.amountKobo !== coupon.listAmountKobo);
   const filled = coupon.maxRedemptions !== undefined && coupon.reserved + coupon.redeemed >= coupon.maxRedemptions;
   const state = !coupon.enabled ? "Paused" : expired ? "Expired" : unavailable ? "Plan or price changed" : filled ? "Limit reached" : "Active";
-  return <div className={styles.form}>
+  return <div className={styles.couponRow}>
     <div className={styles.row}>
-      <div><strong>{coupon.code}</strong> <span className={styles.flag} data-warning={state !== "Active"}>{state}</span><p>{BILLING_PLANS[coupon.plan].name} · {intervalNames[coupon.billingInterval]} · {coupon.kind === "percent" ? `${coupon.discount}% off` : `${money(coupon.discount)} off`} · {coupon.mode === "recurring" ? `${money(coupon.amountKobo)} each renewal` : `${money(coupon.amountKobo)} once, no renewal`}</p><small>{coupon.maxRedemptions === undefined ? `${coupon.redeemed} used · No limit` : `${coupon.redeemed} of ${coupon.maxRedemptions} used`} · {coupon.reserved} held · {coupon.expiresAt ? `Ends ${billingDate.format(coupon.expiresAt)}` : "No expiry"}</small></div>
+      <div className={styles.couponMain}><strong>{coupon.code}</strong> <span className={styles.flag} data-warning={state !== "Active"}>{state}</span><p>{BILLING_PLANS[coupon.plan].name} · {intervalNames[coupon.billingInterval]} · {coupon.kind === "percent" ? `${coupon.discount}% off` : `${money(coupon.discount)} off`} · {coupon.mode === "recurring" ? `${money(coupon.amountKobo)} each renewal` : `${money(coupon.amountKobo)} once, no renewal`}</p><small>{coupon.maxRedemptions === undefined ? `${coupon.redeemed} used · No limit` : `${coupon.redeemed} of ${coupon.maxRedemptions} used`} · {coupon.reserved} held · {coupon.expiresAt ? `Ends ${billingDate.format(coupon.expiresAt)}` : "No expiry"}</small></div>
       <div className={styles.actions}>
         <button type="button" className={styles.secondary} aria-label={`Copy code ${coupon.code}`} onClick={() => void operation.run(async () => { await navigator.clipboard.writeText(coupon.code); return `${coupon.code} copied.`; })}>Copy code</button>
         <button type="button" className={styles.secondary} aria-expanded={editing} aria-label={`${editing ? "Hide" : "Edit"} rules for ${coupon.code}`} onClick={() => setEditing(!editing)}>{editing ? "Hide rules" : "Edit rules"}</button>
@@ -232,7 +234,7 @@ function CouponRow({ coupon, price, now }: { coupon: Coupon; price?: { amountKob
         } })}>{coupon.enabled ? "Pause" : "Enable"}</button>
       </div>
     </div>
-    {editing && <form className={styles.form} onSubmit={(event) => {
+    {editing && <form className={`${styles.form} ${styles.editForm}`} onSubmit={(event) => {
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
       const endInput = String(fields.get("end"));

@@ -3,10 +3,12 @@
 import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { useState, type ReactNode } from "react";
+import { ArrowLeft, Building2, ChevronRight, CreditCard, HeartHandshake, Search, ShieldCheck } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { BILLING_PLAN_KEYS, BILLING_PLANS, type BillingPlan } from "../../../convex/lib/billingCatalog";
 import { nairaFromKobo as money } from "@/lib/plan-presentation";
+import { initials } from "./AdminUi";
 import { BillingOperation, BillingPanel, billingDate, intervalNames, statusLabel, useBillingOperation } from "./AdminBillingUi";
 import styles from "./AdminBilling.module.css";
 
@@ -20,18 +22,21 @@ export default function AdminBillingAccounts({ selected, onSelect, onPayments, v
   const results = useQuery(api.billingAccounts.find, selected ? "skip" : { name });
   const selectedAccount = useQuery(api.billingAccounts.details, selected ? { businessId: selected } : "skip");
   if (selected) return <div className={styles.stack}>
-    <div><button type="button" className={styles.secondary} onClick={() => onSelect()}>Back to businesses</button></div>
-    {selectedAccount === undefined ? <p role="status">Loading this business…</p> : selectedAccount ? <AccountDetails key={selected} account={selectedAccount} onPayments={onPayments} verify={verify} /> : <BillingPanel title="Business isn’t available"><p>It may have been deleted. Return to the list and choose another business.</p></BillingPanel>}
+    <div><button type="button" className={styles.backButton} onClick={() => onSelect()}><ArrowLeft size={16} aria-hidden="true" />Back to businesses</button></div>
+    {selectedAccount === undefined ? <p role="status">Loading this business…</p> : selectedAccount ? <AccountDetails key={selected} account={selectedAccount} onPayments={onPayments} verify={verify} /> : <BillingPanel title="Business isn’t available" icon={Building2}><p>It may have been deleted. Return to the list and choose another business.</p></BillingPanel>}
   </div>;
-  return <BillingPanel title="Find a business" description="Open a business to manage its trial, access, subscription, or payment history.">
+  return <BillingPanel title="Find a business" description="Open a business to manage its trial, access, subscription, or payment history." icon={Search}>
     <form className={styles.search} onSubmit={(event) => { event.preventDefault(); setName(input.trim()); }}>
       <label className={styles.field}>Business name<input type="search" value={input} maxLength={100} onChange={(event) => setInput(event.target.value)} placeholder="e.g. Amara’s Boutique" /></label>
-      <button className={styles.primary}>Search</button>
+      <button className={styles.primary}><Search size={15} aria-hidden="true" />Search</button>
       {name && <button type="button" className={styles.secondary} onClick={() => { setInput(""); setName(""); }}>Clear search</button>}
     </form>
-    <h3>{name ? `Matches for “${name}”` : "Recently added businesses"}</h3>
+    <h3 className={styles.listHeading}>{name ? `Matches for “${name}”` : "Recently added businesses"}</h3>
     {results === undefined ? <p role="status">Loading businesses…</p> : !results.length ? <p>No businesses found. Try a shorter name.</p> : <ul className={styles.rows}>
-      {results.map((business) => <li key={business.id}><div className={styles.row}><strong>{business.name}</strong><button type="button" className={styles.secondary} aria-label={`Manage billing for ${business.name}`} onClick={() => onSelect(business.id)}>Manage billing</button></div></li>)}
+      {results.map((business) => <li key={business.id}><div className={styles.row}>
+        <div className={styles.businessRow}><span className={styles.entityMini} aria-hidden="true">{initials(business.name)}</span><strong>{business.name}</strong></div>
+        <button type="button" className={styles.secondary} aria-label={`Manage billing for ${business.name}`} onClick={() => onSelect(business.id)}>Manage billing<ChevronRight size={15} aria-hidden="true" /></button>
+      </div></li>)}
     </ul>}
   </BillingPanel>;
 }
@@ -44,8 +49,9 @@ function AccountDetails({ account, onPayments, verify }: { account: Account; onP
   const subscriptionId = account.subscriptionId;
   const end = account.complimentary?.endsAt ?? (account.status === "past_due" ? account.graceEndsAt : account.currentPeriodEnd);
   const plan = account.plan === "trial" || account.plan === "none" ? statusLabel(account.plan) : BILLING_PLANS[account.plan].name;
+  const usage = account.assistedConversationLimit > 0 ? Math.min(100, Math.round((account.assistedConversationsUsed / account.assistedConversationLimit) * 100)) : 0;
   return <>
-    <BillingPanel title={account.name} description="These controls apply only to this business. Nothing here creates a charge on a customer’s behalf.">
+    <BillingPanel title={account.name} description="These controls apply only to this business. Nothing here creates a charge on a customer’s behalf." icon={Building2}>
       <dl className={styles.summary}>
         <div><dt>Plan</dt><dd>{plan}</dd></div>
         <div><dt>Status</dt><dd>{account.readOnly && account.status === "trialing" ? "Trial ended" : statusLabel(account.status)}</dd></div>
@@ -53,8 +59,9 @@ function AccountDetails({ account, onPayments, verify }: { account: Account; onP
         <div><dt>Automatic renewal</dt><dd>{account.renews ? `${money(account.amountKobo)} · ${account.interval && intervalNames[account.interval]}` : "Off"}</dd></div>
         <div><dt>AI-assisted chats</dt><dd>{account.assistedConversationsUsed.toLocaleString("en-NG")} / {account.assistedConversationLimit.toLocaleString("en-NG")}</dd></div>
       </dl>
+      <div className={styles.usageBar} aria-hidden="true"><i style={{ width: `${usage}%` }} /></div>
       <div className={styles.actions}>
-        <button type="button" className={styles.primary} onClick={() => onPayments(account.id, account.name)}>View payments</button>
+        <button type="button" className={styles.primary} onClick={() => onPayments(account.id, account.name)}><CreditCard size={15} aria-hidden="true" />View payments</button>
         {account.pendingReference && <button type="button" className={styles.secondary} onClick={() => onPayments(account.id, account.name, account.pendingReference ?? undefined)}>Check open payment</button>}
         {account.canEmailCardLink && subscriptionId && <button type="button" className={styles.secondary} disabled={operation.busy} onClick={() => operation.confirm({ title: `Send ${account.name} a card update link?`, description: "Paystack sends this to the billing email for the subscription. It doesn’t charge a card or change the plan.", label: "Send update link", run: async () => {
           await email({ businessId: account.id, subscriptionId });
@@ -65,17 +72,17 @@ function AccountDetails({ account, onPayments, verify }: { account: Account; onP
           return "Paystack confirmed renewal is off.";
         } })}>Stop automatic renewal</button>}
       </div>
-      {account.renews && !account.canStopRenewal && <p>The last payment is recorded, but Paystack hasn’t linked all renewal details yet. Check the payment before assuming renewal has stopped.</p>}
+      {account.renews && !account.canStopRenewal && <p className={styles.help}>The last payment is recorded, but Paystack hasn’t linked all renewal details yet. Check the payment before assuming renewal has stopped.</p>}
       <BillingOperation operation={operation} verify={verify} />
     </BillingPanel>
-    <BillingPanel title="Help this business keep access" description="Extensions and complimentary access don’t create a charge. Leave a short reason for your team.">
+    <BillingPanel title="Help this business keep access" description="Extensions and complimentary access don’t create a charge. Leave a short reason for your team." icon={HeartHandshake}>
       <div className={styles.actions}>
         {account.canExtendTrial && <button className={styles.secondary} type="button" aria-pressed={change === "extend_trial"} onClick={() => setChange("extend_trial")}>Extend free trial</button>}
         {account.renews && account.graceEndsAt && ["past_due", "expired"].includes(account.status) && <button className={styles.secondary} type="button" aria-pressed={change === "extend_grace"} onClick={() => setChange("extend_grace")}>Give more time to pay</button>}
         {account.canGrantAccess && <button className={styles.secondary} type="button" aria-pressed={change === "grant"} onClick={() => setChange("grant")}>{account.complimentary ? "Extend complimentary access" : "Grant complimentary access"}</button>}
         {account.complimentary && !account.pendingReference && <button className={styles.danger} type="button" aria-pressed={change === "remove_grant"} onClick={() => setChange("remove_grant")}>End complimentary access</button>}
       </div>
-      {change ? <AccessForm key={change} account={account} change={change} close={() => setChange(null)} /> : account.pendingReference ? <p>Check the open payment before changing this business’s access.</p> : !account.canExtendTrial && !account.canGrantAccess && !account.graceEndsAt ? <p>No access changes are needed for this business right now.</p> : null}
+      {change ? <AccessForm key={change} account={account} change={change} close={() => setChange(null)} /> : account.pendingReference ? <p className={styles.help}>Check the open payment before changing this business’s access.</p> : !account.canExtendTrial && !account.canGrantAccess && !account.graceEndsAt ? <p className={styles.help}>No access changes are needed for this business right now.</p> : null}
     </BillingPanel>
   </>;
 }
@@ -87,7 +94,7 @@ function AccessForm({ account, change, close }: { account: Account; change: Chan
   const [plan, setPlan] = useState<BillingPlan>(account.complimentary?.plan ?? "growth");
   const heading = change === "extend_trial" ? "Extend free trial" : change === "extend_grace" ? "Give more time to pay" : change === "remove_grant" ? "End complimentary access" : account.complimentary ? "Extend complimentary access" : "Grant complimentary access";
   return <div className={styles.subcard}>
-    <h3>{heading}</h3>
+    <div className={styles.row}><h3>{heading}</h3><span className={styles.flag} data-warning={change === "remove_grant"}><ShieldCheck size={13} aria-hidden="true" /> No charge created</span></div>
     {!saved && <form className={styles.form} onSubmit={(event) => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);

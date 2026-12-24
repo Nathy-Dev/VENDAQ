@@ -1,8 +1,9 @@
 "use client";
 
-import { useAction, useMutation, usePaginatedQuery } from "convex/react";
+import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { useState, type ReactNode } from "react";
+import { CircleAlert, ExternalLink, ReceiptText, RefreshCw, Search, ShieldAlert, Undo2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { nairaFromKobo as money } from "@/lib/plan-presentation";
@@ -11,42 +12,60 @@ import styles from "./AdminBilling.module.css";
 
 type Payment = FunctionReturnType<typeof api.billingMoney.payments>["page"][number];
 type Verify = (onVerified: () => void) => ReactNode;
-export type PaymentFilter = { businessId: Id<"businesses">; businessName: string; reference?: string };
 
-export default function AdminBillingPayments({ filter, clear, verify }: { filter?: PaymentFilter; clear: () => void; verify: Verify }) {
-  const [input, setInput] = useState(filter?.reference ?? "");
-  const [reference, setReference] = useState(filter?.reference ?? "");
+export default function AdminBillingPayments({ businessId, reference, onSearch, onLookup, onClearBusiness, onClearReference, verify }: {
+  businessId?: Id<"businesses">;
+  reference?: string;
+  onSearch: (reference: string | undefined) => void;
+  onLookup: (reference: string) => void;
+  onClearBusiness: () => void;
+  onClearReference: () => void;
+  verify: Verify;
+}) {
+  const account = useQuery(api.billingAccounts.details, businessId ? { businessId } : "skip");
+  const businessName = account?.name;
   return <div className={styles.stack}>
-    <PaymentSearch input={input} onInput={setInput} reference={reference} onSearch={setReference} filter={filter} clear={clear} />
-    <PaymentList reference={reference} businessId={filter?.businessId} verify={verify} />
-    <BillingExceptions onReference={(value) => { setInput(value); setReference(value); document.getElementById("billing-lookup")?.focus(); }} />
-    <Disputes onReference={(value) => { setInput(value); setReference(value); document.getElementById("billing-lookup")?.focus(); }} />
+    <PaymentSearch businessId={businessId} businessName={businessName} reference={reference} onSearch={onSearch} onLookup={onLookup} onClearBusiness={onClearBusiness} onClearReference={onClearReference} />
+    <PaymentList reference={reference} businessId={businessId} verify={verify} />
+    <div className={styles.dualGrid}>
+      <BillingExceptions onReference={onLookup} />
+      <Disputes onReference={onLookup} />
+    </div>
   </div>;
 }
 
-function PaymentSearch({ input, onInput, reference, onSearch, filter, clear }: { input: string; onInput: (value: string) => void; reference: string; onSearch: (value: string) => void; filter?: PaymentFilter; clear: () => void }) {
+function PaymentSearch({ businessId, businessName, reference, onSearch, onLookup, onClearBusiness, onClearReference }: {
+  businessId?: Id<"businesses">;
+  businessName?: string;
+  reference?: string;
+  onSearch: (reference: string | undefined) => void;
+  onLookup: (reference: string) => void;
+  onClearBusiness: () => void;
+  onClearReference: () => void;
+}) {
   const recheck = useAction(api.billing.recheckPayment);
   const operation = useBillingOperation();
-  return <BillingPanel title="Find or check a payment" description="Use the reference on the Paystack receipt or the customer’s Billing page. Checking a payment won’t charge the customer.">
-    {filter && <div className={styles.row}><span className={styles.flag}>{filter.businessName}</span><button type="button" className={styles.secondary} onClick={clear}>Show all businesses</button></div>}
-    <form className={styles.search} onSubmit={(event) => { event.preventDefault(); onSearch(input.trim()); }}>
-      <label className={styles.field}>Payment reference<input id="billing-lookup" type="search" value={input} onChange={(event) => onInput(event.target.value)} maxLength={120} autoComplete="off" placeholder="Paste a payment reference" /></label>
-      <button className={styles.primary}>Find payment</button>
+  const [input, setInput] = useState(reference ?? "");
+  return <BillingPanel title="Find or check a payment" description="Use the reference on the Paystack receipt or the customer’s Billing page. Checking a payment won’t charge the customer." icon={Search}>
+    {businessId && <div className={styles.filterRow}><span className={styles.flag}>{businessName ?? "Selected business"}</span><button type="button" className={styles.secondary} onClick={onClearBusiness}>Show all businesses</button></div>}
+    <form className={styles.search} onSubmit={(event) => { event.preventDefault(); onSearch(input.trim() || undefined); }}>
+      <label className={styles.field}>Payment reference<input id="billing-lookup" type="search" value={input} onChange={(event) => setInput(event.target.value)} maxLength={120} autoComplete="off" placeholder="Paste a payment reference" /></label>
+      <button className={styles.primary}><Search size={15} aria-hidden="true" />Find payment</button>
       <button type="button" className={styles.secondary} disabled={!input.trim() || operation.busy} onClick={() => void operation.run(async () => {
         const value = input.trim();
-        onSearch(value);
+        onLookup(value);
         const result = await recheck({ reference: value });
         return result.state === "confirmed" ? "Paystack confirmed the payment. The record is up to date." : result.state === "closed" ? "Paystack confirmed this checkout can no longer be used." : "No confirmed payment was matched. Don’t ask the customer to pay again until you’ve checked the original charge.";
-      })}>{operation.busy ? "Checking…" : "Check with Paystack"}</button>
-      {(input || reference) && <button type="button" className={styles.secondary} onClick={() => { onInput(""); onSearch(""); }}>Clear reference</button>}
+      })}><RefreshCw size={15} aria-hidden="true" />{operation.busy ? "Checking…" : "Check with Paystack"}</button>
+      {(input || reference) && <button type="button" className={styles.secondary} onClick={() => { setInput(""); onClearReference(); }}>Clear reference</button>}
     </form>
     <BillingOperation operation={operation} />
   </BillingPanel>;
 }
 
-function PaymentList({ reference, businessId, verify }: { reference: string; businessId?: Id<"businesses">; verify: Verify }) {
-  const { results, status, loadMore } = usePaginatedQuery(api.billingMoney.payments, { reference, businessId }, { initialNumItems: 12 });
-  return <BillingPanel title={reference ? "Payment result" : "Payments and refunds"} description="Refunds go back through Paystack. Refunding a payment does not cancel a subscription or change access.">
+function PaymentList({ reference, businessId, verify }: { reference?: string; businessId?: Id<"businesses">; verify: Verify }) {
+  const { results, status, loadMore } = usePaginatedQuery(api.billingMoney.payments, { reference: reference ?? "", businessId }, { initialNumItems: 12 });
+  return <BillingPanel title={reference ? "Payment result" : "Payments and refunds"} description="Refunds go back through Paystack. Refunding a payment does not cancel a subscription or change access." icon={ReceiptText}>
     {status === "LoadingFirstPage" ? <p role="status">Loading payments…</p> : !results.length ? <p>{reference ? "No matching payment was recorded. Check the reference with Paystack if the customer paid." : "No payments have been recorded here yet."}</p> : <ul className={styles.rows}>
       {results.map((payment) => <li key={payment.id}><PaymentRow payment={payment} verify={verify} /></li>)}
     </ul>}
@@ -59,10 +78,14 @@ function PaymentRow({ payment, verify }: { payment: Payment; verify: Verify }) {
   const operation = useBillingOperation();
   const refreshRefund = useAction(api.billingMoney.refreshRefund);
   const status = payment.refundedKobo >= payment.amountKobo ? "Refunded" : payment.refundedKobo ? "Partly refunded" : statusLabel(payment.status);
-  return <div className={styles.form}>
+  return <div className={styles.paymentRow}>
     <div className={styles.row}>
-      <div><strong>{payment.businessName ?? "Business no longer available"} · {money(payment.amountKobo)}</strong> <span className={styles.flag}>{status}</span><p>{billingDate.format(payment.paidAt)} · {payment.reference}{payment.couponCode ? ` · Coupon ${payment.couponCode}` : ""}</p>{payment.hasDispute && <p>Has a dispute. Follow up in Payment disputes instead of sending a refund.</p>}</div>
-      {payment.canRefund && <button type="button" className={styles.secondary} aria-pressed={refund} onClick={() => setRefund(!refund)}>{refund ? "Hide refund form" : "Refund payment"}</button>}
+      <div className={styles.paymentMain}>
+        <div className={styles.paymentTitle}><strong>{payment.businessName ?? "Business no longer available"} · {money(payment.amountKobo)}</strong><span className={styles.flag}>{status}</span></div>
+        <p>{billingDate.format(payment.paidAt)} · {payment.reference}{payment.couponCode ? ` · Coupon ${payment.couponCode}` : ""}</p>
+        {payment.hasDispute && <p className={styles.warningText}><CircleAlert size={14} aria-hidden="true" />Has a dispute. Follow up in Payment disputes instead of sending a refund.</p>}
+      </div>
+      {payment.canRefund && <button type="button" className={styles.secondary} aria-pressed={refund} onClick={() => setRefund(!refund)}><Undo2 size={15} aria-hidden="true" />{refund ? "Hide refund form" : "Refund payment"}</button>}
     </div>
     {payment.refunds.length > 0 && <details className={styles.subcard} open={payment.inFlight || undefined}>
       <summary>Refund activity{payment.inFlight ? " · Check required" : ""}</summary>
@@ -112,7 +135,7 @@ function BillingExceptions({ onReference }: { onReference: (reference: string) =
   const markReviewed = useMutation(api.billingMoney.markIssueReviewed);
   const operation = useBillingOperation();
   const [reviewing, setReviewing] = useState<Id<"billingWebhookEvents">>();
-  return <BillingPanel title="Payments that need checking" description="Paystack updates that could not be matched automatically. Recheck the reference instead of creating a new charge.">
+  return <BillingPanel title="Payments that need checking" description="Paystack updates that could not be matched automatically. Recheck the reference instead of creating a new charge." icon={CircleAlert}>
     {status === "LoadingFirstPage" ? <p role="status">Loading payment issues…</p> : results.length === 0 ? <p>No unresolved payment updates.</p> : <ul className={styles.rows}>
       {results.map((entry) => <li key={entry.id}>
         <div className={styles.row}>
@@ -142,8 +165,8 @@ function Disputes({ onReference }: { onReference: (reference: string) => void })
   const { results, status, loadMore } = usePaginatedQuery(api.billingMoney.disputes, {}, { initialNumItems: 10 });
   const refresh = useAction(api.billingMoney.refreshDispute);
   const operation = useBillingOperation();
-  return <BillingPanel title="Payment disputes" description="Track disputes here. Use the Paystack Dashboard to respond to the bank or submit documents, then check the status here.">
-    <div><a className={styles.secondary} href="https://dashboard.paystack.com/" target="_blank" rel="noopener noreferrer">Open Paystack Dashboard (new tab)</a></div>
+  return <BillingPanel title="Payment disputes" description="Track disputes here. Use the Paystack Dashboard to respond to the bank or submit documents, then check the status here." icon={ShieldAlert}>
+    <div><a className={styles.secondary} href="https://dashboard.paystack.com/" target="_blank" rel="noopener noreferrer">Open Paystack Dashboard (new tab)<ExternalLink size={14} aria-hidden="true" /></a></div>
     {status === "LoadingFirstPage" ? <p role="status">Loading disputes…</p> : !results.length ? <p>No disputes have been reported.</p> : <ul className={styles.rows}>
       {results.map((item) => <li key={item.id} className={styles.row}>
         <div><strong>{item.businessName} · {money(item.amountKobo)}</strong> <span className={styles.flag} data-warning={item.status !== "resolved"}>{statusLabel(item.status)}</span><p>{billingDate.format(item.updatedAt)}{item.reference ? ` · ${item.reference}` : ""}</p></div>
