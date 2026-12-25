@@ -1,13 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { launchOnboardingStage, workspaceDestination } from "../src/lib/workspace-ui";
+import { actionReasonLabel, actionsTabFromParam, launchOnboardingStage, workspaceDestination } from "../src/lib/workspace-ui";
 
 describe("workspace return paths", () => {
-  it.each(["/billing?reference=px-sample-payment", "/settings?section=health", "/admin/businesses", "/pipeline?contact=sample"])("preserves %s", (destination) => {
+  it.each(["/billing?reference=px-sample-payment", "/settings?section=health", "/admin/businesses", "/pipeline?contact=sample", "/revenue?tab=queue", "/pipeline?view=conversations"])("preserves %s", (destination) => {
     expect(workspaceDestination(destination)).toBe(destination);
   });
 
-  it.each([undefined, "https://example.test/billing", "//example.test/billing", "/\\example.test/billing", "/api/auth/session", "/settings/not-a-page", "/admin/unrecognized", "/login"])("falls back for a non-workspace destination (%s)", (destination) => {
+  it.each([undefined, "https://example.test/billing", "//example.test/billing", "/\\example.test/billing", "/api/auth/session", "/settings/not-a-page", "/admin/unrecognized", "/login", "/status"])("falls back for a non-workspace destination (%s)", (destination) => {
     expect(workspaceDestination(destination)).toBe("/dashboard");
+  });
+});
+
+describe("actions deep links", () => {
+  it("maps the tab query parameter to a valid view", () => {
+    expect(actionsTabFromParam("queue")).toBe("queue");
+    expect(actionsTabFromParam("orders")).toBe("orders");
+    expect(actionsTabFromParam("revenue")).toBe("revenue");
+    expect(actionsTabFromParam("appointments")).toBe("appointments");
+    expect(actionsTabFromParam("operations")).toBe("operations");
+    expect(actionsTabFromParam(null)).toBe("operations");
+    expect(actionsTabFromParam("unknown")).toBe("operations");
+  });
+
+  it("labels each action reason consistently", () => {
+    expect(actionReasonLabel("awaiting_payment")).toBe("Payment reminder");
+    expect(actionReasonLabel("buying_signal")).toBe("Buying signal");
+    expect(actionReasonLabel("asked_no_order")).toBe("Quiet inquiry");
+    expect(actionReasonLabel("viewed_no_dm")).toBe("Follow-up");
   });
 });
 

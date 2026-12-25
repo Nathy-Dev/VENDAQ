@@ -25,6 +25,24 @@ describe("Phase 5 measurement and Phase 6 extensions", () => {
     await expect(other.owner.query(api.measurement.dashboard, { businessId: source.businessId })).rejects.toThrow("NOT_FOUND");
   });
 
+  it("counts one captured contact per canonical WhatsApp identity", async () => {
+    const harness = createHarness();
+    const source = await tenant(harness, "measurement-alias");
+    const now = Date.now();
+    await harness.run(async (ctx) => {
+      const phoneJid = "2348000000010@s.whatsapp.net";
+      const lidJid = "123456789@lid";
+      await ctx.db.insert("contactAliases", { businessId: source.businessId, jid: lidJid, canonicalJid: phoneJid, canonicalIdentityKey: "alias-phone", updatedAt: now });
+      await ctx.db.insert("customers", { businessId: source.businessId, identityKey: "alias-phone", name: "Ada", phone: phoneJid, totalValue: 0, lastInteraction: now, tags: [] });
+      await ctx.db.insert("customers", { businessId: source.businessId, identityKey: "alias-lid", name: "Ada", phone: lidJid, totalValue: 0, lastInteraction: now - 1000, tags: [] });
+      await ctx.db.insert("customers", { businessId: source.businessId, identityKey: "alias-deleted", name: "Removed", phone: "2348000000011@s.whatsapp.net", totalValue: 0, lastInteraction: now - 2000, deletedAt: now, tags: [] });
+    });
+    const metrics = await source.owner.query(api.measurement.dashboard, { businessId: source.businessId });
+    expect(metrics.leadsCaptured).toBe(1);
+    expect(metrics.buyersRepliedAfterFollowUp).toBe(0);
+    expect(metrics.manualFollowUpClaims).toBe(0);
+  });
+
   it("keeps Status-to-Cash blocked and tenant-isolated during Launch 1", async () => {
     const harness = createHarness();
     const source = await tenant(harness);

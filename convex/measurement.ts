@@ -23,13 +23,13 @@ export const dashboard = query({
   handler: async (ctx, args) => {
     await requireBusiness(ctx, args.businessId);
     const limit = foundationPolicy().dashboardRecordLimit;
-    const [customers, interactions, claims, missed, orders, attributions] = await Promise.all([
+    const [customers, claims, missed, orders, attributions, aliases] = await Promise.all([
       ctx.db.query("customers").withIndex("by_business_last_interaction", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit),
-      ctx.db.query("interactions").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit),
       ctx.db.query("sellerActionEvents").withIndex("by_business_time", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit),
       ctx.db.query("missedRevenueOpportunities").withIndex("by_business_state_due", (builder) => builder.eq("businessId", args.businessId).eq("state", "missed")).order("desc").take(limit),
       ctx.db.query("orders").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit),
       ctx.db.query("revenueAttributions").withIndex("by_business_time", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit),
+      ctx.db.query("contactAliases").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).take(limit),
     ]);
 
     const manualClaims = claims.filter((event) => event.type === "manual_send_claim");
@@ -38,14 +38,30 @@ export const dashboard = query({
       const current = claimTimeByCustomer.get(claim.customerId);
       if (current === undefined || claim.at < current) claimTimeByCustomer.set(claim.customerId, claim.at);
     }
+    // Most workspaces have no manual-send claims yet; skip the largest scan
+    // entirely until there is something to compare replies against.
+    const interactions = manualClaims.length === 0 ? [] : await ctx.db.query("interactions").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(limit);
     const repliedCustomers = new Set<Id<"customers">>();
     for (const interaction of interactions) {
       const claimedAt = claimTimeByCustomer.get(interaction.customerId);
       if (interaction.role === "customer" && claimedAt !== undefined && interaction.timestamp > claimedAt) repliedCustomers.add(interaction.customerId);
     }
 
+    // A WhatsApp contact can be split across several customer rows (for
+    // example, phone and LID JIDs). Count each canonical identity once so the
+    // headline number matches the merged conversation list.
+    const aliasByJid = new Map(aliases.map((alias) => [alias.jid, alias]));
+    const capturedContacts = new Set<string>();
+    for (const customer of customers) {
+      if (customer.deletedAt !== undefined) continue;
+      const alias = customer.isGroup ? undefined : aliasByJid.get(customer.phone);
+      const canonical = alias ? alias.canonicalIdentityKey ?? alias.canonicalJid : undefined;
+      capturedContacts.add(canonical ?? customer.identityKey ?? customer.phone);
+    }
+
+    const truncatedScans = [customers, claims, missed, orders, attributions, aliases, ...(manualClaims.length > 0 ? [interactions] : [])];
     return {
-      leadsCaptured: customers.filter((customer) => customer.deletedAt === undefined).length,
+      leadsCaptured: capturedContacts.size,
       buyersRepliedAfterFollowUp: repliedCustomers.size,
       manualFollowUpClaims: manualClaims.length,
       missedOpportunities: missed.length,
@@ -54,7 +70,7 @@ export const dashboard = query({
       claimedRecoveredRevenue: attributions.filter((entry) => entry.state === "claimed").reduce((sum, entry) => sum + entry.claimedValue, 0),
       confirmedRecoveredRevenue: attributions.filter((entry) => entry.state === "claimed").reduce((sum, entry) => sum + entry.confirmedValue, 0),
       recordLimit: limit,
-      mayBeTruncated: [customers, interactions, claims, missed, orders, attributions].some((records) => records.length === limit),
+      mayBeTruncated: truncatedScans.some((records) => records.length === limit),
     };
   },
 });

@@ -20,6 +20,9 @@ export default function FoundationWorkspace({ screen }: { screen: WorkspaceScree
   const touchWorkspace = useMutation(api.productAnalytics.touchWorkspace);
   const pathname = usePathname();
   const isOnboarding = screen === "setup" || screen === "connect";
+  // `onboardingOrigin` remembers the pathname where the user started creating
+  // their business, so the setup screen stays mounted until the router moves
+  // them on to the next onboarding step.
   const [onboardingOrigin, setOnboardingOrigin] = useState<string | null>(null);
   const businessId = workspace?.businessId;
   useEffect(() => { if (businessId) void touchWorkspace({ businessId }).catch(() => undefined); }, [touchWorkspace, businessId]);
@@ -29,7 +32,7 @@ export default function FoundationWorkspace({ screen }: { screen: WorkspaceScree
     return (
       <main className={styles.setupScreen}>
         {workspace === undefined ? <div className={styles.loading} role="status"><span className={styles.spinner} aria-hidden="true" />Loading your workspace…</div> :
-          workspace?.readOnly ? <section className={`${styles.card} ${styles.setupCard}`}><h1>Setup is paused</h1><p>Your workspace is read-only. Visit billing to restore access, or return to your existing conversations.</p><div className={styles.actions}><Link href="/billing">Open billing</Link><Link href="/dashboard">Return to dashboard</Link></div></section> : <WorkspaceOnboarding workspace={workspace} onCreatingChange={(creating) => setOnboardingOrigin(creating ? pathname : null)} />}
+          workspace?.readOnly ? <section className={`${styles.card} ${styles.setupCard}`}><h1>Setup is paused</h1><p>Your workspace is read-only. Visit billing to restore access, or return to your dashboard to browse existing records.</p><div className={styles.actions}><Link href="/billing">Open billing</Link><Link href="/dashboard">Return to dashboard</Link></div></section> : <WorkspaceOnboarding workspace={workspace} onCreatingChange={(creating) => setOnboardingOrigin(creating ? pathname : null)} />}
       </main>
     );
   }

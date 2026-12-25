@@ -7,13 +7,14 @@ import { useSearchParams } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
 import { ArrowLeft, Brain, Check, CheckCheck, ChevronDown, ExternalLink, FileText, ImageIcon, Info, Lightbulb, MapPin, Megaphone, MessageCircle, Mic, Search, ShieldCheck, Tags, ThumbsDown, ThumbsUp, Trash2, TrendingUp, UsersRound, Video, X } from "lucide-react";
 import { api } from "../../convex/_generated/api";
-import { displayIdentity, formatDate, initials, titleCase, whatsappLink } from "@/lib/workspace-ui";
+import { avatarTone, chatListTime, dayLabel, dayStamp, displayIdentity, formatDate, initials, timeOf, titleCase, whatsappLink } from "@/lib/workspace-ui";
 import type { LabelEntry, MessageClass, Workspace, WorkspaceContact } from "@/types/workspace";
 import type { Id } from "../../convex/_generated/dataModel";
 import { buttonClass, EmptyState, Pill, Segmented } from "./dashboard-ui";
 import { ConfirmDialog, LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
 import styles from "./FoundationWorkspace.module.css";
 import MetaWhatsAppReply from "./MetaWhatsAppReply";
+import { previewIcon } from "./MessagePreviewIcon";
 import ConversationAppointments from "./ConversationAppointments";
 
 const messageLabels: { value: MessageClass; label: string }[] = [
@@ -37,53 +38,6 @@ type ConversationOutcome = typeof conversationOutcomes[number]["value"];
 
 function outcomeLabel(value: ConversationOutcome): string {
   return conversationOutcomes.find((option) => option.value === value)?.label ?? titleCase(value);
-}
-
-/* ── Chat dates ───────────────────────────────────────────── */
-
-const dateTimeCache = new Map<string, Intl.DateTimeFormat>();
-function dateTimeFormat(locale: string, timeZone: string, options: Intl.DateTimeFormatOptions) {
-  const key = `${locale}|${timeZone}|${JSON.stringify(options)}`;
-  let formatter = dateTimeCache.get(key);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat(locale, { ...options, timeZone });
-    dateTimeCache.set(key, formatter);
-  }
-  return formatter;
-}
-
-function dayStamp(timestamp: number, timeZone: string) {
-  return dateTimeFormat("en-CA", timeZone, { year: "numeric", month: "2-digit", day: "2-digit" }).format(timestamp);
-}
-
-function timeOf(timestamp: number, timeZone: string) {
-  return dateTimeFormat("en-NG", timeZone, { hour: "numeric", minute: "2-digit" }).format(timestamp);
-}
-
-function chatListTime(timestamp: number, timeZone: string) {
-  const now = Date.now();
-  const day = dayStamp(timestamp, timeZone);
-  if (day === dayStamp(now, timeZone)) return timeOf(timestamp, timeZone);
-  if (day === dayStamp(now - 86_400_000, timeZone)) return "Yesterday";
-  if (now - timestamp < 6 * 86_400_000) return dateTimeFormat("en-NG", timeZone, { weekday: "short" }).format(timestamp);
-  const sameYear = new Date(timestamp).getFullYear() === new Date(now).getFullYear();
-  return dateTimeFormat("en-NG", timeZone, { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) }).format(timestamp);
-}
-
-function dayLabel(timestamp: number, timeZone: string) {
-  const now = Date.now();
-  const day = dayStamp(timestamp, timeZone);
-  if (day === dayStamp(now, timeZone)) return "Today";
-  if (day === dayStamp(now - 86_400_000, timeZone)) return "Yesterday";
-  const sameYear = new Date(timestamp).getFullYear() === new Date(now).getFullYear();
-  return dateTimeFormat("en-NG", timeZone, { weekday: "long", day: "numeric", month: "long", ...(sameYear ? {} : { year: "numeric" }) }).format(timestamp);
-}
-
-const avatarTones = ["mint", "sand", "sky", "rose", "lilac"] as const;
-function avatarTone(name: string) {
-  let hash = 0;
-  for (const character of name) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
-  return avatarTones[hash % avatarTones.length];
 }
 
 /* ── Inbox shell ──────────────────────────────────────────── */
@@ -187,7 +141,7 @@ function Conversations({ workspace }: { workspace: Workspace }) {
         </div>
       </div>
       {contacts === undefined ? <div className={styles.loading} role="status">Loading contacts…</div> : filtered?.length === 0 ? <EmptyState icon={MessageCircle} title={search ? "No matches" : filter === "needs_reply" ? "Nothing waiting on you" : "No conversations yet"} description={search ? "Try a different name, number, or word from the conversation." : filter === "needs_reply" ? "Every recent customer message has a reply recorded." : "New messages appear after you connect WhatsApp."} action={!search && filter === "all" && !workspace.readOnly && workspace.state !== "connected" ? <Link href="/settings?section=connection" className={buttonClass.secondary}>Connect WhatsApp</Link> : undefined} /> : <ul className={styles.contacts}>{filtered?.map((contact) => <li key={contact.customerId}><Link className={styles.contactButton} href={`/pipeline?contact=${encodeURIComponent(contact.customerId)}`} aria-current={selectedId === contact.customerId ? "page" : undefined} data-active={selectedId === contact.customerId} scroll={false} prefetch={false}>
-        <span className={styles.avatar} data-tone={avatarTone(contact.name)} aria-hidden="true">{contact.isGroup ? <UsersRound size={17} /> : initials(contact.name)}</span>
+        <span className={styles.avatar} data-tone={avatarTone(contact.name)} aria-hidden="true">{contact.isGroup ? <UsersRound size={17} aria-hidden="true" /> : initials(contact.name)}</span>
         <div className={styles.contactText}>
           <div className={styles.contactTop}><strong>{contact.name}</strong><time dateTime={new Date(contact.lastActivityAt).toISOString()}>{chatListTime(contact.lastActivityAt, workspace.timezone)}</time></div>
           <div className={styles.contactBottom}>
@@ -201,15 +155,6 @@ function Conversations({ workspace }: { workspace: Workspace }) {
     </section>
     {selectedContact ? <Conversation key={selectedContact.customerId} workspace={workspace} contact={selectedContact} onBack={returnToList} /> : selectedId ? <div className={styles.conversationEmpty} data-feedback>{lookup === null ? <EmptyState title="Conversation unavailable" description="Choose a recent conversation or check whether the contact was removed." action={<Link href="/pipeline" replace scroll={false} className={buttonClass.secondary}>Back to recent conversations</Link>} /> : <p className={styles.loading} role="status">Opening conversation…</p>}</div> : <div className={styles.conversationEmpty}><EmptyState icon={MessageCircle} title="Your conversations, together" description="Select a customer or group to read the captured history, reply, and record what happened." /></div>}
   </div>;
-}
-
-function previewIcon(type: string | null): ReactNode {
-  if (type === "image") return <ImageIcon className={styles.previewIcon} size={13} aria-hidden="true" />;
-  if (type === "audio") return <Mic className={styles.previewIcon} size={13} aria-hidden="true" />;
-  if (type === "video") return <Video className={styles.previewIcon} size={13} aria-hidden="true" />;
-  if (type === "document") return <FileText className={styles.previewIcon} size={13} aria-hidden="true" />;
-  if (type === "location") return <MapPin className={styles.previewIcon} size={13} aria-hidden="true" />;
-  return null;
 }
 
 type InboxMessage = NonNullable<ReturnType<typeof useQuery<typeof api.foundation.messages>>>[number];
@@ -266,16 +211,16 @@ function Conversation({ workspace, contact, onBack }: { workspace: Workspace; co
   return <section className={styles.conversation} aria-label={`Conversation with ${contact.name}`} data-details={detailsOpen ? "true" : "false"}>
     <div className={styles.threadPane}>
       <header className={styles.chatHeader}>
-        <button className={styles.mobileBack} aria-label="Back to conversations" onClick={onBack}><ArrowLeft size={20} /></button>
-        <span className={styles.chatAvatar} data-tone={avatarTone(contact.name)} aria-hidden="true">{contact.isGroup ? <UsersRound size={19} /> : initials(contact.name)}</span>
+        <button className={styles.mobileBack} aria-label="Back to conversations" onClick={onBack}><ArrowLeft size={20} aria-hidden="true" /></button>
+        <span className={styles.chatAvatar} data-tone={avatarTone(contact.name)} aria-hidden="true">{contact.isGroup ? <UsersRound size={19} aria-hidden="true" /> : initials(contact.name)}</span>
         <div className={styles.chatIdentity}>
           <strong>{contact.name}</strong>
           <p>{contact.isGroup ? "Group conversation" : displayIdentity(contact.identity)} · {messages ? `${messages.length} retained ${messages.length === 1 ? "message" : "messages"}` : "Loading…"}</p>
         </div>
         <div className={styles.chatActions}>
-          {opportunitiesHref && <Link href={opportunitiesHref} className={styles.chatIconButton} aria-label="View opportunities from this conversation" title="Opportunities"><TrendingUp size={17} /></Link>}
-          {whatsapp && <a href={whatsapp} className={styles.chatIconButton} target="_blank" rel="noopener noreferrer" aria-label="Open this chat in WhatsApp" title="Open in WhatsApp"><ExternalLink size={17} /></a>}
-          <button type="button" className={styles.chatIconButton} aria-label={detailsOpen ? "Hide conversation details" : "Show conversation details"} aria-expanded={detailsOpen} aria-controls="conversation-details" title="Conversation details" onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? <X size={18} /> : <Info size={18} />}</button>
+          {opportunitiesHref && <Link href={opportunitiesHref} className={styles.chatIconButton} aria-label="View opportunities from this conversation" title="Opportunities"><TrendingUp size={17} aria-hidden="true" /></Link>}
+          {whatsapp && <a href={whatsapp} className={styles.chatIconButton} target="_blank" rel="noopener noreferrer" aria-label="Open this chat in WhatsApp" title="Open in WhatsApp"><ExternalLink size={17} aria-hidden="true" /></a>}
+          <button type="button" className={styles.chatIconButton} aria-label={detailsOpen ? "Hide conversation details" : "Show conversation details"} aria-expanded={detailsOpen} aria-controls="conversation-details" title="Conversation details" onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? <X size={18} aria-hidden="true" /> : <Info size={18} aria-hidden="true" />}</button>
         </div>
       </header>
       {feedback && <div className={styles.threadNotice}><Notice feedback={feedback} /></div>}
@@ -293,7 +238,7 @@ function Conversation({ workspace, contact, onBack }: { workspace: Workspace; co
               </FragmentWithDivider>;
             })}
           </ol>
-          {!atBottom && <button type="button" className={styles.jumpToLatest} onClick={jumpToLatest}><ChevronDown size={14} />Jump to latest</button>}
+          {!atBottom && <button type="button" className={styles.jumpToLatest} onClick={jumpToLatest}><ChevronDown size={14} aria-hidden="true" />Jump to latest</button>}
         </>}
       </div>
       {!workspace.readOnly && workspace.connectionProvider === "meta" && !contact.isGroup
@@ -348,8 +293,8 @@ function MessageBubble({ message, contact, workspace, grouped, tail }: { message
     </div>
     {message.assistantGenerated && <div className={styles.replyRating} aria-label="Rate this automated reply">
       <span>Playbook reply</span>
-      <button type="button" aria-pressed={message.replyFeedback === "correct"} aria-label="Correct" title="Correct" onClick={() => void replyFeedback({ businessId: workspace.businessId, interactionId: message.messageId, rating: "correct" })}><ThumbsUp size={12} /></button>
-      <button type="button" aria-pressed={message.replyFeedback === "wrong"} aria-label="Wrong" title="Wrong" onClick={() => void replyFeedback({ businessId: workspace.businessId, interactionId: message.messageId, rating: "wrong" })}><ThumbsDown size={12} /></button>
+      <button type="button" aria-pressed={message.replyFeedback === "correct"} aria-label="Correct" title="Correct" onClick={() => void replyFeedback({ businessId: workspace.businessId, interactionId: message.messageId, rating: "correct" })}><ThumbsUp size={12} aria-hidden="true" /></button>
+      <button type="button" aria-pressed={message.replyFeedback === "wrong"} aria-label="Wrong" title="Wrong" onClick={() => void replyFeedback({ businessId: workspace.businessId, interactionId: message.messageId, rating: "wrong" })}><ThumbsDown size={12} aria-hidden="true" /></button>
       <button type="button" aria-pressed={message.replyFeedback === "unsupported"} onClick={() => void replyFeedback({ businessId: workspace.businessId, interactionId: message.messageId, rating: "unsupported" })}>Unsupported</button>
     </div>}
   </li>;
@@ -360,7 +305,7 @@ function ComposerFallback({ workspace, contact, whatsapp }: { workspace: Workspa
   return <div className={styles.composer}>
     <div className={styles.composerLocked}>
       <span className={styles.composerLockedText}>{reason}</span>
-      {whatsapp && <a href={whatsapp} className={buttonClass.secondary} target="_blank" rel="noopener noreferrer">Open WhatsApp<ExternalLink size={13} /></a>}
+      {whatsapp && <a href={whatsapp} className={buttonClass.secondary} target="_blank" rel="noopener noreferrer">Open WhatsApp<ExternalLink size={13} aria-hidden="true" /></a>}
     </div>
   </div>;
 }
@@ -394,11 +339,11 @@ function ConversationDetails({ id, workspace, contact, intelligence, communicati
   return <aside id={id} className={styles.conversationDetails} aria-label="Conversation details">
     <header className={styles.detailsHeader}>
       <strong>Conversation details</strong>
-      <button type="button" className={styles.chatIconButton} onClick={onClose} aria-label="Close conversation details"><X size={17} /></button>
+      <button type="button" className={styles.chatIconButton} onClick={onClose} aria-label="Close conversation details"><X size={17} aria-hidden="true" /></button>
     </header>
     <div className={styles.detailsScroll}>
       <section className={styles.detailsProfile}>
-        <span className={styles.detailsAvatar} data-tone={avatarTone(contact.name)} aria-hidden="true">{contact.isGroup ? <UsersRound size={24} /> : initials(contact.name)}</span>
+        <span className={styles.detailsAvatar} data-tone={avatarTone(contact.name)} aria-hidden="true">{contact.isGroup ? <UsersRound size={24} aria-hidden="true" /> : initials(contact.name)}</span>
         <strong>{contact.name}</strong>
         <p>{displayIdentity(contact.identity, contact.isGroup)}</p>
       </section>
@@ -410,7 +355,7 @@ function ConversationDetails({ id, workspace, contact, intelligence, communicati
       </dl>
 
       {!contact.isGroup && communication && <section className={styles.detailsSection}>
-        <div className={styles.detailsSectionHead}><h3><Megaphone size={14} />Communication permission</h3><Pill tone={communication.state === "marketing_opted_in" ? "positive" : communication.state === "opted_out" ? "danger" : "neutral"}>{communication.state === "marketing_opted_in" ? "Marketing consent" : communication.state === "opted_out" ? "Opted out" : communication.state === "service_only" ? "Service replies only" : "No recorded permission"}</Pill></div>
+        <div className={styles.detailsSectionHead}><h3><Megaphone size={14} aria-hidden="true" />Communication permission</h3><Pill tone={communication.state === "marketing_opted_in" ? "positive" : communication.state === "opted_out" ? "danger" : "neutral"}>{communication.state === "marketing_opted_in" ? "Marketing consent" : communication.state === "opted_out" ? "Opted out" : communication.state === "service_only" ? "Service replies only" : "No recorded permission"}</Pill></div>
         <p className={styles.helper}>Inbound messages allow relevant service replies only. Status views, inferred interest, or having a phone number do not establish marketing consent. STOP and similar keywords immediately suppress automated replies.</p>
         {communication.marketingEvidence && <p className={styles.helper}><strong>Recorded evidence:</strong> {communication.marketingEvidence}</p>}
         {!workspace.readOnly && <>
@@ -424,7 +369,7 @@ function ConversationDetails({ id, workspace, contact, intelligence, communicati
       </section>}
 
       {!contact.isGroup && intelligence?.qualification && <section className={styles.detailsSection}>
-        <div className={styles.detailsSectionHead}><h3><ShieldCheck size={14} />Lead qualification</h3><Pill tone={intelligence.qualification.status === "qualified" ? "positive" : intelligence.qualification.status === "not_qualified" ? "danger" : "neutral"}>{titleCase(intelligence.qualification.status)}</Pill></div>
+        <div className={styles.detailsSectionHead}><h3><ShieldCheck size={14} aria-hidden="true" />Lead qualification</h3><Pill tone={intelligence.qualification.status === "qualified" ? "positive" : intelligence.qualification.status === "not_qualified" ? "danger" : "neutral"}>{titleCase(intelligence.qualification.status)}</Pill></div>
         <p className={styles.detailsLead}><strong>{intelligence.qualification.score}% complete</strong> · {intelligence.qualification.fitReason || "Pipelixr is gathering the details your business requires."}</p>
         {intelligence.qualification.answers.length > 0 && <ul className={styles.detailList}>{intelligence.qualification.answers.map((answer) => <li key={answer.field}><span>{titleCase(answer.field)}</span><strong>{answer.value}</strong></li>)}</ul>}
         {intelligence.qualification.missingFields.length > 0 && <p className={styles.helper}><strong>Still needed:</strong> {intelligence.qualification.missingFields.map(titleCase).join(", ")}</p>}
@@ -433,7 +378,7 @@ function ConversationDetails({ id, workspace, contact, intelligence, communicati
       {!contact.isGroup && <ConversationAppointments businessId={workspace.businessId} customerId={contact.customerId} timezone={workspace.timezone} />}
 
       {!contact.isGroup && intelligence && (intelligence.memories.length > 0 || intelligence.commitments.length > 0 || intelligence.payments.length > 0) && <section className={styles.detailsSection}>
-        <div className={styles.detailsSectionHead}><h3><Brain size={14} />What Pipelixr remembers</h3></div>
+        <div className={styles.detailsSectionHead}><h3><Brain size={14} aria-hidden="true" />What Pipelixr remembers</h3></div>
         {intelligence.memories.length > 0 && <div className={styles.detailGroup}>
           <h4>Customer details to confirm</h4>
           <ul className={styles.detailList}>{intelligence.memories.map((memory) => <li key={memory.id}>
@@ -447,7 +392,7 @@ function ConversationDetails({ id, workspace, contact, intelligence, communicati
           <ul className={styles.detailList}>{intelligence.commitments.map((item) => <li key={item.id}>
             <div className={styles.detailItemMain}><span>{item.dueAt ? formatDate(item.dueAt, workspace.timezone) : "No due time detected"}</span><strong>{item.summary}</strong></div>
             <Pill tone={item.state === "overdue" ? "danger" : "neutral"}>{titleCase(item.state)}</Pill>
-            <div className={styles.detailItemActions}><button className={buttonClass.secondary} onClick={() => void completeCommitment({ businessId: workspace.businessId, commitmentId: item.id, state: "completed" })}><CheckCheck size={13} />Done</button></div>
+            <div className={styles.detailItemActions}><button className={buttonClass.secondary} onClick={() => void completeCommitment({ businessId: workspace.businessId, commitmentId: item.id, state: "completed" })}><CheckCheck size={13} aria-hidden="true" />Done</button></div>
           </li>)}</ul>
         </div>}
         {intelligence.payments.length > 0 && <div className={styles.detailGroup}>
@@ -461,7 +406,7 @@ function ConversationDetails({ id, workspace, contact, intelligence, communicati
       <section className={styles.detailsSection}>
         <div className={styles.detailsSectionHead}><h3>Stored data</h3></div>
         <p className={styles.helper}>Deleting removes the stored conversation from Pipelixr and prevents re-import. Messages stay in WhatsApp.</p>
-        <button type="button" className={buttonClass.danger} onClick={onRequestDelete}><Trash2 size={14} />Delete stored contact data</button>
+        <button type="button" className={buttonClass.danger} onClick={onRequestDelete}><Trash2 size={14} aria-hidden="true" />Delete stored contact data</button>
       </section>
     </div>
   </aside>;
@@ -477,7 +422,7 @@ function ConversationOutcomeEditor({ workspace, contact, intelligence, save }: {
   const [busy, setBusy] = useState(false);
   const [resultFeedback, setResultFeedback] = useState<Feedback>(null);
 
-  if (workspace.readOnly) return current ? <section className={styles.detailsSection}><div className={styles.detailsSectionHead}><h3><TrendingUp size={14} />Recorded result</h3></div><p className={styles.detailsLead}><strong>{outcomeLabel(current.outcome)}</strong></p></section> : null;
+  if (workspace.readOnly) return current ? <section className={styles.detailsSection}><div className={styles.detailsSectionHead}><h3><TrendingUp size={14} aria-hidden="true" />Recorded result</h3></div><p className={styles.detailsLead}><strong>{outcomeLabel(current.outcome)}</strong></p></section> : null;
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -509,7 +454,7 @@ function ConversationOutcomeEditor({ workspace, contact, intelligence, save }: {
   }
 
   return <details ref={detailsRef} className={`${styles.detailsSection} ${styles.outcomeSection}`}>
-    <summary className={styles.outcomeSummary}><TrendingUp size={14} /><span className={styles.disclosureLabel}>Record result</span>{current && <Pill tone={current.outcome === "paid" ? "positive" : "neutral"}>{outcomeLabel(current.outcome)}</Pill>}<ChevronDown className={styles.disclosureChevron} size={15} aria-hidden="true" /></summary>
+    <summary className={styles.outcomeSummary}><TrendingUp size={14} aria-hidden="true" /><span className={styles.disclosureLabel}>Record result</span>{current && <Pill tone={current.outcome === "paid" ? "positive" : "neutral"}>{outcomeLabel(current.outcome)}</Pill>}<ChevronDown className={styles.disclosureChevron} size={15} aria-hidden="true" /></summary>
     <form className={`${styles.form} ${styles.outcomeForm}`} onSubmit={submit}>
       <label className={styles.field}>Result<select className={styles.input} value={outcome} disabled={busy} onChange={(event) => setOutcome(event.target.value as ConversationOutcome | "")}><option value="">Choose what happened</option>{conversationOutcomes.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select><span className={styles.fieldHelp}>Qualified means your business has personally confirmed the lead is a real fit.</span></label>
       {outcome === "paid" && <label className={styles.field}>Sale value, optional<input className={styles.input} inputMode="numeric" placeholder="For example, 25000" value={value} disabled={busy} onChange={(event) => setValue(event.target.value.replace(/[^0-9]/g, ""))} /></label>}
@@ -618,7 +563,7 @@ function OpportunityCard({ workspace, opportunity, focused = false }: { workspac
   const stateText = opportunity.state === "in_progress" ? "Being handled" : titleCase(opportunity.state);
   return <article ref={cardRef} className={styles.opportunityCard} data-urgency={opportunity.urgency} data-state={opportunity.state} data-focused={focused || undefined}>
     <div className={styles.opportunityTop}>
-      <span className={styles.avatar}>{opportunity.sourceType === "group" ? <UsersRound size={15} /> : initials(opportunity.customerName)}</span>
+      <span className={styles.avatar}>{opportunity.sourceType === "group" ? <UsersRound size={15} aria-hidden="true" /> : initials(opportunity.customerName)}</span>
       <div className={styles.opportunityIdentity}>
         <strong>{opportunity.participantName || opportunity.customerName}</strong>
         <p>{opportunity.sourceType === "group" ? <><UsersRound size={12} aria-hidden="true" />From {opportunity.sourceName}</> : "Private chat"} · {formatDate(opportunity.createdAt, workspace.timezone)}</p>
@@ -639,7 +584,7 @@ function OpportunityCard({ workspace, opportunity, focused = false }: { workspac
     <div className={styles.opportunityActions}>
       {opportunity.state === "open" && <button className={buttonClass.secondary} disabled={busy} onClick={() => void run(() => update({ businessId: workspace.businessId, opportunityId: opportunity.opportunityId, state: "in_progress" }), "Marked as being handled.")}>I’m handling this</button>}
       {opportunity.privateHandoffState === "suggested" && <><button className={buttonClass.secondary} disabled={busy || !consentMessageId} onClick={() => void run(() => setPrivateHandoff({ businessId: workspace.businessId, opportunityId: opportunity.opportunityId, state: "consented", consentInteractionId: consentMessageId as Id<"interactions"> }), "Consent evidence recorded. You can now move the conversation privately.")}>Confirm private-chat consent</button><button className={buttonClass.ghost} disabled={busy} onClick={() => void run(() => setPrivateHandoff({ businessId: workspace.businessId, opportunityId: opportunity.opportunityId, state: "declined" }), "Kept in the group.")}>Keep it in the group</button></>}
-      {opportunity.privateHandoffState === "consented" && handoffLink && <a className={buttonClass.secondary} href={handoffLink} target="_blank" rel="noopener noreferrer">Open private chat<ExternalLink size={13} /></a>}
+      {opportunity.privateHandoffState === "consented" && handoffLink && <a className={buttonClass.secondary} href={handoffLink} target="_blank" rel="noopener noreferrer">Open private chat<ExternalLink size={13} aria-hidden="true" /></a>}
       <Link href={`/pipeline?contact=${encodeURIComponent(opportunity.customerId)}`} scroll={false} prefetch={false} className={styles.opportunityChatLink} aria-label={`Open the chat with ${opportunity.customerName}`}><MessageCircle size={13} aria-hidden="true" />Open chat</Link>
       <details className={styles.recordOutcome}>
         <summary>Record outcome<ChevronDown size={14} aria-hidden="true" /></summary>
@@ -673,7 +618,7 @@ function CommunityInsights({ workspace }: { workspace: Workspace }) {
     <div className={styles.insightColumns}>
       <section className={styles.stack}>
         <section className={styles.card}>
-          <div className={styles.sectionHeading}><div><h2>Automatic lead qualification</h2><p>Pipelixr qualifies one-to-one leads from confirmed conversation details.</p></div><ShieldCheck size={18} /></div>
+          <div className={styles.sectionHeading}><div><h2>Automatic lead qualification</h2><p>Pipelixr qualifies one-to-one leads from confirmed conversation details.</p></div><ShieldCheck size={18} aria-hidden="true" /></div>
           <div className={styles.progressRow}>
             <div className={styles.progressTrack} role="img" aria-label={`Average qualification completeness ${qualificationInsights.averageScore}%`}><i style={{ width: `${Math.min(100, Math.max(0, qualificationInsights.averageScore))}%` }} /></div>
             <span>{qualificationInsights.averageScore}% average completion</span>
@@ -684,27 +629,27 @@ function CommunityInsights({ workspace }: { workspace: Workspace }) {
           {qualificationInsights.topMissingFields.length > 0 && <div className={styles.qualificationGap}><strong>Most common details still missing</strong><p>{qualificationInsights.topMissingFields.map((item) => `${item.label} (${item.count})`).join(", ")}</p></div>}
         </section>
         <section className={styles.card}>
-          <div className={styles.sectionHeading}><div><h2>Private-chat results</h2><p>Results your business or Pipelixr has recorded from one-to-one conversations.</p></div><TrendingUp size={18} /></div>
+          <div className={styles.sectionHeading}><div><h2>Private-chat results</h2><p>Results your business or Pipelixr has recorded from one-to-one conversations.</p></div><TrendingUp size={18} aria-hidden="true" /></div>
           <div className={styles.metricRows}>
             {[{ label: "Paid", value: privateInsights.paid, tone: "positive" }, { label: "Booked", value: privateInsights.booked, tone: "positive" }, { label: "Qualified", value: privateInsights.qualified }, { label: "Lost or abandoned", value: privateInsights.lost }, { label: "Support resolved", value: privateInsights.resolvedSupport }, { label: "Support unresolved", value: privateInsights.unresolvedSupport, tone: "warning" }].map((metric) => <div className={styles.metricRow} key={metric.label} data-tone={metric.tone}><span>{metric.label}</span><strong>{metric.value}</strong></div>)}
           </div>
         </section>
         <section className={styles.card}>
-          <div className={styles.sectionHeading}><div><h2>What people are asking for</h2><p>Demand seen across enabled groups and private chats.</p></div><TrendingUp size={18} /></div>
+          <div className={styles.sectionHeading}><div><h2>What people are asking for</h2><p>Demand seen across enabled groups and private chats.</p></div><TrendingUp size={18} aria-hidden="true" /></div>
           {insights.topDemand.length ? <ul className={styles.rankList}>{insights.topDemand.map((item) => <li key={item.topic}><strong>{item.topic}</strong><span>{item.count} {item.count === 1 ? "message" : "messages"}</span></li>)}</ul> : <EmptyState icon={TrendingUp} title="No demand pattern yet" description="Patterns appear as relevant messages are captured." />}
         </section>
       </section>
       <aside className={styles.stack}>
         <section className={styles.card}>
-          <div className={styles.sectionHeading}><div><h2>Ads and campaigns producing results</h2><p>Paid conversations and value attributed to the name entered when recording a result.</p></div><TrendingUp size={18} /></div>
+          <div className={styles.sectionHeading}><div><h2>Ads and campaigns producing results</h2><p>Paid conversations and value attributed to the name entered when recording a result.</p></div><TrendingUp size={18} aria-hidden="true" /></div>
           {privateInsights.topAds.length ? <ul className={styles.rankList}>{privateInsights.topAds.map((source) => <li key={source.adId}><strong>{source.adId}</strong><span>{source.paid} paid · {source.conversations} {source.conversations === 1 ? "conversation" : "conversations"} · {money(source.value)}</span></li>)}</ul> : <EmptyState icon={TrendingUp} title="No ad results recorded yet" description="Add an ad or campaign name when you record a private-chat result." />}
         </section>
         <section className={styles.card}>
-          <div className={styles.sectionHeading}><div><h2>Groups driving results</h2><p>Recorded revenue attributed to the original community source.</p></div><UsersRound size={18} /></div>
+          <div className={styles.sectionHeading}><div><h2>Groups driving results</h2><p>Recorded revenue attributed to the original community source.</p></div><UsersRound size={18} aria-hidden="true" /></div>
           {insights.topGroups.length ? <ul className={styles.rankList}>{insights.topGroups.map((group) => <li key={group.groupName}><strong>{group.groupName}</strong><span>{group.opportunities} opportunities · {money(group.revenue)} recorded</span></li>)}</ul> : <EmptyState icon={UsersRound} title="No group outcomes yet" description="Mark opportunities won to see which communities contribute revenue." />}
         </section>
         <section className={styles.card}>
-          <div className={styles.sectionHeading}><div><h2>Lost-sale reasons</h2><p>Reasons entered when conversations did not convert.</p></div><TrendingUp size={18} /></div>
+          <div className={styles.sectionHeading}><div><h2>Lost-sale reasons</h2><p>Reasons entered when conversations did not convert.</p></div><TrendingUp size={18} aria-hidden="true" /></div>
           {privateInsights.topObjections.length ? <ul className={styles.rankList}>{privateInsights.topObjections.map((item) => <li key={item.objection}><strong>{item.objection}</strong><span>{item.count} recorded {item.count === 1 ? "conversation" : "conversations"}</span></li>)}</ul> : <EmptyState icon={TrendingUp} title="No reasons recorded yet" description="Add an optional reason when recording a conversation result." />}
         </section>
         <KnowledgeReview workspace={workspace} suggestions={suggestions} />
@@ -718,7 +663,7 @@ function KnowledgeReview({ workspace, suggestions }: { workspace: Workspace; sug
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
-  return <section className={styles.card}><div className={styles.sectionHeading}><div><h2>Teach Pipelixr</h2><p>Unanswered questions wait here. Approve only facts you know are correct.</p></div><Lightbulb size={18} /></div><Notice feedback={feedback} />{suggestions.length === 0 ? <EmptyState icon={Lightbulb} title="Nothing to teach right now" description="Unanswered questions will appear here for your approval." /> : <div className={styles.stack}>{suggestions.map((suggestion) => <form key={suggestion.suggestionId} className={styles.knowledgeItem} onSubmit={async (event) => { event.preventDefault(); setBusy(suggestion.suggestionId); setFeedback(null); try { await review({ businessId: workspace.businessId, suggestionId: suggestion.suggestionId, decision: "approved", answer: answers[suggestion.suggestionId] ?? "" }); setAnswers((current) => ({ ...current, [suggestion.suggestionId]: "" })); setFeedback({ text: "Answer saved to your business knowledge." }); } catch { setFeedback({ text: "That answer couldn’t be saved. Please try again.", error: true }); } finally { setBusy(null); } }}><p className={styles.knowledgeQuestion}><MessageCircle size={13} aria-hidden="true" />{suggestion.question}</p><label className={styles.field}>Your verified answer<textarea className={`${styles.input} ${styles.textarea}`} placeholder="Write the correct answer in simple words" value={answers[suggestion.suggestionId] ?? ""} onChange={(event) => setAnswers((current) => ({ ...current, [suggestion.suggestionId]: event.target.value }))} /></label><div className={styles.actions}><button className={buttonClass.primary} disabled={busy !== null || (answers[suggestion.suggestionId]?.trim().length ?? 0) < 10}>{busy === suggestion.suggestionId ? "Saving…" : "Add to business knowledge"}</button><button type="button" className={buttonClass.ghost} disabled={busy !== null} onClick={async () => { setBusy(suggestion.suggestionId); setFeedback(null); try { await review({ businessId: workspace.businessId, suggestionId: suggestion.suggestionId, decision: "rejected" }); } catch { setFeedback({ text: "That suggestion couldn’t be dismissed. Please try again.", error: true }); } finally { setBusy(null); } }}>Dismiss</button></div></form>)}</div>}</section>;
+  return <section className={styles.card}><div className={styles.sectionHeading}><div><h2>Teach Pipelixr</h2><p>Unanswered questions wait here. Approve only facts you know are correct.</p></div><Lightbulb size={18} aria-hidden="true" /></div><Notice feedback={feedback} />{suggestions.length === 0 ? <EmptyState icon={Lightbulb} title="Nothing to teach right now" description="Unanswered questions will appear here for your approval." /> : <div className={styles.stack}>{suggestions.map((suggestion) => <form key={suggestion.suggestionId} className={styles.knowledgeItem} onSubmit={async (event) => { event.preventDefault(); setBusy(suggestion.suggestionId); setFeedback(null); try { await review({ businessId: workspace.businessId, suggestionId: suggestion.suggestionId, decision: "approved", answer: answers[suggestion.suggestionId] ?? "" }); setAnswers((current) => ({ ...current, [suggestion.suggestionId]: "" })); setFeedback({ text: "Answer saved to your business knowledge." }); } catch { setFeedback({ text: "That answer couldn’t be saved. Please try again.", error: true }); } finally { setBusy(null); } }}><p className={styles.knowledgeQuestion}><MessageCircle size={13} aria-hidden="true" />{suggestion.question}</p><label className={styles.field}>Your verified answer<textarea className={`${styles.input} ${styles.textarea}`} placeholder="Write the correct answer in simple words" value={answers[suggestion.suggestionId] ?? ""} onChange={(event) => setAnswers((current) => ({ ...current, [suggestion.suggestionId]: event.target.value }))} /></label><div className={styles.actions}><button className={buttonClass.primary} disabled={busy !== null || (answers[suggestion.suggestionId]?.trim().length ?? 0) < 10}>{busy === suggestion.suggestionId ? "Saving…" : "Add to business knowledge"}</button><button type="button" className={buttonClass.ghost} disabled={busy !== null} onClick={async () => { setBusy(suggestion.suggestionId); setFeedback(null); try { await review({ businessId: workspace.businessId, suggestionId: suggestion.suggestionId, decision: "rejected" }); } catch { setFeedback({ text: "That suggestion couldn’t be dismissed. Please try again.", error: true }); } finally { setBusy(null); } }}>Dismiss</button></div></form>)}</div>}</section>;
 }
 
 function MessageReview({ workspace }: { workspace: Workspace }) {
@@ -745,7 +690,7 @@ function MessageReview({ workspace }: { workspace: Workspace }) {
     </section>
     <aside className={styles.reviewAside}>
       <section className={styles.card}>
-        <div className={styles.sectionHeading}><div><h2>Classification quality</h2><p>Measured against your labeled sample.</p></div><ShieldCheck size={18} /></div>
+        <div className={styles.sectionHeading}><div><h2>Classification quality</h2><p>Measured against your labeled sample.</p></div><ShieldCheck size={18} aria-hidden="true" /></div>
         {evaluation ? <>
           <div className={styles.qualityList}>{quality.map((metric) => <div key={metric.label} className={styles.qualityRow}>
             <div className={styles.qualityTop}><span>{metric.label}</span><strong>{percent(metric.value)}</strong></div>

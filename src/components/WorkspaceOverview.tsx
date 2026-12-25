@@ -4,12 +4,13 @@ import Link from "next/link";
 import { useMutation, useQuery } from "convex/react";
 import { useState } from "react";
 import { useSession } from "next-auth/react";
-import { ArrowRight, CheckCheck, ChevronRight, Clock3, ListTodo, MessageCircle, Settings, ShoppingBag, UsersRound, Sparkles, X } from "lucide-react";
+import { ArrowRight, CheckCheck, ChevronRight, Clock3, ListTodo, MessageCircle, Settings, ShoppingBag, Sparkles, TriangleAlert, UsersRound, X } from "lucide-react";
 import { api } from "../../convex/_generated/api";
-import { formatDate, formatMoney, initials } from "@/lib/workspace-ui";
+import { actionReasonLabel, avatarTone, chatListTime, formatDate, formatMoney, initials } from "@/lib/workspace-ui";
 import type { Workspace } from "@/types/workspace";
 import { buttonClass, EmptyState, PageHeader, Panel, Pill, Stat, StatGrid } from "./dashboard-ui";
 import DashboardTour from "./DashboardTour";
+import { previewIcon } from "./MessagePreviewIcon";
 import { LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
 import styles from "./FoundationWorkspace.module.css";
 
@@ -22,61 +23,84 @@ export default function WorkspaceOverview({ workspace }: { workspace: Workspace 
   const contacts = useQuery(api.foundation.customers, { businessId: workspace.businessId });
   const firstName = session?.user?.name?.trim().split(/\s+/)[0];
   const connected = workspace.state === "connected";
+  const droppedUpdates = workspace.metaDrops?.dropped ?? 0;
   const [demoFeedback, setDemoFeedback] = useState<Feedback>(null);
   const [demoSaving, setDemoSaving] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const previewSeen = Boolean(demo && (demo.completedAt || demo.dismissedAt));
+  const showPreview = previewOpen || Boolean(demo && !demo.completedAt && !demo.dismissedAt);
 
   async function savePreview(outcome: "completed" | "dismissed") {
     if (demoSaving) return;
     setDemoSaving(true); setDemoFeedback(null);
-    try { await recordDemo({ businessId: workspace.businessId, outcome }); }
+    try { await recordDemo({ businessId: workspace.businessId, outcome }); setPreviewOpen(false); }
     catch { setDemoFeedback({ text: "Your preview progress couldn’t be saved. Try again.", error: true }); }
     finally { setDemoSaving(false); }
   }
 
+  function closePreview() {
+    setDemoFeedback(null);
+    if (previewSeen) setPreviewOpen(false);
+    else void savePreview("dismissed");
+  }
+
+  const queueHref = "/revenue?tab=queue";
+  const ordersHref = "/revenue?tab=orders";
+  const inboxHref = "/pipeline?view=conversations";
+
   return (
     <>
-      <PageHeader eyebrow={workspace.name} title={firstName ? `Hey, ${firstName}.` : "Your day, at a glance."} description="A little less catching up. A little more moving forward."
-        actions={<><DashboardTour key={workspace.businessId} businessId={workspace.businessId} /><Link href="/pipeline" className={buttonClass.secondary}><MessageCircle size={15} />Open inbox</Link></>} />
+      <PageHeader title={firstName ? `Hey, ${firstName}.` : "Your day, at a glance."} description="A little less catching up. A little more moving forward."
+        actions={<><DashboardTour key={workspace.businessId} businessId={workspace.businessId} />{previewSeen && !previewOpen && <button type="button" className={buttonClass.ghost} onClick={() => setPreviewOpen(true)}><Sparkles size={15} aria-hidden="true" />Workflow preview</button>}<Link href={inboxHref} className={buttonClass.secondary}><MessageCircle size={15} aria-hidden="true" />Open inbox</Link></>} />
       <StatGrid tourTarget="metrics">
-        <Stat label="Captured contacts" value={metrics?.leadsCaptured ?? "—"} hint="Contacts in the workspace, not all qualified leads" icon={UsersRound} />
-        <Stat label="Actions to review" value={actions?.length ?? "N/A"} hint="Ready for your attention" icon={ListTodo} />
-        <Stat label="Recorded orders" value={metrics?.orders ?? "N/A"} hint="Entered by you" icon={ShoppingBag} />
-        <Stat label="Claimed revenue" value={metrics ? formatMoney(metrics.claimedRecoveredRevenue) : "N/A"} hint="Seller-recorded, not independently verified" />
+        <Stat label="Captured contacts" value={metrics?.leadsCaptured ?? "—"} hint="Unique contacts in the workspace" icon={UsersRound} />
+        <Stat label="Actions to review" value={actions?.length ?? "—"} hint="Ready for your attention" icon={ListTodo} tone={actions && actions.length > 0 ? "warning" : "neutral"} />
+        <Stat label="Recorded orders" value={metrics?.orders ?? "—"} hint="Entered by you" icon={ShoppingBag} />
+        <Stat label="Claimed revenue" value={metrics ? formatMoney(metrics.claimedRecoveredRevenue) : "—"} hint="Seller-recorded, not independently verified" />
       </StatGrid>
+      {metrics?.mayBeTruncated && <p className={styles.statNote} role="status">These numbers reached the {metrics.recordLimit}-record review limit and may be incomplete.</p>}
+      {metrics && metrics.claimedRecoveredRevenue === 0 && metrics.paidOrders > 0 && <p className={styles.statNote}>Paid orders count as claimed revenue only when they’re linked to a manual follow-up. <Link href="/revenue?tab=revenue" className={styles.textLink}>Review revenue evidence</Link></p>}
       <div className={styles.overviewGrid}>
         <div className={styles.stack}>
           {!connected && !workspace.readOnly && <div className={styles.infoBanner}><MessageCircle size={18} aria-hidden="true" /><div><strong>{workspace.state === "pending" ? "Finish connecting WhatsApp." : workspace.state === "disconnected" ? "Connect WhatsApp to see new conversations." : "Check your WhatsApp connection."}</strong><br /><Link href="/settings?section=connection" className={styles.textLink}>Open connection settings</Link></div></div>}
-          {demo && !demo.completedAt && !demo.dismissedAt && <FirstFiveMinutes busy={demoSaving} feedback={demoFeedback} onComplete={() => void savePreview("completed")} onDismiss={() => void savePreview("dismissed")} />}
-          {connected && !workspace.aiEnabled && !workspace.readOnly && <div className={styles.infoBanner}><MessageCircle size={18} aria-hidden="true" /><div><strong>AI Assistant is off.</strong><br />WhatsApp messages still sync. <Link href="/pipeline" className={styles.textLink}>Open your inbox</Link></div></div>}
+          {connected && droppedUpdates > 0 && <div className={styles.infoBanner} data-tone="warning"><TriangleAlert size={18} aria-hidden="true" /><div><strong>Some WhatsApp updates didn’t reach Pipelixr.</strong><br />Meta sent {droppedUpdates} update{droppedUpdates === 1 ? "" : "s"} Pipelixr couldn’t accept{workspace.metaDrops?.inactive ? " while the connection was not active" : ""}{workspace.metaDrops?.lastSeenAt ? ` (last ${formatDate(workspace.metaDrops.lastSeenAt, workspace.timezone)})` : ""}. <Link href="/settings?section=connection" className={styles.textLink}>Check the connection</Link></div></div>}
+          {connected && droppedUpdates === 0 && workspace.lastError && <div className={styles.infoBanner} data-tone="warning"><TriangleAlert size={18} aria-hidden="true" /><div><strong>WhatsApp reported a connection problem.</strong><br />The last check{workspace.lastHealthAt ? ` on ${formatDate(workspace.lastHealthAt, workspace.timezone)}` : ""} flagged an issue. If messages stop arriving, check your connection. <Link href="/settings?section=connection" className={styles.textLink}>Open connection settings</Link></div></div>}
+          {showPreview && <FirstFiveMinutes busy={demoSaving} feedback={demoFeedback} onComplete={() => void savePreview("completed")} onDismiss={closePreview} />}
+          {connected && !workspace.aiEnabled && !workspace.readOnly && <div className={styles.infoBanner}><MessageCircle size={18} aria-hidden="true" /><div><strong>AI Assistant is off.</strong><br />WhatsApp messages still sync. <Link href="/pipeline?view=conversations" className={styles.textLink}>Open your inbox</Link></div></div>}
           {connected && !workspace.hasBusinessSystemPrompt && !workspace.readOnly && <div className={styles.infoBanner}><Sparkles size={18} aria-hidden="true" /><div><strong>Set up your reply playbook.</strong><br />Teach Pipelixr about your business before authorizing replies. <Link href="/settings?section=assistant" className={styles.textLink}>Teach Pipelixr</Link></div></div>}
-          <Panel title="Your next steps" description="Payment reminders first, then buying signals and quiet inquiries." tourTarget="actions" flush action={<Link href="/revenue" className={buttonClass.ghost}>View all<ArrowRight size={13} /></Link>}>
-            {actions === undefined ? <div style={{ padding: 20 }}><LoadingRows label="Loading your actions" /></div> : actions.length === 0 ?
-              <EmptyState icon={CheckCheck} title="You're all caught up" description="When a conversation needs attention, your next step appears here." action={<Link href="/pipeline" className={buttonClass.secondary}>Browse your inbox</Link>} /> :
-              <ul className={styles.focusList}>{actions.slice(0, 5).map((action) => <li key={action.taskId}><Link href="/revenue" className={styles.focusRow}>
-                <span className={styles.avatar}>{initials(action.customerName)}</span><div className={styles.focusText}><strong>{action.customerName}</strong><p>{action.reasonText}</p></div>
-                <div className={styles.focusTrailing}><Pill>{action.reason === "awaiting_payment" ? "Payment" : action.reason === "buying_signal" ? "Buying signal" : "Follow-up"}</Pill><ChevronRight size={15} /></div>
-              </Link></li>)}</ul>}
+          <Panel title="Your next steps" description={workspace.readOnly ? "Read-only while billing is paused. Restore access to act on these." : "Payment reminders first, then buying signals and quiet inquiries."} tourTarget="actions" flush action={<Link href={queueHref} className={buttonClass.ghost}>View all<ArrowRight size={13} aria-hidden="true" /></Link>}>
+            {actions === undefined ? <div className={styles.panelPadding}><LoadingRows label="Loading your actions" /></div> : actions.length === 0 ?
+              <EmptyState icon={CheckCheck} title="You're all caught up" description="When a conversation needs attention, your next step appears here." action={<Link href={inboxHref} className={buttonClass.secondary}>Browse your inbox</Link>} /> :
+              <ul className={styles.focusList}>{actions.slice(0, 5).map((action) => {
+                const body = <>
+                  <span className={styles.avatar} data-tone={avatarTone(action.customerName)} aria-hidden="true">{initials(action.customerName)}</span>
+                  <div className={styles.focusText}><strong>{action.customerName}</strong><p>{action.reasonText}</p></div>
+                  <div className={styles.focusTrailing}><time className={styles.rowTime} dateTime={new Date(action.availableAt).toISOString()}>{chatListTime(action.availableAt, workspace.timezone)}</time>{action.estimatedValue > 0 && <span className={styles.rowValue}>{formatMoney(action.estimatedValue)}</span>}<Pill>{actionReasonLabel(action.reason)}</Pill></div>
+                </>;
+                return <li key={action.taskId}>{workspace.readOnly ? <div className={styles.focusRow}>{body}</div> : <Link href={queueHref} className={styles.focusRow}>{body}{<ChevronRight size={15} aria-hidden="true" />}</Link>}</li>;
+              })}</ul>}
           </Panel>
-          <Panel title="Recent conversations" description="Your latest customer messages, all in one place." tourTarget="conversations" flush action={<Link href="/pipeline" className={buttonClass.ghost}>See inbox<ArrowRight size={13} /></Link>}>
-            {contacts === undefined ? <div className={styles.loading} role="status">Loading conversations…</div> : contacts.length === 0 ?
+          <Panel title="Recent conversations" description="Your latest chats, newest first." tourTarget="conversations" flush action={<Link href={inboxHref} className={buttonClass.ghost}>See inbox<ArrowRight size={13} aria-hidden="true" /></Link>}>
+            {contacts === undefined ? <div className={styles.panelPadding}><LoadingRows label="Loading conversations" /></div> : contacts.length === 0 ?
               <EmptyState icon={MessageCircle} title="A fresh start" description="New direct messages appear here after you connect WhatsApp and accept the data-processing terms." /> :
-              <ul className={styles.focusList}>{contacts.slice(0, 4).map((contact) => <li key={contact.customerId}><Link href={`/pipeline?contact=${encodeURIComponent(contact.customerId)}`} className={styles.focusRow}>
-                <span className={styles.avatar}>{initials(contact.name)}</span><div className={styles.focusText}><strong>{contact.name}</strong><p>View captured conversation</p></div><div className={styles.focusTrailing}><time className={styles.finePrint}>{formatDate(contact.lastActivityAt, workspace.timezone)}</time><ChevronRight size={15} /></div>
-              </Link></li>)}</ul>}
+              <>
+                <ul className={styles.focusList}>{contacts.slice(0, 5).map((contact) => <li key={contact.customerId}><Link href={`/pipeline?view=conversations&contact=${encodeURIComponent(contact.customerId)}`} className={styles.focusRow}>
+                  <span className={styles.avatar} data-tone={avatarTone(contact.name)} aria-hidden="true">{initials(contact.name)}</span>
+                  <div className={styles.focusText}><strong>{contact.name}</strong><p data-awaiting={contact.lastMessageRole === "customer" || undefined}>{contact.lastMessageText ? <>{previewIcon(contact.lastMessageType)}<span className={styles.focusPreview}>{contact.lastMessageRole === "owner" ? "You: " : ""}{contact.lastMessageText}</span></> : <span className={styles.focusEmpty}>No retained messages</span>}</p></div>
+                  <div className={styles.focusTrailing}><time className={styles.rowTime} dateTime={new Date(contact.lastActivityAt).toISOString()}>{chatListTime(contact.lastActivityAt, workspace.timezone)}</time>{contact.lastMessageRole === "customer" && <Pill dot tone="warning">Needs reply</Pill>}<ChevronRight size={15} aria-hidden="true" /></div>
+                </Link></li>)}</ul>
+                {contacts.length >= 50 && <p className={styles.panelFoot}>Showing the 50 most recent conversations.</p>}
+              </>}
           </Panel>
-          {metrics?.mayBeTruncated && <p className={styles.finePrint} role="status">This summary reached the {metrics.recordLimit}-record review limit and may be incomplete.</p>}
         </div>
         <aside className={styles.summaryRail} aria-label="Business summary">
           <div className={styles.card} data-dashboard-tour="workspace">
-            <div className={styles.businessHeader}><span className={styles.avatar}>{initials(workspace.name)}</span><div><strong>{workspace.name}</strong><p>Your business workspace</p></div></div>
+            <div className={styles.businessHeader}><span className={styles.avatar} data-tone={avatarTone(workspace.name)} aria-hidden="true">{initials(workspace.name)}</span><div><strong>{workspace.name}</strong><p>Your business workspace</p></div></div>
             <div className={styles.statusLine}><span>WhatsApp</span><Pill dot tone={connected ? "positive" : "neutral"}>{connected ? "Connected" : "Not connected"}</Pill></div>
-            <div className={styles.quickLinks}><Link className={styles.quickLink} href="/settings"><Settings size={16} />Workspace settings<ChevronRight size={14} /></Link><Link className={styles.quickLink} href="/revenue"><ShoppingBag size={16} />Orders & outcomes<ChevronRight size={14} /></Link></div>
+            {connected && workspace.lastHealthAt && <p className={styles.statusMeta}>Last checked {formatDate(workspace.lastHealthAt, workspace.timezone)}</p>}
+            <div className={styles.quickLinks}><Link className={styles.quickLink} href="/settings"><Settings size={16} aria-hidden="true" />Workspace settings<ChevronRight size={14} aria-hidden="true" /></Link><Link className={styles.quickLink} href={queueHref}><ListTodo size={16} aria-hidden="true" />Follow-ups<ChevronRight size={14} aria-hidden="true" /></Link><Link className={styles.quickLink} href={ordersHref}><ShoppingBag size={16} aria-hidden="true" />Orders &amp; outcomes<ChevronRight size={14} aria-hidden="true" /></Link></div>
           </div>
-          <div className={styles.card}>
-            <p className={styles.railHeading}>A simpler daily routine</p>
-            <ol className={styles.workflow}><li><span>1</span><div><strong>Catch up</strong><p>Check your recent customer conversations.</p></div></li><li><span>2</span><div><strong>Follow through</strong><p>Review a draft and reply yourself in WhatsApp.</p></div></li><li><span>3</span><div><strong>Keep track</strong><p>Record the outcome. See what’s moving.</p></div></li></ol>
-          </div>
-          <p className={styles.finePrint}><Clock3 size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />Your time zone: {workspace.timezone}.<br />Pipelixr replies only where you explicitly authorize it and only after a complete reply playbook is saved. Revenue is seller-recorded unless independently verified.</p>
+          <p className={styles.finePrint}><Clock3 size={12} aria-hidden="true" style={{ verticalAlign: "middle", marginRight: 4 }} />Your time zone: {workspace.timezone}.<br />Pipelixr replies only where you explicitly authorize it and only after a complete reply playbook is saved. Revenue is seller-recorded unless independently verified.</p>
         </aside>
       </div>
     </>

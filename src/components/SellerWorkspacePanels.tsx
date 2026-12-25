@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
 import { ArrowUpRight, CheckCheck, Clock3, Copy, ExternalLink, ListTodo, Receipt, ShieldCheck } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import type { FollowUp, SellerAction, SellerOrder, Workspace } from "@/types/workspace";
-import { formatDate, formatMoney, initials, titleCase } from "@/lib/workspace-ui";
+import { actionReasonLabel, actionsTabFromParam, avatarTone, formatDate, formatMoney, initials, titleCase, type ActionsTab } from "@/lib/workspace-ui";
 import { buttonClass, EmptyState, PageHeader, Panel, Pill, Segmented, Stat, StatGrid } from "./dashboard-ui";
 import { ConfirmDialog, LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
 import styles from "./FoundationWorkspace.module.css";
@@ -14,7 +15,33 @@ import CommerceOperations from "./CommerceOperations";
 import AppointmentsPanel from "./AppointmentsPanel";
 
 export default function SellerWorkspacePanels({ workspace }: { workspace: Workspace }) {
-  const [tab, setTab] = useState<"operations" | "appointments" | "queue" | "orders" | "revenue">("operations");
+  return (
+    <Suspense fallback={<LoadingRows label="Loading actions" />}>
+      <PanelsBody workspace={workspace} />
+    </Suspense>
+  );
+}
+
+function PanelsBody({ workspace }: { workspace: Workspace }) {
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const requestedTab = actionsTabFromParam(tabParam);
+  // The address bar is authoritative so deep links such as /revenue?tab=queue
+  // land on the right view; sync during render to avoid a stale first paint.
+  const [selection, setSelection] = useState<{ param: string | null; tab: ActionsTab }>({ param: tabParam, tab: requestedTab });
+  if (selection.param !== tabParam) setSelection({ param: tabParam, tab: requestedTab });
+  const tab = selection.tab;
+
+  function setTab(next: ActionsTab) {
+    // Record the current URL param so a stale `useSearchParams()` value cannot
+    // snap the view back before the history update is reflected.
+    setSelection({ param: tabParam, tab: next });
+    const url = new URL(window.location.href);
+    if (next === "operations") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", next);
+    window.history.replaceState(null, "", url);
+  }
+
   return (
     <>
       {tab !== "operations" && <PageHeader title="A clear next step." description="See what Pipelixr has followed up on, keep track of an order, and spot what comes next." />}
@@ -40,14 +67,14 @@ function ActionQueue({ workspace }: { workspace: Workspace }) {
 
   return (
     <div className={styles.stack}>
-      <div className={styles.infoBanner}><ShieldCheck size={18} /><span>Pipelixr sends follow-ups for you inside your working hours. Anything still listed here is waiting on your settings or a channel limit — <strong>you can send one yourself in WhatsApp at any time.</strong></span></div>
+      <div className={styles.infoBanner}><ShieldCheck size={18} aria-hidden="true" /><span>Pipelixr sends follow-ups for you inside your working hours. Anything still listed here is waiting on your settings or a channel limit — <strong>you can send one yourself in WhatsApp at any time.</strong></span></div>
       <div className={`${styles.toolbar} ${styles.toolbarTight}`}><Segmented label="Filter actions" value={filter} onChange={setFilter} options={[{ value: "all", label: `All${actions ? ` (${actions.length})` : ""}` }, { value: "payment", label: "Payments" }, { value: "signals", label: "Buying signals" }]} />
-        <button className={buttonClass.ghost} disabled={!digest} onClick={async () => { try { if (digest) { await navigator.clipboard.writeText(digest.text); setFeedback({ text: "Daily summary copied. Nothing has been sent." }); } } catch { setFeedback({ text: "Clipboard access is unavailable. Please try again.", error: true }); } }}><Copy size={14} />Copy daily summary</button>
+        <button className={buttonClass.ghost} disabled={!digest} onClick={async () => { try { if (digest) { await navigator.clipboard.writeText(digest.text); setFeedback({ text: "Daily summary copied. Nothing has been sent." }); } } catch { setFeedback({ text: "Clipboard access is unavailable. Please try again.", error: true }); } }}><Copy size={14} aria-hidden="true" />Copy daily summary</button>
       </div>
       <Notice feedback={feedback} />
       {actions === undefined ? <LoadingRows label="Loading action queue" /> : filtered?.length === 0 ? <div className={styles.card}><EmptyState icon={CheckCheck} title={filter === "all" ? "All caught up" : "No actions in this filter"} description={filter === "all" ? "Pipelixr writes and sends these automatically. Anything listed here is waiting on your delivery settings." : "Try All to see your other pending actions."} /></div> :
         <ol className={styles.report} aria-label="Ranked action queue">{filtered?.map((entry) => <ActionRow key={entry.taskId} businessId={workspace.businessId} entry={entry} readOnly={workspace.readOnly} />)}</ol>}
-      {followUps === undefined ? <div className={styles.loading} role="status">Loading scheduled follow-ups…</div> : Boolean(deferred?.length) && <section className={styles.stack} aria-labelledby="other-suggestions"><div className={styles.sectionHeading}><div><h2 id="other-suggestions">Waiting to send</h2><p>Deferred by your quiet hours, cooldown, or daily limit.</p></div><Clock3 size={17} /></div><ol className={styles.report}>{deferred?.map((entry) => <FollowUpRow key={entry.taskId} businessId={workspace.businessId} entry={entry} timezone={workspace.timezone} readOnly={workspace.readOnly} />)}</ol></section>}
+      {followUps === undefined ? <div className={styles.loading} role="status">Loading scheduled follow-ups…</div> : Boolean(deferred?.length) && <section className={styles.stack} aria-labelledby="other-suggestions"><div className={styles.sectionHeading}><div><h2 id="other-suggestions">Waiting to send</h2><p>Deferred by your quiet hours, cooldown, or daily limit.</p></div><Clock3 size={17} aria-hidden="true" /></div><ol className={styles.report}>{deferred?.map((entry) => <FollowUpRow key={entry.taskId} businessId={workspace.businessId} entry={entry} timezone={workspace.timezone} readOnly={workspace.readOnly} />)}</ol></section>}
     </div>
   );
 }
@@ -80,12 +107,12 @@ function ActionRow({ businessId, entry, readOnly }: { businessId: Id<"businesses
 
   return (
     <li className={styles.actionCard}>
-      <div className={styles.itemHead}><span className={styles.avatar}>{initials(entry.customerName)}</span><div><strong>{entry.customerName}</strong><p>{titleCase(entry.journeyStage)}{entry.estimatedValue > 0 ? ` · ${formatMoney(entry.estimatedValue)}` : ""}</p></div><Pill>{entry.reason === "awaiting_payment" ? "Payment reminder" : entry.reason === "buying_signal" ? "Buying signal" : "Quiet inquiry"}</Pill></div>
+      <div className={styles.itemHead}><span className={styles.avatar} data-tone={avatarTone(entry.customerName)} aria-hidden="true">{initials(entry.customerName)}</span><div><strong>{entry.customerName}</strong><p>{titleCase(entry.journeyStage)}{entry.estimatedValue > 0 ? ` · ${formatMoney(entry.estimatedValue)}` : ""}</p></div><Pill>{actionReasonLabel(entry.reason)}</Pill></div>
       <p className={styles.itemMeta}>{entry.reasonText}</p>
       <blockquote className={styles.quote}>{entry.draftText}</blockquote>
       {!readOnly && <div className={styles.actions}>
-        <button className={buttonClass.secondary} disabled={busy} onClick={() => void save(() => navigator.clipboard.writeText(entry.draftText), "Draft copied. Check the conversation before sending.")}><Copy size={14} />Copy draft</button>
-        {entry.routablePhone ? <a className={buttonClass.primary} href={`https://wa.me/${entry.routablePhone}?text=${encodeURIComponent(entry.draftText)}`} target="_blank" rel="noopener noreferrer">Open WhatsApp<ArrowUpRight size={14} /></a> : <Pill>Private identity · open WhatsApp manually</Pill>}
+        <button className={buttonClass.secondary} disabled={busy} onClick={() => void save(() => navigator.clipboard.writeText(entry.draftText), "Draft copied. Check the conversation before sending.")}><Copy size={14} aria-hidden="true" />Copy draft</button>
+        {entry.routablePhone ? <a className={buttonClass.primary} href={`https://wa.me/${entry.routablePhone}?text=${encodeURIComponent(entry.draftText)}`} target="_blank" rel="noopener noreferrer">Open WhatsApp<ArrowUpRight size={14} aria-hidden="true" /></a> : <Pill>Private identity · open WhatsApp manually</Pill>}
         <button className={buttonClass.ghost} disabled={busy} onClick={() => setConfirmation("sent")}>Record sent manually</button>
         <button className={buttonClass.ghost} disabled={busy} onClick={() => void save(() => skipTask({ businessId, taskId: entry.taskId, idempotencyKey: actionKey("skip") }), "Action skipped.")}>Skip</button>
       </div>}
@@ -116,9 +143,9 @@ function FollowUpRow({ businessId, entry, timezone, readOnly }: { businessId: Id
   }
   const automatic = entry.autoState === "scheduled" || entry.autoState === "drafted" || entry.autoState === "dispatching";
   return <li className={styles.actionCard}>
-    <div className={styles.itemHead}><span className={styles.avatar}>{initials(entry.customerName)}</span><div><strong>{entry.customerName}</strong><p>{titleCase(entry.journeyStage)}</p></div><Pill dot tone={automatic ? "positive" : "neutral"}>{automatic ? "Pipelixr will send" : available ? "Ready to review" : "Scheduled"}</Pill></div>
+    <div className={styles.itemHead}><span className={styles.avatar} data-tone={avatarTone(entry.customerName)} aria-hidden="true">{initials(entry.customerName)}</span><div><strong>{entry.customerName}</strong><p>{titleCase(entry.journeyStage)}</p></div><Pill dot tone={automatic ? "positive" : "neutral"}>{automatic ? "Pipelixr will send" : available ? "Ready to review" : "Scheduled"}</Pill></div>
     <blockquote className={styles.quote}>{entry.draftText}</blockquote><p className={styles.itemMeta}>{automatic ? `Sends automatically ${formatDate(entry.availableAt, timezone)}` : available ? "Available now" : `Available ${formatDate(entry.availableAt, timezone)}`} · {entry.draftSource === "ai" ? "Written from this conversation" : "Safe template"}</p>
-    {!readOnly && <div className={styles.actions}><button className={buttonClass.secondary} disabled={busy || !available} onClick={() => void complete(() => navigator.clipboard.writeText(entry.draftText), "Draft copied. Review before sending.")}><Copy size={14} />Copy draft</button>{entry.routablePhone && available ? <a href={`https://wa.me/${entry.routablePhone}?text=${encodeURIComponent(entry.draftText)}`} className={buttonClass.primary} target="_blank" rel="noopener noreferrer">Open WhatsApp<ExternalLink size={13} /></a> : <span className={styles.helper}>{!entry.routablePhone ? "Open WhatsApp manually" : "Available after your policy window"}</span>}<button className={buttonClass.ghost} disabled={busy || !available} onClick={() => void complete(() => markHandled({ businessId, taskId: entry.taskId }), "Marked as handled outside Pipelixr.")}>Mark handled</button><button className={buttonClass.ghost} disabled={busy} onClick={() => void complete(() => skip({ businessId, taskId: entry.taskId }), "Suggestion skipped.")}>Skip</button></div>}
+    {!readOnly && <div className={styles.actions}><button className={buttonClass.secondary} disabled={busy || !available} onClick={() => void complete(() => navigator.clipboard.writeText(entry.draftText), "Draft copied. Review before sending.")}><Copy size={14} aria-hidden="true" />Copy draft</button>{entry.routablePhone && available ? <a href={`https://wa.me/${entry.routablePhone}?text=${encodeURIComponent(entry.draftText)}`} className={buttonClass.primary} target="_blank" rel="noopener noreferrer">Open WhatsApp<ExternalLink size={13} aria-hidden="true" /></a> : <span className={styles.helper}>{!entry.routablePhone ? "Open WhatsApp manually" : "Available after your policy window"}</span>}<button className={buttonClass.ghost} disabled={busy || !available} onClick={() => void complete(() => markHandled({ businessId, taskId: entry.taskId }), "Marked as handled outside Pipelixr.")}>Mark handled</button><button className={buttonClass.ghost} disabled={busy} onClick={() => void complete(() => skip({ businessId, taskId: entry.taskId }), "Suggestion skipped.")}>Skip</button></div>}
     <details className={styles.details}><summary>Trigger & safety details</summary><blockquote className={styles.quote}>{entry.triggerMessage}</blockquote>{entry.guardrailCode && <p className={styles.helper}>Guardrail fallback: {entry.guardrailCode}</p>}</details>
     {feedback && <div className={styles.noticeOffset}><Notice feedback={feedback} /></div>}
   </li>;
@@ -129,7 +156,7 @@ function OrdersPanel({ workspace }: { workspace: Workspace }) {
   const [filter, setFilter] = useState<"all" | "awaiting" | "paid">("all");
   const filtered = orders?.filter((order) => filter === "all" || (filter === "awaiting" ? order.status === "awaiting_payment" : ["paid", "processing", "shipped", "delivered"].includes(order.status)));
   return <div className={styles.stack}>
-    <div className={styles.infoBanner}><Receipt size={18} /><span>Orders and payment statuses are recorded by you. They are not independently verified payment confirmations.</span></div>
+    <div className={styles.infoBanner}><Receipt size={18} aria-hidden="true" /><span>Orders and payment statuses are recorded by you. They are not independently verified payment confirmations.</span></div>
     <div><Segmented label="Order filter" value={filter} onChange={setFilter} options={[{ value: "all", label: "All orders" }, { value: "awaiting", label: "Awaiting payment" }, { value: "paid", label: "Paid" }]} /></div>
     <Panel title="Your recorded orders" description="Create an order from a customer action in your queue." flush>
       {orders === undefined ? <div className={styles.panelPadding}><LoadingRows label="Loading orders" /></div> : filtered?.length === 0 ? <EmptyState icon={Receipt} title="No orders here yet" description="Record an order from the action queue to keep its payment and outcome together." /> :
@@ -161,14 +188,14 @@ function RevenuePanel({ workspace }: { workspace: Workspace }) {
   const audit = useQuery(api.measurement.attributionAudit, { businessId: workspace.businessId });
   const missed = useQuery(api.readOnly.missedRevenueReport, { businessId: workspace.businessId });
   return <div className={styles.stack}>
-    <div className={styles.infoBanner}><ShieldCheck size={18} /><span><strong>Clarity over inflated numbers.</strong> Claimed revenue uses your recorded outcomes. Confirmed revenue remains zero until independent payment evidence is available.</span></div>
-    <StatGrid><Stat label="Claimed recovered" value={metrics ? formatMoney(metrics.claimedRecoveredRevenue) : "N/A"} hint="Seller-recorded evidence" /><Stat label="Confirmed recovered" value={metrics ? formatMoney(metrics.confirmedRecoveredRevenue) : "N/A"} hint="Independent confirmation required" /><Stat label="Buyers replied" value={metrics?.buyersRepliedAfterFollowUp ?? "N/A"} hint="After a recorded follow-up" /><Stat label="Missed opportunities" value={metrics?.missedOpportunities ?? "N/A"} hint="Unanswered buying signals" /></StatGrid>
+    <div className={styles.infoBanner}><ShieldCheck size={18} aria-hidden="true" /><span><strong>Clarity over inflated numbers.</strong> Claimed revenue uses your recorded outcomes. Confirmed revenue remains zero until independent payment evidence is available.</span></div>
+    <StatGrid><Stat label="Claimed recovered" value={metrics ? formatMoney(metrics.claimedRecoveredRevenue) : "—"} hint="Seller-recorded evidence" /><Stat label="Confirmed recovered" value={metrics ? formatMoney(metrics.confirmedRecoveredRevenue) : "—"} hint="Independent confirmation required" /><Stat label="Buyers replied" value={metrics?.buyersRepliedAfterFollowUp ?? "—"} hint="After a recorded follow-up" /><Stat label="Missed opportunities" value={metrics?.missedOpportunities ?? "—"} hint="Unanswered buying signals" /></StatGrid>
     {metrics?.mayBeTruncated && <p className={styles.helper} role="status">These metrics reached the {metrics.recordLimit}-record limit and may be incomplete.</p>}
     <Panel title="Revenue evidence" description="An auditable record of what was claimed, rejected, or reversed.">
       {audit === undefined ? <LoadingRows label="Loading revenue evidence" /> : audit.length === 0 ? <EmptyState icon={ListTodo} title="No attribution records yet" description="Revenue evidence appears when you record a paid outcome linked to a manual follow-up." /> : <ul className={styles.auditList}>{audit.map((entry) => <li key={entry.attributionId}><div className={styles.itemBetween}><strong>{formatMoney(entry.claimedValue)} claimed · {formatMoney(entry.confirmedValue)} confirmed</strong><Pill>{titleCase(entry.state)}</Pill></div><p>{entry.reason}</p><p>Manual send {formatDate(entry.manualSentAt, workspace.timezone)} · order won {formatDate(entry.orderWonAt, workspace.timezone)} · {entry.windowDays}-day attribution window</p></li>)}</ul>}
     </Panel>
     <Panel title="Missed buying signals" description="Unanswered messages past their response window. Not a recovered-revenue or sales-value estimate.">
-      {missed === undefined ? <LoadingRows label="Loading missed buying signals" /> : missed.length === 0 ? <EmptyState icon={CheckCheck} title="No overdue buying signals" description="Messages that meet the report rules appear here if they pass their response deadline." /> : <ul className={styles.report}>{missed.map((entry) => <li className={styles.actionCard} key={entry.opportunityId}><div className={styles.itemHead}><span className={styles.avatar}>{initials(entry.customerName)}</span><div><strong>{entry.customerName}</strong><p>Due {formatDate(entry.dueAt, workspace.timezone)} · {entry.responseWindowMinutes}-minute window</p></div></div><blockquote className={styles.quote}>{entry.message}</blockquote><details className={styles.details}><summary>Classification evidence</summary><p className={styles.helper}>{Math.round(entry.classifierConfidence * 100)}% confidence · {entry.classifierVersion} · {entry.ruleIds.join(", ")}</p></details></li>)}</ul>}
+      {missed === undefined ? <LoadingRows label="Loading missed buying signals" /> : missed.length === 0 ? <EmptyState icon={CheckCheck} title="No overdue buying signals" description="Messages that meet the report rules appear here if they pass their response deadline." /> : <ul className={styles.report}>{missed.map((entry) => <li className={styles.actionCard} key={entry.opportunityId}><div className={styles.itemHead}><span className={styles.avatar} data-tone={avatarTone(entry.customerName)} aria-hidden="true">{initials(entry.customerName)}</span><div><strong>{entry.customerName}</strong><p>Due {formatDate(entry.dueAt, workspace.timezone)} · {entry.responseWindowMinutes}-minute window</p></div></div><blockquote className={styles.quote}>{entry.message}</blockquote><details className={styles.details}><summary>Classification evidence</summary><p className={styles.helper}>{Math.round(entry.classifierConfidence * 100)}% confidence · {entry.classifierVersion} · {entry.ruleIds.join(", ")}</p></details></li>)}</ul>}
     </Panel>
   </div>;
 }

@@ -64,15 +64,15 @@ export default function AppointmentsPanel({ workspace }: { workspace: Workspace 
   if (agenda === undefined) return <div className={styles.card}><LoadingRows label="Loading appointments" /></div>;
 
   return <div className={styles.stack}>
-    {!agenda.enabled && <div className={styles.infoBanner}><CalendarDays size={18} /><span><strong>Appointment booking is off.</strong> Add services, weekly hours, and connect Google Calendar to let customers book in WhatsApp. <Link href="/settings?section=appointments">Set up appointments</Link>.</span></div>}
-    {agenda.enabled && (!agenda.integration || agenda.integration.state !== "connected") && <div className={styles.infoBanner}><ShieldAlert size={18} /><span>Google Calendar is not connected. Pipelixr will not offer or confirm any time until it is reconnected. <Link href="/settings?section=appointments">Open appointment settings</Link>.</span></div>}
+    {!agenda.enabled && <div className={styles.infoBanner}><CalendarDays size={18} aria-hidden="true" /><span><strong>Appointment booking is off.</strong> Add services, weekly hours, and connect Google Calendar to let customers book in WhatsApp. <Link href="/settings?section=appointments">Set up appointments</Link>.</span></div>}
+    {agenda.enabled && (!agenda.integration || agenda.integration.state !== "connected") && <div className={styles.infoBanner}><ShieldAlert size={18} aria-hidden="true" /><span>Google Calendar is not connected. Pipelixr will not offer or confirm any time until it is reconnected. <Link href="/settings?section=appointments">Open appointment settings</Link>.</span></div>}
     <div className={styles.metrics}>
       <div className={styles.metric}><strong>{agenda.pending.length}</strong><span>Awaiting your approval</span></div>
       <div className={styles.metric}><strong>{agenda.upcoming.length}</strong><span>Upcoming confirmed</span></div>
     </div>
 
     <section className={styles.card} aria-labelledby="pending-appointments">
-      <div className={styles.sectionHeading}><div><h2 id="pending-appointments">Awaiting approval</h2><p>Bookings that need a decision before the customer is confirmed.</p></div><CalendarClock size={18} /></div>
+      <div className={styles.sectionHeading}><div><h2 id="pending-appointments">Awaiting approval</h2><p>Bookings that need a decision before the customer is confirmed.</p></div><CalendarClock size={18} aria-hidden="true" /></div>
       {agenda.pending.length === 0 ? <EmptyState icon={CheckCheck} title="Nothing waiting" description="Bookings that require your approval appear here." /> :
         <ul className={styles.detailList}>{agenda.pending.map((row) => <AppointmentRow key={row.id} row={row} timezone={agenda.timezone} workspace={workspace} pending />)}</ul>}
     </section>
@@ -126,13 +126,13 @@ function AppointmentRow({ row, timezone, workspace, pending, past }: { row: Agen
     </div>
     <Pill tone={row.state === "confirmed" ? "positive" : row.state === "pending_approval" ? "neutral" : row.state === "no_show" ? "danger" : "neutral"}>{stateLabel(row.state)}</Pill>
     {!workspace.readOnly && !past && <div className={styles.detailItemActions}>
-      {pending && <button className={buttonClass.primary} disabled={busy} onClick={() => void execute(() => approve({ businessId: workspace.businessId, appointmentId: row.id }), "Appointment confirmed. The customer has been told.")}><Check size={13} />Approve</button>}
-      {pending && <button className={buttonClass.danger} disabled={busy} onClick={() => setConfirmation("decline")}><X size={13} />Decline</button>}
+      {pending && <button className={buttonClass.primary} disabled={busy} onClick={() => void execute(() => approve({ businessId: workspace.businessId, appointmentId: row.id }), "Appointment confirmed. The customer has been told.")}><Check size={13} aria-hidden="true" />Approve</button>}
+      {pending && <button className={buttonClass.danger} disabled={busy} onClick={() => setConfirmation("decline")}><X size={13} aria-hidden="true" />Decline</button>}
       {row.state === "confirmed" && <button className={buttonClass.ghost} disabled={busy} onClick={() => setConfirmation("complete")}>Complete</button>}
       {row.state === "confirmed" && <button className={buttonClass.ghost} disabled={busy} onClick={() => setConfirmation("no_show")}>No show</button>}
       {row.state === "confirmed" && <button className={buttonClass.ghost} disabled={busy} onClick={() => setConfirmation("cancel")}>Cancel</button>}
-      {row.googleSyncState === "failed" && <button className={buttonClass.secondary} disabled={busy} onClick={() => void execute(() => retry({ businessId: workspace.businessId, appointmentId: row.id }), "Calendar sync retried.")}><RefreshCw size={13} />Retry calendar sync</button>}
-      {row.conversationId && <Link className={buttonClass.ghost} href={`/inbox?conversation=${row.conversationId}`}><Link2 size={13} />Open chat</Link>}
+      {row.googleSyncState === "failed" && <button className={buttonClass.secondary} disabled={busy} onClick={() => void execute(() => retry({ businessId: workspace.businessId, appointmentId: row.id }), "Calendar sync retried.")}><RefreshCw size={13} aria-hidden="true" />Retry calendar sync</button>}
+      {row.conversationId && <Link className={buttonClass.ghost} href={`/inbox?conversation=${row.conversationId}`}><Link2 size={13} aria-hidden="true" />Open chat</Link>}
     </div>}
     {feedback && <div className={styles.noticeOffset}><Notice feedback={feedback} /></div>}
     <ConfirmDialog

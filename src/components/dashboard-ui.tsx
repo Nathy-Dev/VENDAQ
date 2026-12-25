@@ -54,7 +54,7 @@ export function Stat({
         <span className={styles.statLabel}>{label}</span>
         {Icon && (
           <span className={styles.statIcon}>
-            <Icon size={15} />
+            <Icon size={15} aria-hidden="true" />
           </span>
         )}
       </div>
@@ -144,7 +144,7 @@ export function Pill({
 }) {
   return (
     <span className={styles.pill} data-tone={tone}>
-      {dot && <span className={styles.pillDot} />}
+      {dot && <span className={styles.pillDot} aria-hidden="true" />}
       {children}
     </span>
   );
@@ -167,7 +167,7 @@ export function EmptyState({
     <div className={styles.empty}>
       {Icon && (
         <span className={styles.emptyIcon}>
-          <Icon size={19} />
+          <Icon size={19} aria-hidden="true" />
         </span>
       )}
       <p className={styles.emptyTitle}>{title}</p>
