@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { usePathname, useSearchParams } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import { useAction, useMutation, useQuery } from "convex/react";
@@ -43,8 +44,6 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { nairaFromKobo as money } from "@/lib/plan-presentation";
 import Brand from "../Brand";
 import DocumentLink from "../DocumentLink";
-import AdminSupportQueue from "./AdminSupportQueue";
-import AdminBilling from "./AdminBilling";
 import {
   AdminLoading,
   AttentionItem,
@@ -76,6 +75,13 @@ import {
 } from "./AdminUi";
 import { billingNavGroups, billingViewHref, billingViewLabel, parseBillingView } from "./AdminBillingUi";
 import styles from "./AdminConsole.module.css";
+
+const AdminSupportQueue = dynamic(() => import("./AdminSupportQueue"), {
+  loading: () => <AdminLoading label="Loading support requests" embedded />,
+});
+const AdminBilling = dynamic(() => import("./AdminBilling"), {
+  loading: () => <AdminLoading label="Loading billing tools" embedded />,
+});
 
 type Section = "overview" | "learning" | "businesses" | "operations" | "billing";
 

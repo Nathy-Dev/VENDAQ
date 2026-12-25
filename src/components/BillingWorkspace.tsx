@@ -5,7 +5,7 @@ import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/reac
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Building2, CalendarClock, Check, CircleAlert, CircleCheck, CircleX, Clock3, Gauge,
+  Building2, CalendarClock, Check, CircleAlert, CircleCheck, CircleX, Gauge,
   Info, LifeBuoy, LockKeyhole, ReceiptText, RotateCcw, Sparkles, Sprout, Ticket, Timer,
   TrendingUp, Wallet, X,
 } from "lucide-react";
@@ -15,7 +15,8 @@ import { billingChargeNote, nairaFromKobo } from "@/lib/plan-presentation";
 import { convexErrorCode } from "@/lib/convex-errors";
 import { billingSupportHref } from "@/lib/workspace-ui";
 import { PageHeader, Panel, Pill, Segmented, buttonClass } from "./dashboard-ui";
-import { ConfirmDialog, Notice, type Feedback } from "./WorkspaceFeedback";
+import { ConfirmDialog, LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
+import { WorkspacePageSkeleton } from "./Skeleton";
 import styles from "./BillingWorkspace.module.css";
 
 const statuses: Record<string, string> = {
@@ -145,7 +146,7 @@ export default function BillingWorkspace({ timezone }: { timezone: string }) {
     finally { operation.current = false; setConfirmCancel(false); setBusy(null); }
   }
 
-  if (overview === undefined) return <div className={styles.loading} role="status"><span className={styles.spinner} aria-hidden="true" />Loading billing…</div>;
+  if (overview === undefined) return <div role="status" aria-label="Loading billing"><span className="sr-only">Loading billing</span><WorkspacePageSkeleton /></div>;
   if (!overview) return <Panel title="Billing isn’t available" description="Create a business workspace before choosing a plan." action={<Link className={buttonClass.primary} href="/onboarding">Set up workspace</Link>}><p>No payment has been started.</p></Panel>;
 
   const currentLabel = overview.plan === "trial" ? "Growth trial" : overview.status === "trialing" && overview.readOnly || overview.plan === "none" ? "No active plan" : overview.plan[0].toUpperCase() + overview.plan.slice(1);
@@ -464,7 +465,7 @@ function PaymentHistory({ timezone }: { timezone: string }) {
   const { results, status, loadMore } = usePaginatedQuery(api.billingMoney.payments, {}, { initialNumItems: 10 });
   const date = new Intl.DateTimeFormat("en-NG", { dateStyle: "medium", timeZone: timezone });
   return <Panel title="Payment history" description="Confirmed charges, refunds, and payment references for this business." flush>
-    {status === "LoadingFirstPage" ? <div className={styles.historyState} role="status"><Clock3 size={16} aria-hidden="true" />Loading payments…</div> : !results.length ? <div className={styles.historyState}><ReceiptText size={17} aria-hidden="true" /><div><strong>No payments yet.</strong><p>Confirmed charges and refunds will appear here.</p></div></div> : <ul className={styles.history}>
+    {status === "LoadingFirstPage" ? <div className={styles.historyState}><LoadingRows label="Loading payments" rows={3} /></div> : !results.length ? <div className={styles.historyState}><ReceiptText size={17} aria-hidden="true" /><div><strong>No payments yet.</strong><p>Confirmed charges and refunds will appear here.</p></div></div> : <ul className={styles.history}>
       {results.map((payment) => {
         const refunded = payment.refundedKobo >= payment.amountKobo && payment.refundedKobo > 0;
         const failed = payment.status === "failed";

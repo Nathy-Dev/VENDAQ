@@ -2,11 +2,20 @@
 
 import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { ArrowUpRight, CheckCheck, Clock3, Copy, ExternalLink, ListTodo, Receipt, ShieldCheck } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import type { FollowUp, SellerAction, SellerOrder, Workspace } from "@/types/workspace";
+import {
+  useOptimisticCreateOrder,
+  useOptimisticMarkFollowUpHandled,
+  useOptimisticMarkTaskLost,
+  useOptimisticRecordManualSend,
+  useOptimisticSkipFollowUp,
+  useOptimisticSkipSellerTask,
+  useOptimisticUpdateOrderStatus,
+} from "@/lib/optimistic";
 import { actionReasonLabel, actionsTabFromParam, avatarTone, formatDate, formatMoney, initials, titleCase, type ActionsTab } from "@/lib/workspace-ui";
 import { buttonClass, EmptyState, PageHeader, Panel, Pill, Segmented, Stat, StatGrid } from "./dashboard-ui";
 import { ConfirmDialog, LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
@@ -74,16 +83,16 @@ function ActionQueue({ workspace }: { workspace: Workspace }) {
       <Notice feedback={feedback} />
       {actions === undefined ? <LoadingRows label="Loading action queue" /> : filtered?.length === 0 ? <div className={styles.card}><EmptyState icon={CheckCheck} title={filter === "all" ? "All caught up" : "No actions in this filter"} description={filter === "all" ? "Pipelixr writes and sends these automatically. Anything listed here is waiting on your delivery settings." : "Try All to see your other pending actions."} /></div> :
         <ol className={styles.report} aria-label="Ranked action queue">{filtered?.map((entry) => <ActionRow key={entry.taskId} businessId={workspace.businessId} entry={entry} readOnly={workspace.readOnly} />)}</ol>}
-      {followUps === undefined ? <div className={styles.loading} role="status">Loading scheduled follow-ups…</div> : Boolean(deferred?.length) && <section className={styles.stack} aria-labelledby="other-suggestions"><div className={styles.sectionHeading}><div><h2 id="other-suggestions">Waiting to send</h2><p>Deferred by your quiet hours, cooldown, or daily limit.</p></div><Clock3 size={17} aria-hidden="true" /></div><ol className={styles.report}>{deferred?.map((entry) => <FollowUpRow key={entry.taskId} businessId={workspace.businessId} entry={entry} timezone={workspace.timezone} readOnly={workspace.readOnly} />)}</ol></section>}
+      {followUps === undefined ? <LoadingRows label="Loading scheduled follow-ups" rows={2} /> : Boolean(deferred?.length) && <section className={styles.stack} aria-labelledby="other-suggestions"><div className={styles.sectionHeading}><div><h2 id="other-suggestions">Waiting to send</h2><p>Deferred by your quiet hours, cooldown, or daily limit.</p></div><Clock3 size={17} aria-hidden="true" /></div><ol className={styles.report}>{deferred?.map((entry) => <FollowUpRow key={entry.taskId} businessId={workspace.businessId} entry={entry} timezone={workspace.timezone} readOnly={workspace.readOnly} />)}</ol></section>}
     </div>
   );
 }
 
 function ActionRow({ businessId, entry, readOnly }: { businessId: Id<"businesses">; entry: SellerAction; readOnly: boolean }) {
-  const recordManualSend = useMutation(api.sellerActions.recordManualSend);
-  const skipTask = useMutation(api.sellerActions.skipTask);
-  const markLost = useMutation(api.sellerActions.markLost);
-  const createOrder = useMutation(api.sellerActions.createOrder);
+  const recordManualSend = useOptimisticRecordManualSend();
+  const skipTask = useOptimisticSkipSellerTask();
+  const markLost = useOptimisticMarkTaskLost();
+  const createOrder = useOptimisticCreateOrder();
   const [amount, setAmount] = useState<string>(entry.estimatedValue > 0 ? String(entry.estimatedValue) : "");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
@@ -131,8 +140,8 @@ function ActionRow({ businessId, entry, readOnly }: { businessId: Id<"businesses
 }
 
 function FollowUpRow({ businessId, entry, timezone, readOnly }: { businessId: Id<"businesses">; entry: FollowUp; timezone: string; readOnly: boolean }) {
-  const markHandled = useMutation(api.followUps.markHandled);
-  const skip = useMutation(api.followUps.skip);
+  const markHandled = useOptimisticMarkFollowUpHandled();
+  const skip = useOptimisticSkipFollowUp();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [renderedAt] = useState(() => Date.now());
@@ -166,7 +175,7 @@ function OrdersPanel({ workspace }: { workspace: Workspace }) {
 }
 
 function OrderRow({ order, workspace }: { order: SellerOrder; workspace: Workspace }) {
-  const updateOrderStatus = useMutation(api.sellerActions.updateOrderStatus);
+  const updateOrderStatus = useOptimisticUpdateOrderStatus();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [confirmation, setConfirmation] = useState<"paid" | "cancelled" | null>(null);

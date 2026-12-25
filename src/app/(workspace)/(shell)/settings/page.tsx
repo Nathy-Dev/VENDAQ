@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import FoundationWorkspace from "@/components/FoundationWorkspace";
+import WorkspaceRoute from "@/components/WorkspaceRoute";
 
 export const metadata: Metadata = { title: "Settings" };
 
 export default function SettingsPage() {
-  return <FoundationWorkspace screen="settings" />;
+  return <WorkspaceRoute screen="settings" />;
 }

@@ -7,6 +7,7 @@ import { CircleAlert, ExternalLink, ReceiptText, RefreshCw, Search, ShieldAlert,
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { nairaFromKobo as money } from "@/lib/plan-presentation";
+import { LoadingRows } from "../WorkspaceFeedback";
 import { BillingMore, BillingOperation, BillingPanel, billingDate, inputKobo, statusLabel, useBillingOperation } from "./AdminBillingUi";
 import styles from "./AdminBilling.module.css";
 
@@ -66,7 +67,7 @@ function PaymentSearch({ businessId, businessName, reference, onSearch, onLookup
 function PaymentList({ reference, businessId, verify }: { reference?: string; businessId?: Id<"businesses">; verify: Verify }) {
   const { results, status, loadMore } = usePaginatedQuery(api.billingMoney.payments, { reference: reference ?? "", businessId }, { initialNumItems: 12 });
   return <BillingPanel title={reference ? "Payment result" : "Payments and refunds"} description="Refunds go back through Paystack. Refunding a payment does not cancel a subscription or change access." icon={ReceiptText}>
-    {status === "LoadingFirstPage" ? <p role="status">Loading payments…</p> : !results.length ? <p>{reference ? "No matching payment was recorded. Check the reference with Paystack if the customer paid." : "No payments have been recorded here yet."}</p> : <ul className={styles.rows}>
+    {status === "LoadingFirstPage" ? <LoadingRows label="Loading payments" rows={3} /> : !results.length ? <p>{reference ? "No matching payment was recorded. Check the reference with Paystack if the customer paid." : "No payments have been recorded here yet."}</p> : <ul className={styles.rows}>
       {results.map((payment) => <li key={payment.id}><PaymentRow payment={payment} verify={verify} /></li>)}
     </ul>}
     <BillingMore status={status} onMore={() => loadMore(12)} label="Show more payments" />
@@ -136,7 +137,7 @@ function BillingExceptions({ onReference }: { onReference: (reference: string) =
   const operation = useBillingOperation();
   const [reviewing, setReviewing] = useState<Id<"billingWebhookEvents">>();
   return <BillingPanel title="Payments that need checking" description="Paystack updates that could not be matched automatically. Recheck the reference instead of creating a new charge." icon={CircleAlert}>
-    {status === "LoadingFirstPage" ? <p role="status">Loading payment issues…</p> : results.length === 0 ? <p>No unresolved payment updates.</p> : <ul className={styles.rows}>
+    {status === "LoadingFirstPage" ? <LoadingRows label="Loading payment issues" rows={3} /> : results.length === 0 ? <p>No unresolved payment updates.</p> : <ul className={styles.rows}>
       {results.map((entry) => <li key={entry.id}>
         <div className={styles.row}>
           <div><strong>{entry.message}</strong><p>{billingDate.format(entry.receivedAt)}{entry.reference ? ` · ${entry.reference}` : ""}</p></div>
@@ -167,7 +168,7 @@ function Disputes({ onReference }: { onReference: (reference: string) => void })
   const operation = useBillingOperation();
   return <BillingPanel title="Payment disputes" description="Track disputes here. Use the Paystack Dashboard to respond to the bank or submit documents, then check the status here." icon={ShieldAlert}>
     <div><a className={styles.secondary} href="https://dashboard.paystack.com/" target="_blank" rel="noopener noreferrer">Open Paystack Dashboard (new tab)<ExternalLink size={14} aria-hidden="true" /></a></div>
-    {status === "LoadingFirstPage" ? <p role="status">Loading disputes…</p> : !results.length ? <p>No disputes have been reported.</p> : <ul className={styles.rows}>
+    {status === "LoadingFirstPage" ? <LoadingRows label="Loading disputes" rows={3} /> : !results.length ? <p>No disputes have been reported.</p> : <ul className={styles.rows}>
       {results.map((item) => <li key={item.id} className={styles.row}>
         <div><strong>{item.businessName} · {money(item.amountKobo)}</strong> <span className={styles.flag} data-warning={item.status !== "resolved"}>{statusLabel(item.status)}</span><p>{billingDate.format(item.updatedAt)}{item.reference ? ` · ${item.reference}` : ""}</p></div>
         <div className={styles.actions}>{item.reference && <button type="button" className={styles.secondary} onClick={() => { if (item.reference) onReference(item.reference); }}>Find payment</button>}<button type="button" className={styles.secondary} disabled={operation.busy} onClick={() => void operation.run(async () => await refresh({ id: item.id }) ? "Dispute status updated." : { text: "The dispute couldn’t be matched. Check Paystack directly before taking action.", error: true })}>Check dispute status</button></div>

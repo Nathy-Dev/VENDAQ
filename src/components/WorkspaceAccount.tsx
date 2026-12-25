@@ -3,11 +3,12 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useSession, signOut } from "next-auth/react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Eye, Settings, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
 import { formatDate, initials, titleCase } from "@/lib/workspace-ui";
+import { useOptimisticExtensionSettings } from "@/lib/optimistic";
 import { buttonClass, PageHeader } from "./dashboard-ui";
 import { LoadingRows, type Feedback } from "./WorkspaceFeedback";
 import {
@@ -21,7 +22,7 @@ export function ViewersPanel({ workspace }: { workspace: Workspace }) {
 export function ExtensionPreferences({ workspace, showViewers = false }: { workspace: Workspace; showViewers?: boolean }) {
   const settings = useQuery(api.extensions.settings, { businessId: workspace.businessId });
   const observations = useQuery(api.extensions.statusViewers, showViewers && settings?.statusViewerListEnabled ? { businessId: workspace.businessId } : "skip");
-  const update = useMutation(api.extensions.updateSettings);
+  const update = useOptimisticExtensionSettings();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
 

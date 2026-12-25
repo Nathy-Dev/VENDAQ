@@ -1,12 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { ShieldCheck, UsersRound } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
+import { useOptimisticSetGroupEnabled, useOptimisticSetGroupGovernance } from "@/lib/optimistic";
 import { buttonClass } from "./dashboard-ui";
-import type { Feedback } from "./WorkspaceFeedback";
+import { LoadingRows, type Feedback } from "./WorkspaceFeedback";
 import { SettingsFeedback, SettingsCard, SettingsEmpty, SettingsNote, SettingsPill, settingsStyles as styles } from "./SettingsUI";
 import { customSafeguardsReady, groupSafeguardSelection, MIN_CUSTOM_INSTRUCTION_LENGTH, type GovernanceMode } from "@/lib/groupSafeguards";
 
@@ -30,8 +31,8 @@ const filters: Array<{ value: GroupFilter; label: string }> = [
 export default function WorkspaceGroups({ workspace, embedded = false }: { workspace: Workspace; embedded?: boolean }) {
   const groups = useQuery(api.groups.list, { businessId: workspace.businessId });
   const profile = useQuery(api.businessProfile.get, { businessId: workspace.businessId });
-  const setEnabled = useMutation(api.groups.setEnabled);
-  const setGovernance = useMutation(api.groups.setGovernance);
+  const setEnabled = useOptimisticSetGroupEnabled();
+  const setGovernance = useOptimisticSetGroupGovernance();
   const [filter, setFilter] = useState<GroupFilter>("managed");
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
@@ -90,7 +91,7 @@ export default function WorkspaceGroups({ workspace, embedded = false }: { works
       {groups && <span className={styles.pill} data-tone={enabledCount > 0 ? "positive" : undefined}>{enabledCount > 0 ? `${enabledCount} on` : "All off"}</span>}
     </div>
     <SettingsFeedback feedback={feedback} />
-    {groups === undefined ? <p className={styles.muted} role="status">Loading groups…</p> : visible.length === 0 ? (
+    {groups === undefined ? <LoadingRows label="Loading groups" rows={4} /> : visible.length === 0 ? (
       <SettingsEmpty icon={UsersRound} title={filter === "managed" ? "No groups you manage" : filter === "member" ? "No groups you're in" : "No groups found"} description="This list stays in sync with your connected WhatsApp account." />
     ) : (
       <div className={styles.groupList}>

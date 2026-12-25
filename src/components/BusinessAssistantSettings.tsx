@@ -6,7 +6,7 @@ import { AudioLines, Bot, Check, Mic, Pencil, ShieldCheck, Sparkles, Square } fr
 import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
 import { buttonClass } from "./dashboard-ui";
-import type { Feedback } from "./WorkspaceFeedback";
+import { LoadingRows, type Feedback } from "./WorkspaceFeedback";
 import { SettingsFeedback, SettingsCard, SettingsNote, SettingsPanel, SettingsRow, Switch, settingsStyles as styles } from "./SettingsUI";
 
 type FeedbackScope = "voice" | "generate" | "save";
@@ -18,7 +18,7 @@ export default function BusinessAssistantSettings({ workspace, compact = false }
   return <div className={styles.stack}>
     <AiAssistantControl workspace={workspace} embedded={compact} />
     {!profile || !qualificationPolicy
-      ? <div className={styles.loading} role="status"><span className={styles.spinner} aria-hidden="true" />Loading your playbook…</div>
+      ? <LoadingRows label="Loading your playbook" rows={4} />
       : <BusinessAssistantForm key={`${profile.updatedAt ?? 0}:${profile.customerAutoReplyEnabled}:${profile.groupAutoReplyEnabled}`} workspace={workspace} compact={compact} profile={profile} qualificationPolicy={qualificationPolicy} />}
   </div>;
 }

@@ -6,6 +6,7 @@ import { ImagePlus, Package, Plus, Search, Trash2, X } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import type { Workspace } from "@/types/workspace";
+import { useOptimisticArchiveCatalogItem, useOptimisticDismissCatalogGap, useOptimisticRestoreCatalogItem } from "@/lib/optimistic";
 import { buttonClass } from "./dashboard-ui";
 import { LoadingRows, type Feedback } from "./WorkspaceFeedback";
 import { SettingsFeedback, SettingsCard, SettingsEmpty, SettingsNote, SettingsPill, Switch, settingsStyles as styles } from "./SettingsUI";
@@ -94,9 +95,9 @@ function CatalogForm({ workspace, data }: {
   data: NonNullable<ReturnType<typeof useQuery<typeof api.catalog.workspace>>>;
 }) {
   const saveItem = useMutation(api.catalog.saveItem);
-  const archiveItem = useMutation(api.catalog.archiveItem);
-  const restoreItem = useMutation(api.catalog.restoreItem);
-  const dismissGap = useMutation(api.catalog.dismissGap);
+  const archiveItem = useOptimisticArchiveCatalogItem();
+  const restoreItem = useOptimisticRestoreCatalogItem();
+  const dismissGap = useOptimisticDismissCatalogGap();
   const signMedia = useAction(api.catalog.mediaSignature);
   const fileInput = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState<Draft | null>(null);

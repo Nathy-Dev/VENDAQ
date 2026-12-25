@@ -8,6 +8,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { BILLING_PLAN_KEYS, BILLING_PLANS, type BillingPlan } from "../../../convex/lib/billingCatalog";
 import { nairaFromKobo as money } from "@/lib/plan-presentation";
+import { LoadingRows } from "../WorkspaceFeedback";
 import { initials } from "./AdminUi";
 import { BillingOperation, BillingPanel, billingDate, intervalNames, statusLabel, useBillingOperation } from "./AdminBillingUi";
 import styles from "./AdminBilling.module.css";
@@ -23,7 +24,7 @@ export default function AdminBillingAccounts({ selected, onSelect, onPayments, v
   const selectedAccount = useQuery(api.billingAccounts.details, selected ? { businessId: selected } : "skip");
   if (selected) return <div className={styles.stack}>
     <div><button type="button" className={styles.backButton} onClick={() => onSelect()}><ArrowLeft size={16} aria-hidden="true" />Back to businesses</button></div>
-    {selectedAccount === undefined ? <p role="status">Loading this business…</p> : selectedAccount ? <AccountDetails key={selected} account={selectedAccount} onPayments={onPayments} verify={verify} /> : <BillingPanel title="Business isn’t available" icon={Building2}><p>It may have been deleted. Return to the list and choose another business.</p></BillingPanel>}
+    {selectedAccount === undefined ? <LoadingRows label="Loading this business" rows={4} /> : selectedAccount ? <AccountDetails key={selected} account={selectedAccount} onPayments={onPayments} verify={verify} /> : <BillingPanel title="Business isn’t available" icon={Building2}><p>It may have been deleted. Return to the list and choose another business.</p></BillingPanel>}
   </div>;
   return <BillingPanel title="Find a business" description="Open a business to manage its trial, access, subscription, or payment history." icon={Search}>
     <form className={styles.search} onSubmit={(event) => { event.preventDefault(); setName(input.trim()); }}>
@@ -32,7 +33,7 @@ export default function AdminBillingAccounts({ selected, onSelect, onPayments, v
       {name && <button type="button" className={styles.secondary} onClick={() => { setInput(""); setName(""); }}>Clear search</button>}
     </form>
     <h3 className={styles.listHeading}>{name ? `Matches for “${name}”` : "Recently added businesses"}</h3>
-    {results === undefined ? <p role="status">Loading businesses…</p> : !results.length ? <p>No businesses found. Try a shorter name.</p> : <ul className={styles.rows}>
+    {results === undefined ? <LoadingRows label="Loading businesses" rows={4} /> : !results.length ? <p>No businesses found. Try a shorter name.</p> : <ul className={styles.rows}>
       {results.map((business) => <li key={business.id}><div className={styles.row}>
         <div className={styles.businessRow}><span className={styles.entityMini} aria-hidden="true">{initials(business.name)}</span><strong>{business.name}</strong></div>
         <button type="button" className={styles.secondary} aria-label={`Manage billing for ${business.name}`} onClick={() => onSelect(business.id)}>Manage billing<ChevronRight size={15} aria-hidden="true" /></button>

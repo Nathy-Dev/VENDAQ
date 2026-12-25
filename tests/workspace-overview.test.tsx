@@ -15,7 +15,10 @@ const context = vi.hoisted(() => ({
   data: { metrics: undefined, demo: undefined, actions: [], contacts: [] } as Data,
 }));
 vi.mock("convex/react", () => ({
-  useMutation: () => vi.fn(),
+  useMutation: () => {
+    const mutation = vi.fn();
+    return Object.assign(mutation, { withOptimisticUpdate: () => mutation });
+  },
   useQuery: (ref: FunctionReference<"query">) => {
     const name = getFunctionName(ref);
     if (name === "measurement:dashboard") return context.data.metrics;

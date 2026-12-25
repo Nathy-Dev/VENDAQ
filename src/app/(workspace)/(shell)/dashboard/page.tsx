@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import FoundationWorkspace from "@/components/FoundationWorkspace";
+import WorkspaceRoute from "@/components/WorkspaceRoute";
 
 export const metadata: Metadata = { title: "Dashboard" };
 
 export default function DashboardPage() {
-  return <FoundationWorkspace screen="overview" />;
+  return <WorkspaceRoute screen="overview" />;
 }

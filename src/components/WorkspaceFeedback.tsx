@@ -4,6 +4,7 @@ import { useEffect, useId, useRef } from "react";
 import { Check, CircleAlert } from "lucide-react";
 import { buttonClass } from "./dashboard-ui";
 import styles from "./FoundationWorkspace.module.css";
+import { SkeletonRows } from "./Skeleton";
 
 export type Feedback = { text: string; error?: boolean } | null;
 
@@ -13,8 +14,8 @@ export function Notice({ feedback }: { feedback: Feedback }) {
   return <div className={styles.notice} data-error={feedback.error} role={feedback.error ? "alert" : "status"}><Icon size={15} aria-hidden="true" /><span>{feedback.text}</span></div>;
 }
 
-export function LoadingRows({ label = "Loading workspace data" }: { label?: string }) {
-  return <div className={styles.skeletonGrid} role="status" aria-label={label}><span className="sr-only">{label}</span>{[0, 1, 2].map((row) => <div key={row} className={styles.skeleton} aria-hidden="true" />)}</div>;
+export function LoadingRows({ label = "Loading workspace data", rows = 3 }: { label?: string; rows?: number }) {
+  return <SkeletonRows label={label} rows={rows} />;
 }
 
 export function ConfirmDialog({ open, onClose, onConfirm, title, description, confirmLabel, busy = false, danger = true }: {

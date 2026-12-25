@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import FoundationWorkspace from "@/components/FoundationWorkspace";
+import WorkspaceOnboardingRoute from "@/components/WorkspaceOnboardingRoute";
 
 export const metadata: Metadata = { title: "Connect WhatsApp" };
 
 export default function ConnectPage() {
-  return <FoundationWorkspace screen="connect" />;
+  return <WorkspaceOnboardingRoute />;
 }

@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Clock3, Sparkles } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { FollowUpSettingsData, Workspace } from "@/types/workspace";
+import { useOptimisticFollowUpSettings } from "@/lib/optimistic";
 import { buttonClass } from "./dashboard-ui";
 import { LoadingRows, type Feedback } from "./WorkspaceFeedback";
 import { SettingsFeedback, SettingsCard, SettingsNote, SettingsPill, SettingsRow, Switch, settingsStyles as styles } from "./SettingsUI";
@@ -16,7 +17,7 @@ export default function FollowUpRules({ workspace }: { workspace: Workspace }) {
 }
 
 function RulesForm({ workspace, settings }: { workspace: Workspace; settings: FollowUpSettingsData }) {
-  const update = useMutation(api.followUps.updateSettings);
+  const update = useOptimisticFollowUpSettings();
   const [form, setForm] = useState(settings);
   const [cooldown, setCooldown] = useState(String(settings.cooldownMinutes));
   const [dailyCap, setDailyCap] = useState(String(settings.dailyCap));

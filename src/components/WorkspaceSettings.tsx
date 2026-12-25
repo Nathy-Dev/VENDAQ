@@ -3,14 +3,13 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useMutation } from "convex/react";
 import {
   Activity, ArrowLeft, BookOpenCheck, Bot, Building2, CalendarDays, ChevronRight, Clock3,
   LifeBuoy, Link2, Package, Search, ShieldCheck, SlidersHorizontal, UsersRound, type LucideIcon,
 } from "lucide-react";
-import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
 import { initials } from "@/lib/workspace-ui";
+import { useOptimisticSetResponseWindow } from "@/lib/optimistic";
 import { buttonClass } from "./dashboard-ui";
 import { type Feedback } from "./WorkspaceFeedback";
 import ConnectionPanel from "./WorkspaceConnection";
@@ -171,7 +170,7 @@ export default function WorkspaceSettings({ workspace }: { workspace: Workspace 
 }
 
 function GeneralSettings({ workspace }: { workspace: Workspace }) {
-  const update = useMutation(api.readOnly.setResponseWindow);
+  const update = useOptimisticSetResponseWindow();
   const [windowMinutes, setWindowMinutes] = useState(String(workspace.responseWindowMinutes));
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);

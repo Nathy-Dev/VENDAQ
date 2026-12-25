@@ -1,13 +1,5 @@
-import Brand from "./Brand";
-import styles from "./FoundationWorkspace.module.css";
+import { WorkspaceShellSkeleton } from "./Skeleton";
 
 export default function Loader({ label = "Opening your workspace…" }: { label?: string }) {
-  return (
-    <main className={styles.gate}>
-      <div className={styles.gateCard}>
-        <Brand />
-        <p className={styles.loadingLabel} role="status"><span className={styles.spinner} aria-hidden="true" />{label}</p>
-      </div>
-    </main>
-  );
+  return <WorkspaceShellSkeleton label={label} />;
 }

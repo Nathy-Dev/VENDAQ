@@ -20,7 +20,8 @@ vi.mock("../src/components/WorkspaceGroups", () => ({ default: ({ embedded }: { 
 
 import WorkspaceOnboarding from "../src/components/WorkspaceOnboarding";
 import ConnectionPanel from "../src/components/WorkspaceConnection";
-import FoundationWorkspace from "../src/components/FoundationWorkspace";
+import WorkspaceShell from "../src/components/WorkspaceShell";
+import WorkspaceOnboardingRoute from "../src/components/WorkspaceOnboardingRoute";
 import MetaWhatsAppConnection, { parseMetaSignupMessage } from "../src/components/MetaWhatsAppConnection";
 
 const metaConfig = { appId: "12345", configId: "23456", version: "v27.0" };
@@ -70,32 +71,34 @@ describe("workspace onboarding card", () => {
     expect(final).not.toContain("Skip for now");
   });
 
+  function renderRoute(path: string, data: Workspace | null | undefined) {
+    context.pathname = path;
+    context.workspace = data;
+    return path === "/dashboard"
+      ? renderToStaticMarkup(<WorkspaceShell><div>Dashboard overview</div></WorkspaceShell>)
+      : renderToStaticMarkup(<WorkspaceOnboardingRoute />);
+  }
+
   it.each([
     { path: "/dashboard", data: undefined, content: "Loading your workspace" },
-    { path: "/dashboard", data: null, content: "A space for your business." },
+    { path: "/dashboard", data: null, content: "Preparing setup" },
     { path: "/onboarding/connect", data: workspace("pending"), content: "Skip for now" },
     { path: "/onboarding/connect", data: workspace("connected", true), content: "Finish setup" },
   ])("keeps navigation out of onboarding at $path ($content)", ({ path, data, content }) => {
-    context.pathname = path;
-    context.workspace = data;
-    const markup = renderToStaticMarkup(<FoundationWorkspace screen={path === "/dashboard" ? "overview" : "connect"} />);
+    const markup = renderRoute(path, data);
     expect(markup).toContain(content);
     expect(markup).not.toContain('data-dashboard-shell="true"');
   });
 
   it("opens the actual dashboard with navigation even if WhatsApp is not connected", () => {
-    context.pathname = "/dashboard";
-    context.workspace = workspace("pending");
-    const markup = renderToStaticMarkup(<FoundationWorkspace screen="overview" />);
+    const markup = renderRoute("/dashboard", workspace("pending"));
     expect(markup).toContain('data-dashboard-shell="true"');
     expect(markup).toContain("Dashboard overview");
     expect(markup).not.toContain("Skip for now");
   });
 
   it("offers billing recovery instead of connection setup when read-only", () => {
-    context.pathname = "/onboarding/connect";
-    context.workspace = { ...workspace("disconnected"), readOnly: true };
-    const markup = renderToStaticMarkup(<FoundationWorkspace screen="connect" />);
+    const markup = renderRoute("/onboarding/connect", { ...workspace("disconnected"), readOnly: true });
     expect(markup).toContain("Setup is paused");
     expect(markup).toContain('href="/billing"');
     expect(markup).not.toContain("Choose a WhatsApp provider");

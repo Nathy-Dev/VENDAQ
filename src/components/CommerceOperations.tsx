@@ -1,10 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { AlertTriangle, BadgeDollarSign, CheckCheck, CircleHelp, Clock3, Receipt } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Workspace } from "@/types/workspace";
+import {
+  useOptimisticAnswerRescue,
+  useOptimisticCompleteCommitment,
+  useOptimisticResolveException,
+  useOptimisticResolveRescueDelivery,
+  useOptimisticReviewPaymentProof,
+} from "@/lib/optimistic";
 import { formatDate, formatMoney, titleCase } from "@/lib/workspace-ui";
 import { buttonClass, EmptyState, PageHeader, Pill, Segmented, Stat, StatGrid } from "./dashboard-ui";
 import { LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
@@ -14,11 +21,11 @@ export default function CommerceOperations({ workspace }: { workspace: Workspace
   const [tab, setTab] = useState<"questions" | "promises" | "issues" | "payments">("questions");
   const summary = useQuery(api.commerceIntelligence.dashboard, { businessId: workspace.businessId });
   const queue = useQuery(api.commerceIntelligence.workQueue, { businessId: workspace.businessId });
-  const completeCommitment = useMutation(api.commerceIntelligence.completeCommitment);
-  const resolveException = useMutation(api.commerceIntelligence.resolveException);
-  const answerRescue = useMutation(api.commerceIntelligence.answerRescue);
-  const resolveRescueDelivery = useMutation(api.commerceIntelligence.resolveRescueDelivery);
-  const reviewPayment = useMutation(api.commerceIntelligence.reviewPaymentProof);
+  const completeCommitment = useOptimisticCompleteCommitment();
+  const resolveException = useOptimisticResolveException();
+  const answerRescue = useOptimisticAnswerRescue();
+  const resolveRescueDelivery = useOptimisticResolveRescueDelivery();
+  const reviewPayment = useOptimisticReviewPaymentProof();
   const [busy, setBusy] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<Feedback>(null);

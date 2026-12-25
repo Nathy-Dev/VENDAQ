@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { useState } from "react";
 import { useSession } from "next-auth/react";
 import { ArrowRight, CheckCheck, ChevronRight, Clock3, ListTodo, MessageCircle, Settings, ShoppingBag, Sparkles, TriangleAlert, UsersRound, X } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { actionReasonLabel, avatarTone, chatListTime, formatDate, formatMoney, initials } from "@/lib/workspace-ui";
+import { useOptimisticRecordDemo } from "@/lib/optimistic";
 import type { Workspace } from "@/types/workspace";
 import { buttonClass, EmptyState, PageHeader, Panel, Pill, Stat, StatGrid } from "./dashboard-ui";
 import DashboardTour from "./DashboardTour";
@@ -18,7 +19,7 @@ export default function WorkspaceOverview({ workspace }: { workspace: Workspace 
   const { data: session } = useSession();
   const metrics = useQuery(api.measurement.dashboard, { businessId: workspace.businessId });
   const demo = useQuery(api.productAnalytics.demoState, { businessId: workspace.businessId });
-  const recordDemo = useMutation(api.productAnalytics.recordDemo);
+  const recordDemo = useOptimisticRecordDemo();
   const actions = useQuery(api.sellerActions.actionQueue, { businessId: workspace.businessId });
   const contacts = useQuery(api.foundation.customers, { businessId: workspace.businessId });
   const firstName = session?.user?.name?.trim().split(/\s+/)[0];
@@ -27,8 +28,8 @@ export default function WorkspaceOverview({ workspace }: { workspace: Workspace 
   const [demoFeedback, setDemoFeedback] = useState<Feedback>(null);
   const [demoSaving, setDemoSaving] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const previewSeen = Boolean(demo && (demo.completedAt || demo.dismissedAt));
-  const showPreview = previewOpen || Boolean(demo && !demo.completedAt && !demo.dismissedAt);
+  const previewSeen = Boolean(demo && (demo.completedAt !== null || demo.dismissedAt !== null));
+  const showPreview = previewOpen || Boolean(demo && demo.completedAt === null && demo.dismissedAt === null);
 
   async function savePreview(outcome: "completed" | "dismissed") {
     if (demoSaving) return;

@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import FoundationWorkspace from "@/components/FoundationWorkspace";
+import WorkspaceRoute from "@/components/WorkspaceRoute";
 
 export const metadata: Metadata = { title: "Billing" };
 
 export default function BillingPage() {
-  return <FoundationWorkspace screen="billing" />;
+  return <WorkspaceRoute screen="billing" />;
 }

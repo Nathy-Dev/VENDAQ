@@ -74,9 +74,9 @@ export function DataNotice() {
 }
 
 export function AdminLoading({ label, embedded = false }: { label: string; embedded?: boolean }) {
-  return <div className={`${styles.loading} ${embedded ? styles.loadingEmbedded : ""}`} role="status">
-    {embedded ? <div className={styles.skeletonStack} aria-hidden="true"><span /><span /><span /></div> : <span className={styles.spinner} aria-hidden="true" />}
-    <strong>{label}</strong>
+  return <div className={`${styles.loading} ${embedded ? styles.loadingEmbedded : ""}`} role="status" aria-label={label}>
+    <div className={styles.skeletonStack} aria-hidden="true"><span /><span /><span /></div>
+    <span className="sr-only">{label}</span>
   </div>;
 }
 

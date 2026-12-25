@@ -7,6 +7,7 @@ import { ChevronDown, CircleAlert, CreditCard, RefreshCw, Search, SlidersHorizon
 import { api } from "../../../convex/_generated/api";
 import { BILLING_PLAN_KEYS, BILLING_PLANS, discountedAmount, MIN_BILLING_AMOUNT_KOBO, MAX_BILLING_AMOUNT_KOBO, type BillingInterval, type BillingPlan, type PublicBillingCatalog } from "../../../convex/lib/billingCatalog";
 import { nairaFromKobo as money } from "@/lib/plan-presentation";
+import { LoadingRows } from "../WorkspaceFeedback";
 import { BillingMore, BillingOperation, BillingPanel, billingDate, inputKobo, intervalNames, lagosDateInput, optionalExpiry, useBillingOperation } from "./AdminBillingUi";
 import styles from "./AdminBilling.module.css";
 
@@ -197,14 +198,14 @@ export function BillingCoupons({ settings }: { settings?: Settings }) {
     return () => window.clearInterval(timer);
   }, []);
   return <div className={styles.stack}>
-    {settings ? <CouponForm settings={settings} /> : <p role="status">Loading prices…</p>}
+    {settings ? <CouponForm settings={settings} /> : <LoadingRows label="Loading prices" rows={2} />}
     <BillingPanel title="Your coupons" description="A held use belongs to an open checkout. It’s counted as used only after payment is confirmed." icon={TicketPercent}>
       <form className={styles.search} onSubmit={(event) => { event.preventDefault(); setCode(input.trim().toUpperCase()); }}>
         <label className={styles.field}>Find by coupon code<input type="search" value={input} maxLength={32} autoComplete="off" placeholder="e.g. WELCOME20" onChange={(event) => setInput(event.target.value)} /></label>
         <button className={styles.secondary} disabled={!input.trim() && !code}><Search size={15} aria-hidden="true" />Find coupon</button>
         {code && <button type="button" className={styles.secondary} onClick={() => { setInput(""); setCode(""); }}>Show all coupons</button>}
       </form>
-      {status === "LoadingFirstPage" ? <p role="status">Loading coupons…</p> : !results.length ? <p role="status">{code ? `No coupon matches ${code}. Check the full code or show all coupons.` : "No coupons yet. Create one above when you’re ready to offer a discount."}</p> : <ul className={styles.rows}>
+      {status === "LoadingFirstPage" ? <LoadingRows label="Loading coupons" rows={3} /> : !results.length ? <p role="status">{code ? `No coupon matches ${code}. Check the full code or show all coupons.` : "No coupons yet. Create one above when you’re ready to offer a discount."}</p> : <ul className={styles.rows}>
         {results.map((coupon) => <li key={coupon._id}><CouponRow now={now} coupon={coupon} price={settings?.catalog.plans[coupon.plan].prices[coupon.billingInterval]} /></li>)}
       </ul>}
       <BillingMore status={status} onMore={() => loadMore(12)} label="Show more coupons" />

@@ -8,6 +8,16 @@ import { useMutation, useQuery } from "convex/react";
 import { ArrowLeft, Brain, Check, CheckCheck, ChevronDown, ExternalLink, FileText, ImageIcon, Info, Lightbulb, MapPin, Megaphone, MessageCircle, Mic, Search, ShieldCheck, Tags, ThumbsDown, ThumbsUp, Trash2, TrendingUp, UsersRound, Video, X } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { avatarTone, chatListTime, dayLabel, dayStamp, displayIdentity, formatDate, initials, timeOf, titleCase, whatsappLink } from "@/lib/workspace-ui";
+import {
+  useOptimisticCompleteCommitment,
+  useOptimisticRecordOpportunityOutcome,
+  useOptimisticReplyFeedback,
+  useOptimisticReviewKnowledge,
+  useOptimisticSetLabel,
+  useOptimisticSetPrivateHandoff,
+  useOptimisticUpdateOpportunity,
+  useOptimisticVerifyMemory,
+} from "@/lib/optimistic";
 import type { LabelEntry, MessageClass, Workspace, WorkspaceContact } from "@/types/workspace";
 import type { Id } from "../../convex/_generated/dataModel";
 import { buttonClass, EmptyState, Pill, Segmented } from "./dashboard-ui";
@@ -140,7 +150,7 @@ function Conversations({ workspace }: { workspace: Workspace }) {
           {filters.map((option) => <button key={option.value} type="button" className={styles.chatFilter} aria-pressed={filter === option.value} onClick={() => setFilter(option.value)}>{option.label}{counts[option.value] > 0 && <span>{counts[option.value]}</span>}</button>)}
         </div>
       </div>
-      {contacts === undefined ? <div className={styles.loading} role="status">Loading contacts…</div> : filtered?.length === 0 ? <EmptyState icon={MessageCircle} title={search ? "No matches" : filter === "needs_reply" ? "Nothing waiting on you" : "No conversations yet"} description={search ? "Try a different name, number, or word from the conversation." : filter === "needs_reply" ? "Every recent customer message has a reply recorded." : "New messages appear after you connect WhatsApp."} action={!search && filter === "all" && !workspace.readOnly && workspace.state !== "connected" ? <Link href="/settings?section=connection" className={buttonClass.secondary}>Connect WhatsApp</Link> : undefined} /> : <ul className={styles.contacts}>{filtered?.map((contact) => <li key={contact.customerId}><Link className={styles.contactButton} href={`/pipeline?contact=${encodeURIComponent(contact.customerId)}`} aria-current={selectedId === contact.customerId ? "page" : undefined} data-active={selectedId === contact.customerId} scroll={false} prefetch={false}>
+      {contacts === undefined ? <LoadingRows label="Loading contacts" rows={6} /> : filtered?.length === 0 ? <EmptyState icon={MessageCircle} title={search ? "No matches" : filter === "needs_reply" ? "Nothing waiting on you" : "No conversations yet"} description={search ? "Try a different name, number, or word from the conversation." : filter === "needs_reply" ? "Every recent customer message has a reply recorded." : "New messages appear after you connect WhatsApp."} action={!search && filter === "all" && !workspace.readOnly && workspace.state !== "connected" ? <Link href="/settings?section=connection" className={buttonClass.secondary}>Connect WhatsApp</Link> : undefined} /> : <ul className={styles.contacts}>{filtered?.map((contact) => <li key={contact.customerId}><Link className={styles.contactButton} href={`/pipeline?contact=${encodeURIComponent(contact.customerId)}`} aria-current={selectedId === contact.customerId ? "page" : undefined} data-active={selectedId === contact.customerId} scroll={false} prefetch={false}>
         <span className={styles.avatar} data-tone={avatarTone(contact.name)} aria-hidden="true">{contact.isGroup ? <UsersRound size={17} aria-hidden="true" /> : initials(contact.name)}</span>
         <div className={styles.contactText}>
           <div className={styles.contactTop}><strong>{contact.name}</strong><time dateTime={new Date(contact.lastActivityAt).toISOString()}>{chatListTime(contact.lastActivityAt, workspace.timezone)}</time></div>
@@ -153,7 +163,7 @@ function Conversations({ workspace }: { workspace: Workspace }) {
       </Link></li>)}</ul>}
       {contacts !== undefined && filtered && filtered.length > 0 && <p className={styles.listFootnote}>{contacts.length > 50 ? "Showing the 50 most recent chats." : `${filtered.length} of ${contacts.length} shown`}</p>}
     </section>
-    {selectedContact ? <Conversation key={selectedContact.customerId} workspace={workspace} contact={selectedContact} onBack={returnToList} /> : selectedId ? <div className={styles.conversationEmpty} data-feedback>{lookup === null ? <EmptyState title="Conversation unavailable" description="Choose a recent conversation or check whether the contact was removed." action={<Link href="/pipeline" replace scroll={false} className={buttonClass.secondary}>Back to recent conversations</Link>} /> : <p className={styles.loading} role="status">Opening conversation…</p>}</div> : <div className={styles.conversationEmpty}><EmptyState icon={MessageCircle} title="Your conversations, together" description="Select a customer or group to read the captured history, reply, and record what happened." /></div>}
+    {selectedContact ? <Conversation key={selectedContact.customerId} workspace={workspace} contact={selectedContact} onBack={returnToList} /> : selectedId ? <div className={styles.conversationEmpty} data-feedback>{lookup === null ? <EmptyState title="Conversation unavailable" description="Choose a recent conversation or check whether the contact was removed." action={<Link href="/pipeline" replace scroll={false} className={buttonClass.secondary}>Back to recent conversations</Link>} /> : <LoadingRows label="Opening conversation" rows={5} />}</div> : <div className={styles.conversationEmpty}><EmptyState icon={MessageCircle} title="Your conversations, together" description="Select a customer or group to read the captured history, reply, and record what happened." /></div>}
   </div>;
 }
 
@@ -225,7 +235,7 @@ function Conversation({ workspace, contact, onBack }: { workspace: Workspace; co
       </header>
       {feedback && <div className={styles.threadNotice}><Notice feedback={feedback} /></div>}
       <div className={styles.threadBody}>
-        {messages === undefined ? <div className={styles.loading} role="status">Loading messages…</div> : messages.length === 0 ? <EmptyState icon={MessageCircle} title="No retained messages" description="Older messages may have been removed under your retention policy." /> : <>
+        {messages === undefined ? <LoadingRows label="Loading messages" rows={5} /> : messages.length === 0 ? <EmptyState icon={MessageCircle} title="No retained messages" description="Older messages may have been removed under your retention policy." /> : <>
           <ol ref={messagesRef} className={styles.messages} aria-label="Message history" onScroll={trackScroll}>
             {ordered.map((message, index) => {
               const previous = ordered[index - 1] as InboxMessage | undefined;
@@ -255,7 +265,7 @@ function FragmentWithDivider({ divider, children }: { divider: string | null; ch
 }
 
 function MessageBubble({ message, contact, workspace, grouped, tail }: { message: InboxMessage; contact: WorkspaceContact; workspace: Workspace; grouped: boolean; tail: boolean }) {
-  const replyFeedback = useMutation(api.productAnalytics.replyFeedback);
+  const replyFeedback = useOptimisticReplyFeedback();
   const media = message.type !== "text" && message.type !== "unsupported";
   const note = message.type === "audio"
     ? (message.transcriptionState === "pending" ? "Transcribing voice note" : message.transcriptionState === "completed" ? "Voice note transcribed" : message.transcriptionState === "failed" ? "Transcription needs review" : null)
@@ -316,8 +326,8 @@ function ConversationDetails({ id, workspace, contact, intelligence, communicati
   id: string; workspace: Workspace; contact: WorkspaceContact; intelligence: ConversationIntelligence | undefined; communication: CustomerCommunication | undefined;
   onClose: () => void; onRequestDelete: () => void; recordOutcome: SaveConversationOutcome;
 }) {
-  const verifyMemory = useMutation(api.commerceIntelligence.verifyMemory);
-  const completeCommitment = useMutation(api.commerceIntelligence.completeCommitment);
+  const verifyMemory = useOptimisticVerifyMemory();
+  const completeCommitment = useOptimisticCompleteCommitment();
   const recordCommunication = useMutation(api.compliance.recordCustomerCommunication);
   const [evidence, setEvidence] = useState("");
   const [busy, setBusy] = useState(false);
@@ -543,9 +553,9 @@ function isFocused(opportunity: Opportunity, chat: string | null, conversation: 
 type Opportunity = NonNullable<ReturnType<typeof useQuery<typeof api.communityEngine.list>>>[number];
 
 function OpportunityCard({ workspace, opportunity, focused = false }: { workspace: Workspace; opportunity: Opportunity; focused?: boolean }) {
-  const update = useMutation(api.communityEngine.update);
-  const recordOutcome = useMutation(api.communityEngine.recordOutcome);
-  const setPrivateHandoff = useMutation(api.communityEngine.setPrivateHandoff);
+  const update = useOptimisticUpdateOpportunity();
+  const recordOutcome = useOptimisticRecordOpportunityOutcome();
+  const setPrivateHandoff = useOptimisticSetPrivateHandoff();
   const consentCandidates = useQuery(api.communityEngine.handoffConsentCandidates, opportunity.sourceType === "group" ? { businessId: workspace.businessId, opportunityId: opportunity.opportunityId } : "skip");
   const [busy, setBusy] = useState(false);
   const [value, setValue] = useState("");
@@ -659,7 +669,7 @@ function CommunityInsights({ workspace }: { workspace: Workspace }) {
 }
 
 function KnowledgeReview({ workspace, suggestions }: { workspace: Workspace; suggestions: NonNullable<ReturnType<typeof useQuery<typeof api.communityEngine.knowledge>>> }) {
-  const review = useMutation(api.communityEngine.reviewKnowledge);
+  const review = useOptimisticReviewKnowledge();
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
@@ -698,7 +708,7 @@ function MessageReview({ workspace }: { workspace: Workspace }) {
             <p>{metric.hint}</p>
           </div>)}</div>
           <p className={styles.helper}>Model version {evaluation.version} · {evaluation.samples} labeled {evaluation.samples === 1 ? "message" : "messages"}</p>
-        </> : <div className={styles.loading} role="status">Loading evaluation…</div>}
+        </> : <LoadingRows label="Loading evaluation" rows={3} />}
       </section>
       <section className={styles.card}>
         <div className={styles.sectionHeading}><div><h2>How labels help</h2></div></div>
@@ -709,7 +719,7 @@ function MessageReview({ workspace }: { workspace: Workspace }) {
 }
 
 function LabelRow({ entry, businessId }: { entry: LabelEntry; businessId: Id<"businesses"> }) {
-  const setLabel = useMutation(api.readOnly.setLabel);
+  const setLabel = useOptimisticSetLabel();
   const [label, setSelectedLabel] = useState<MessageClass>(entry.humanLabel ?? entry.prediction);
   const [language, setLanguage] = useState(entry.language ?? "english");
   const [sellerVertical, setSellerVertical] = useState(entry.sellerVertical ?? "");

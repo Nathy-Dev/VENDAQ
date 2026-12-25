@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import FoundationWorkspace from "@/components/FoundationWorkspace";
+import WorkspaceOnboardingRoute from "@/components/WorkspaceOnboardingRoute";
 
 export const metadata: Metadata = { title: "Set up your workspace" };
 
 export default function OnboardingPage() {
-  return <FoundationWorkspace screen="setup" />;
+  return <WorkspaceOnboardingRoute />;
 }

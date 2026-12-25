@@ -36,7 +36,8 @@
 .emptyTitle { font-size: 13px; font-weight: 600; }
 .emptyDesc { color: var(--dash-text-muted); font-size: 12px; line-height: 1.7; max-width: 310px; margin-top: 6px; }
 .emptyAction { margin-top: 18px; }
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 8px 12px; border: 1px solid transparent; border-radius: 7px; font-size: 12px; font-weight: 600; line-height: 1.4; transition: background 150ms; white-space: nowrap; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 8px 12px; border: 1px solid transparent; border-radius: 7px; font-size: 12px; font-weight: 600; line-height: 1.4; transition: transform 140ms cubic-bezier(.2, 0, 0, 1), background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease; white-space: nowrap; touch-action: manipulation; }
+.btn:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(.96); }
 .btnPrimary { background: var(--dash-accent-fill); color: var(--dash-surface); border-color: var(--dash-accent-fill); box-shadow: 0 7px 18px rgb(8 122 87 / 15%); }
 .btnPrimary:hover:not(:disabled) { background: var(--primary-dark); border-color: var(--primary-dark); }
 .btnSecondary { background: var(--dash-surface); color: var(--dash-text); border-color: var(--dash-border-strong); }
@@ -49,6 +50,7 @@
 .split { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(260px, 1fr); gap: 20px; }
 .sectionLabel { color: var(--dash-text-muted); font-size: 11px; font-weight: 500; }
 @media (max-width: 900px) { .split { grid-template-columns: 1fr; } .statCard { padding: 16px; } }
+@media (prefers-reduced-motion: reduce) { .btn:active { transform: none; } }
 @media (max-width: 600px) {
   .pageHeader { flex-wrap: wrap; margin-bottom: 22px; gap: 12px; }
   .title { font-size: 25px; }

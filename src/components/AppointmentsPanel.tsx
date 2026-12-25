@@ -7,6 +7,7 @@ import { CalendarClock, CalendarDays, Check, CheckCheck, Link2, RefreshCw, Shiel
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import type { Workspace } from "@/types/workspace";
+import { useOptimisticAppointments } from "@/lib/optimistic";
 import { buttonClass, EmptyState, Pill } from "./dashboard-ui";
 import { ConfirmDialog, LoadingRows, Notice, type Feedback } from "./WorkspaceFeedback";
 import styles from "./FoundationWorkspace.module.css";
@@ -92,11 +93,7 @@ export default function AppointmentsPanel({ workspace }: { workspace: Workspace 
 }
 
 function AppointmentRow({ row, timezone, workspace, pending, past }: { row: AgendaRow; timezone: string; workspace: Workspace; pending?: boolean; past?: boolean }) {
-  const approve = useMutation(api.appointments.approveAppointment);
-  const decline = useMutation(api.appointments.declineAppointment);
-  const cancel = useMutation(api.appointments.cancelAppointment);
-  const complete = useMutation(api.appointments.completeAppointment);
-  const noShow = useMutation(api.appointments.markNoShow);
+  const { approve, decline, cancel, complete, noShow } = useOptimisticAppointments();
   const retry = useMutation(api.appointments.retryGoogleSync);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
