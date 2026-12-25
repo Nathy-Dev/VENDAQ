@@ -307,7 +307,16 @@ export const createCheckout = action({
       // Check the processor-wide timeout first so a missing configuration fails
       // fast without leaving a second provider request in flight.
       const timeoutSeconds = await fetchCheckoutTimeout();
-      const planPayload = providerPlanCode ? await paystackRequest(`/plan/${encodeURIComponent(providerPlanCode)}`) : null;
+      let planPayload: Awaited<ReturnType<typeof paystackRequest>> | null = null;
+      if (providerPlanCode) {
+        try { planPayload = await paystackRequest(`/plan/${encodeURIComponent(providerPlanCode)}`); }
+        catch (error) {
+          // Paystack returns 400/404 when the plan code does not exist in the
+          // current mode (for example a test-mode code with a live key).
+          if (error instanceof Error && /^PAYSTACK_REQUEST_FAILED:(400|404)(:|$)/.test(error.message)) throw new ConvexError({ code: "BILLING_PLAN_MISMATCH" });
+          throw error;
+        }
+      }
       if (providerPlanCode && !paystackPlanMatches(providerObject(planPayload?.data), providerPlanCode, amountKobo, args.billingInterval)) throw new ConvexError({ code: "BILLING_PLAN_MISMATCH" });
       if (!await ctx.runMutation(internal.billing.updateCheckout, { reference, state: "pending", timeoutSeconds })) throw new ConvexError({ code: "BILLING_UNAVAILABLE" });
       const payload = await paystackRequest("/transaction/initialize", { method: "POST", body: { email, amount: amountKobo, currency: "NGN", ...(providerPlanCode ? { plan: providerPlanCode } : {}), channels: ["card"], reference, callback_url: `${siteUrl()}/billing?reference=${encodeURIComponent(reference)}`, metadata: { product: "pipelixr", checkout_reference: reference } } });

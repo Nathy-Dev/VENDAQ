@@ -58,6 +58,51 @@ describe("admin billing controls", () => {
     vi.stubEnv("SITE_URL", "https://workspace.example.test");
   });
 
+  it("reports stale Paystack plan codes and reconnects a price in the current mode", async () => {
+    vi.stubEnv("PAYSTACK_PLAN_STARTER_ANNUAL", "PLN_starterannual");
+    vi.stubEnv("PAYSTACK_PLAN_GROWTH_MONTHLY", "PLN_growth");
+    vi.stubEnv("PAYSTACK_PLAN_GROWTH_ANNUAL", "PLN_growthannual");
+    const harness = createHarness();
+    const operator = await admin(harness);
+    const seller = await tenant(harness, "reconnect-price");
+    await acceptBilling(seller);
+    const provider = vi.mocked(fetch);
+    provider.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const ok = (data: unknown) => Response.json({ status: true, data });
+      if (path === "/integration/payment_session_timeout") return ok({ payment_session_timeout: 1800 });
+      if (path === "/plan" && init?.method === "POST") return ok({ ...body, plan_code: "PLN_fresh", invoice_limit: 0 });
+      if (path.startsWith("/plan/")) {
+        const code = path.slice("/plan/".length);
+        if (code === "PLN_old") return Response.json({ status: false, message: "Plan not found" }, { status: 400 });
+        if (code === "PLN_fresh") return ok({ plan_code: code, amount: regularAmount, currency: "NGN", interval: "monthly", invoice_limit: 0 });
+        if (code === "PLN_starterannual") return ok({ plan_code: code, amount: BILLING_PLANS.starter.annualAmountKobo, currency: "NGN", interval: "annually", invoice_limit: 0 });
+        if (code === "PLN_growth") return ok({ plan_code: code, amount: BILLING_PLANS.growth.monthlyAmountKobo, currency: "NGN", interval: "monthly", invoice_limit: 0 });
+        if (code === "PLN_growthannual") return ok({ plan_code: code, amount: BILLING_PLANS.growth.annualAmountKobo, currency: "NGN", interval: "annually", invoice_limit: 0 });
+      }
+      if (path === "/transaction/initialize") return ok({ reference: body.reference, authorization_url: "https://checkout.paystack.com/synthetic-checkout" });
+      throw new Error(`UNEXPECTED_PROVIDER_CALL:${path}`);
+    });
+    expect(await operator.action(api.billingAccounts.checkPaymentConnection, {})).toEqual({
+      checkoutMinutes: 30,
+      issues: [{ plan: "starter", billingInterval: "monthly", code: "BILLING_PLAN_MISMATCH" }],
+    });
+    await expect(seller.owner.action(api.billing.createCheckout, { ...monthly, expectedPricing: standardPrice })).rejects.toThrow("BILLING_PLAN_MISMATCH");
+    await expect(seller.owner.action(api.billingAdmin.reconnectPrice, { ...monthly, revision: 0 })).rejects.toThrow("ADMIN_FORBIDDEN");
+    await expect(operator.action(api.billingAdmin.reconnectPrice, { ...monthly, revision: 1 })).rejects.toThrow("BILLING_SETTINGS_CHANGED");
+    await operator.action(api.billingAdmin.reconnectPrice, { ...monthly, revision: 0 });
+    expect(await operator.action(api.billingAccounts.checkPaymentConnection, {})).toEqual({ checkoutMinutes: 30, issues: [] });
+    const history = await operator.query(api.billingAdmin.history, { paginationOpts: page });
+    expect(history.page[0]).toMatchObject({ label: "Reconnected Paystack price" });
+    expect(history.page[0].detail).toContain("Existing subscriptions and checkouts are unchanged");
+    expect(await harness.run((ctx) => ctx.db.query("billingProviderRates").collect())).toEqual([
+      expect.objectContaining({ key: `test:NGN:starter:monthly:${regularAmount}`, providerPlanCode: "PLN_fresh" }),
+    ]);
+    const checkout = await seller.owner.action(api.billing.createCheckout, { ...monthly, expectedPricing: standardPrice });
+    expect(checkout.authorizationUrl).toBe("https://checkout.paystack.com/synthetic-checkout");
+  });
+
   it("lets an operator update plan presentation without changing entitlements", async () => {
     const harness = createHarness();
     const operator = await admin(harness);

@@ -72,7 +72,11 @@ export async function paystackRequest(path: string, init?: { method?: "GET" | "P
     ...(init?.body ? { body: JSON.stringify(init.body) } : {}),
   });
   const payload = await response.json().catch(() => null) as ProviderObject | null;
-  if (!response.ok || payload?.status !== true) throw new Error(`PAYSTACK_REQUEST_FAILED:${response.status}`);
+  if (!response.ok || payload?.status !== true) {
+    const providerMessage = typeof payload?.message === "string" ? payload.message.replace(/\s+/g, " ").trim().slice(0, 240) : "";
+    console.error("paystack_request_failed", { path: path.split("?")[0].slice(0, 160), status: response.status, message: providerMessage || undefined });
+    throw new Error(`PAYSTACK_REQUEST_FAILED:${response.status}${providerMessage ? `:${providerMessage}` : ""}`);
+  }
   return payload;
 }
 

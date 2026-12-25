@@ -182,6 +182,23 @@ describe("production billing", () => {
     expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ plan: "trial", checkout: null });
   });
 
+  it("treats a missing Paystack plan in the current mode as a plan mismatch", async () => {
+    const seller = await tenant(createHarness(), "checkout-plan-missing");
+    await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
+    const request = vi.mocked(fetch);
+    request.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/integration/payment_session_timeout") return Response.json({ status: true, data: { payment_session_timeout: 1800 } });
+      if (path === "/plan/PLN_starter") return Response.json({ status: false, message: "Plan not found" }, { status: 400 });
+      throw new Error("UNEXPECTED_PROVIDER_REQUEST");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(seller.owner.action(api.billing.createCheckout, starterCheckout)).rejects.toThrow("BILLING_PLAN_MISMATCH");
+    expect(request.mock.calls.some(([input]) => String(input).endsWith("/transaction/initialize"))).toBe(false);
+    expect(logged).toHaveBeenCalledWith("paystack_request_failed", expect.objectContaining({ path: "/plan/PLN_starter", status: 400, message: "Plan not found" }));
+    logged.mockRestore();
+  });
+
   it("requires a configured Paystack checkout timeout before opening a payment", async () => {
     const seller = await tenant(createHarness(), "checkout-timeout-missing");
     await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });

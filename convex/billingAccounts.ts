@@ -3,11 +3,11 @@ import { internal } from "./_generated/api";
 import { action, internalQuery, mutation, query } from "./_generated/server";
 import { requireAdmin } from "./lib/adminAuthorization";
 import { billingAccess, complimentaryAccess, openCheckout, subscriptionMayRenew } from "./lib/billingAccess";
-import { BILLING_PLANS } from "./lib/billingCatalog";
+import { BILLING_PLANS, type BillingInterval, type BillingPlan } from "./lib/billingCatalog";
 import { benefitsFor, billingFailure, billingInteger, recordBillingChange } from "./lib/billingSettings";
-import { billingPlan } from "./lib/billingValidators";
+import { billingInterval, billingPlan } from "./lib/billingValidators";
 import { aiAssistantPatch } from "./lib/inboxAi";
-import { paystackRequest, providerObject } from "./lib/paystack";
+import { paystackPlanMatches, paystackRequest, providerObject } from "./lib/paystack";
 
 const dayMs = 86_400_000;
 const businessArgs = { businessId: v.id("businesses") };
@@ -128,12 +128,24 @@ export const emailCardUpdate = action({
 });
 
 export const checkPaymentConnection = action({
-  args: {}, returns: v.object({ checkoutMinutes: v.number() }),
+  args: {}, returns: v.object({ checkoutMinutes: v.number(), issues: v.array(v.object({ plan: billingPlan, billingInterval, code: v.union(v.literal("BILLING_PLAN_NOT_CONNECTED"), v.literal("BILLING_PLAN_MISMATCH")) })) }),
   handler: async (ctx) => {
     await requireAdmin(ctx);
     const data = providerObject((await paystackRequest("/integration/payment_session_timeout")).data);
     const seconds = data.payment_session_timeout;
     if (typeof seconds !== "number" || !Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86_400) throw billingFailure("BILLING_TIMEOUT_NOT_CONFIGURED");
-    return { checkoutMinutes: Math.ceil(seconds / 60) };
+    const prices = await ctx.runQuery(internal.billingAdmin.pricesForConnectionCheck, {});
+    const issues: Array<{ plan: BillingPlan; billingInterval: BillingInterval; code: "BILLING_PLAN_NOT_CONNECTED" | "BILLING_PLAN_MISMATCH" }> = [];
+    for (const price of prices) {
+      if (!price.enabled) continue;
+      if (!price.providerPlanCode) { issues.push({ plan: price.plan, billingInterval: price.billingInterval, code: "BILLING_PLAN_NOT_CONNECTED" }); continue; }
+      try {
+        const plan = providerObject((await paystackRequest(`/plan/${encodeURIComponent(price.providerPlanCode)}`)).data);
+        if (!paystackPlanMatches(plan, price.providerPlanCode, price.amountKobo, price.billingInterval)) issues.push({ plan: price.plan, billingInterval: price.billingInterval, code: "BILLING_PLAN_MISMATCH" });
+      } catch {
+        issues.push({ plan: price.plan, billingInterval: price.billingInterval, code: "BILLING_PLAN_MISMATCH" });
+      }
+    }
+    return { checkoutMinutes: Math.ceil(seconds / 60), issues };
   },
 });

@@ -134,9 +134,23 @@ export const finishProviderRate = internalMutation({
   },
 });
 
+export const storeProviderRate = internalMutation({
+  args: { key: v.string(), providerPlanCode: v.string() }, returns: v.null(),
+  handler: async (ctx, args) => {
+    const rate = await ctx.db.query("billingProviderRates").withIndex("by_key", (index) => index.eq("key", args.key)).unique();
+    if (rate) await ctx.db.patch(rate._id, { providerPlanCode: args.providerPlanCode, retryAfter: 0 });
+    else await ctx.db.insert("billingProviderRates", { key: args.key, providerPlanCode: args.providerPlanCode, attempt: "reconnected", retryAfter: 0 });
+    return null;
+  },
+});
+
+function providerRateKey(plan: BillingPlan, interval: BillingInterval, amountKobo: number) {
+  return `${process.env.PAYSTACK_SECRET_KEY?.startsWith("sk_live_") ? "live" : "test"}:NGN:${plan}:${interval}:${amountKobo}`;
+}
+
 async function providerRate(ctx: ActionCtx, plan: BillingPlan, amountKobo: number, interval: BillingInterval): Promise<string> {
   if (!billingProviderReady()) throw billingFailure("BILLING_CONNECTION_UNAVAILABLE");
-  const key = `${process.env.PAYSTACK_SECRET_KEY?.startsWith("sk_live_") ? "live" : "test"}:NGN:${plan}:${interval}:${amountKobo}`;
+  const key = providerRateKey(plan, interval, amountKobo);
   const attempt = crypto.randomUUID();
   const rate = await ctx.runMutation(internal.billingAdmin.claimProviderRate, { key, attempt });
   if (rate.state === "saved") return rate.providerPlanCode;
@@ -154,7 +168,7 @@ async function providerRate(ctx: ActionCtx, plan: BillingPlan, amountKobo: numbe
 }
 
 export const commitPrice = internalMutation({
-  args: { ...priceFields, providerPlanCode: v.optional(v.string()) }, returns: v.null(),
+  args: { ...priceFields, providerPlanCode: v.optional(v.string()), reconnect: v.optional(v.boolean()) }, returns: v.null(),
   handler: async (ctx, args) => {
     const actor = await requireAdmin(ctx);
     const previous = await priceFor(ctx, args.plan, args.billingInterval);
@@ -166,7 +180,10 @@ export const commitPrice = internalMutation({
     const patch = { amountKobo: args.amountKobo, enabled: args.enabled, providerPlanCode, revision: args.revision + 1 };
     if (stored) await ctx.db.patch(stored._id, patch);
     else await ctx.db.insert("billingPrices", { plan: args.plan, billingInterval: args.billingInterval, ...patch });
-    await recordBillingChange(ctx, actor.subject, "Published a price", `${BILLING_PLANS[args.plan].name} ${args.billingInterval}: ${priceText(previous.amountKobo)} → ${priceText(args.amountKobo)}. New online sales ${args.enabled ? "on" : "off"}.`);
+    const reconnect = args.reconnect === true;
+    await recordBillingChange(ctx, actor.subject, reconnect ? "Reconnected Paystack price" : "Published a price", reconnect
+      ? `${BILLING_PLANS[args.plan].name} ${args.billingInterval}: created a new Paystack plan for ${priceText(args.amountKobo)}. Existing subscriptions and checkouts are unchanged.`
+      : `${BILLING_PLANS[args.plan].name} ${args.billingInterval}: ${priceText(previous.amountKobo)} → ${priceText(args.amountKobo)}. New online sales ${args.enabled ? "on" : "off"}.`);
     return null;
   },
 });
@@ -181,6 +198,39 @@ export const publishPrice = action({
     const providerPlanCode = args.enabled && (current.amountKobo !== args.amountKobo || !current.connected)
       ? await providerRate(ctx, args.plan, args.amountKobo, args.billingInterval) : undefined;
     return await ctx.runMutation(internal.billingAdmin.commitPrice, { ...args, providerPlanCode });
+  },
+});
+
+export const reconnectPrice = action({
+  args: { plan: billingPlan, billingInterval, revision: v.number() }, returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    await requireAdmin(ctx);
+    const current = await ctx.runQuery(internal.billingAdmin.priceSnapshot, { plan: args.plan, billingInterval: args.billingInterval });
+    if (current.revision !== args.revision) throw billingFailure("BILLING_SETTINGS_CHANGED");
+    if (!current.enabled) throw billingFailure("BILLING_UNAVAILABLE");
+    if (!billingProviderReady()) throw billingFailure("BILLING_CONNECTION_UNAVAILABLE");
+    try {
+      const data = providerObject((await paystackRequest("/plan", { method: "POST", body: { name: `Pipelixr ${BILLING_PLANS[args.plan].name} ${args.billingInterval} NGN ${current.amountKobo / 100}`, amount: current.amountKobo, currency: "NGN", interval: paystackInterval(args.billingInterval) } })).data);
+      const code = data.plan_code;
+      if (typeof code !== "string" || !paystackPlanMatches(data, code, current.amountKobo, args.billingInterval)) throw billingFailure("BILLING_PLAN_MISMATCH");
+      await ctx.runMutation(internal.billingAdmin.commitPrice, { plan: args.plan, billingInterval: args.billingInterval, amountKobo: current.amountKobo, enabled: true, revision: current.revision, providerPlanCode: code, reconnect: true });
+      await ctx.runMutation(internal.billingAdmin.storeProviderRate, { key: providerRateKey(args.plan, args.billingInterval, current.amountKobo), providerPlanCode: code });
+      return null;
+    } catch (error) {
+      if (error instanceof Error && error.name === "ConvexError") throw error;
+      throw billingFailure("BILLING_CONNECTION_UNAVAILABLE");
+    }
+  },
+});
+
+export const pricesForConnectionCheck = internalQuery({
+  args: {},
+  returns: v.array(v.object({ plan: billingPlan, billingInterval, amountKobo: v.number(), enabled: v.boolean(), providerPlanCode: v.optional(v.string()) })),
+  handler: async (ctx) => {
+    return await Promise.all(BILLING_PLAN_KEYS.flatMap((plan) => BILLING_INTERVALS.map(async (billingInterval) => {
+      const price = await priceFor(ctx, plan, billingInterval);
+      return { plan, billingInterval, amountKobo: price.amountKobo, enabled: price.enabled, providerPlanCode: price.providerPlanCode };
+    })));
   },
 });
 

@@ -38,6 +38,7 @@ export function BillingPlans({ settings }: { settings: Settings }) {
 
 function PriceForm({ plan, price, ready }: { plan: BillingPlan; price: Price; ready: boolean }) {
   const publish = useAction(api.billingAdmin.publishPrice);
+  const reconnect = useAction(api.billingAdmin.reconnectPrice);
   const [{ amount, enabled }, edit] = useBillingDraft(price.revision, { amount: String(price.amountKobo / 100), enabled: price.enabled });
   const operation = useBillingOperation();
   const kobo = inputKobo(amount);
@@ -58,7 +59,13 @@ function PriceForm({ plan, price, ready }: { plan: BillingPlan; price: Price; re
       <label className={styles.check}><input type="checkbox" checked={enabled} onChange={(event) => edit({ enabled: event.target.checked })} />Offer this price online</label>
       {!valid && <small className={styles.fieldError}>Enter an amount from ₦100 to ₦1,000,000.</small>}
       {needsConnection && <small className={styles.fieldError}>Connect Paystack under Billing rules before offering this price.</small>}
-      <div><button className={styles.primary} disabled={!valid || needsConnection || operation.busy || (kobo === price.amountKobo && enabled === price.enabled && (price.connected || !enabled))}>{enabled && !price.connected ? "Set up this price" : "Review price change"}</button></div>
+      <div className={styles.actions}>
+        <button className={styles.primary} disabled={!valid || needsConnection || operation.busy || (kobo === price.amountKobo && enabled === price.enabled && (price.connected || !enabled))}>{enabled && !price.connected ? "Set up this price" : "Review price change"}</button>
+        {price.connected && enabled && ready && <button type="button" className={styles.secondary} disabled={operation.busy} onClick={() => operation.confirm({ title: `Reconnect ${BILLING_PLANS[plan].name} ${interval.toLowerCase()} price with Paystack?`, description: "Creates a new Paystack plan for this price in the current Paystack mode. Use this when checkout fails because Paystack can’t find the plan. Existing subscriptions, customers, and open checkouts are not changed.", label: "Reconnect price", run: async () => {
+          await reconnect({ plan, billingInterval: price.billingInterval, revision: price.revision });
+          return "Price reconnected. New checkouts will use the new Paystack plan.";
+        } })}>Reconnect with Paystack</button>}
+      </div>
     </form>
     <BillingOperation operation={operation} />
   </section>;
@@ -169,7 +176,10 @@ function ConnectionPanel({ settings }: { settings: Settings }) {
       <span className={styles.flag} data-warning={!settings.paymentConnectionReady || settings.paymentMode === "test"}>{settings.paymentConnectionReady ? settings.paymentMode === "live" ? "Live payments" : "Test payments only" : "Needs setup"}</span>
       <button type="button" className={styles.secondary} disabled={!settings.paymentConnectionReady || operation.busy} onClick={() => void operation.run(async () => {
         const result = await check({});
-        return `Paystack responded. A new checkout is open for about ${result.checkoutMinutes} minute${result.checkoutMinutes === 1 ? "" : "s"}.`;
+        const summary = `Paystack responded. A new checkout is open for about ${result.checkoutMinutes} minute${result.checkoutMinutes === 1 ? "" : "s"}.`;
+        if (!result.issues.length) return summary;
+        const affected = result.issues.map((issue) => `${BILLING_PLANS[issue.plan].name} ${intervalNames[issue.billingInterval].toLowerCase()}`).join(", ");
+        return { error: true, text: `${summary} But these prices aren’t ready in this Paystack mode: ${affected}. Open Plans & prices and use “Reconnect with Paystack” for each.` };
       })}>{operation.busy ? "Checking…" : "Check Paystack connection"}</button>
     </div>
     {!settings.paymentConnectionReady && <p>Ask your payment administrator to connect Paystack. Do not enter passwords or secret keys in this console.</p>}

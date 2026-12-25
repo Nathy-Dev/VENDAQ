@@ -76,6 +76,7 @@ const billingErrors: Record<string, string> = {
   BILLING_REFUND_UNAVAILABLE: "This payment has no refundable balance or already has a refund under review.",
   BILLING_SETTINGS_CHANGED: "Someone changed this information. Review the latest values, then try again.",
   BILLING_TIMEOUT_NOT_CONFIGURED: "Paystack’s checkout time limit isn’t set. Ask your payment administrator to set it before opening checkout.",
+  BILLING_UNAVAILABLE: "This price isn’t offered online right now.",
   CHECKOUT_IN_PROGRESS: "This business has an open checkout. Check its status under Payments before changing access.",
   INVALID_REFERENCE: "Enter the payment reference exactly as it appears in Billing or on the Paystack receipt.",
   PLAN_CHANGE_SAME_PLAN: "This business is already on that plan and billing period.",
