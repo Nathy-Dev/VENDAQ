@@ -80,6 +80,17 @@ export async function paystackRequest(path: string, init?: { method?: "GET" | "P
   return payload;
 }
 
+export function paystackErrorStatus(error: unknown): number | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const match = /^PAYSTACK_REQUEST_FAILED:(\d{3})(?::|$)/.exec(error.message);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function paystackReferenceNotFound(error: unknown): boolean {
+  const status = paystackErrorStatus(error);
+  return (status === 400 || status === 404) && error instanceof Error && /reference not found/i.test(error.message);
+}
+
 export function paystackNumericId(value: unknown) {
   const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
   return typeof id === "string" && /^[1-9]\d{0,23}$/.test(id) ? id : undefined;

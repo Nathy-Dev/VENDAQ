@@ -236,6 +236,46 @@ describe("production billing", () => {
     expect(await seller.owner.action(api.billing.verifyCheckout, { reference: checkout!.reference })).toMatchObject({ state: "confirmed" });
   });
 
+  it("releases the checkout hold when Paystack definitively rejects initialization", async () => {
+    const harness = createHarness();
+    const seller = await tenant(harness, "checkout-provider-rejected");
+    await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
+    const request = vi.mocked(fetch);
+    let reject = true;
+    request.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/integration/payment_session_timeout") return Response.json({ status: true, data: { payment_session_timeout: 1800 } });
+      if (path === "/plan/PLN_starter") return Response.json({ status: true, data: { plan_code: "PLN_starter", amount: starterAmount, currency: "NGN", interval: "monthly" } });
+      if (path === "/transaction/initialize") {
+        if (reject) return Response.json({ status: false, message: "Account not activated" }, { status: 400 });
+        const body = JSON.parse(String(init?.body));
+        return Response.json({ status: true, data: { reference: body.reference, authorization_url: "https://checkout.paystack.com/synthetic-session" } });
+      }
+      throw new Error("UNEXPECTED_PROVIDER_REQUEST");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(seller.owner.action(api.billing.createCheckout, starterCheckout)).rejects.toThrow("PAYSTACK_REQUEST_FAILED:400:Account not activated");
+    logged.mockRestore();
+    expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ checkout: null });
+    reject = false;
+    const retry = await seller.owner.action(api.billing.createCheckout, starterCheckout);
+    expect(retry.authorizationUrl).toBe("https://checkout.paystack.com/synthetic-session");
+  });
+
+  it("closes an expired checkout whose reference Paystack never received", async () => {
+    const harness = createHarness();
+    const seller = await tenant(harness, "checkout-unknown-reference");
+    await seller.owner.mutation(api.compliance.acceptLegal, { documents: ["billing"], method: "checkout_gate" });
+    const request = mockCheckout();
+    const opened = await seller.owner.action(api.billing.createCheckout, starterCheckout);
+    vi.setSystemTime(Date.now() + 30 * 60_000 + 1);
+    request.mockResolvedValueOnce(Response.json({ status: false, message: "Transaction reference not found" }, { status: 400 }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await seller.owner.action(api.billing.verifyCheckout, { reference: opened.reference })).toEqual({ active: false, state: "closed" });
+    logged.mockRestore();
+    expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ checkout: null });
+  });
+
   it("does not open overlapping checkouts for the same payer in different workspaces", async () => {
     const harness = createHarness();
     await tenant(harness, "payer-first");

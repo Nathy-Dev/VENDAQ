@@ -9,7 +9,7 @@ import { benefitsFor, billingFailure, billingPolicyFor, billingProviderReady, ca
 import { billingInterval, billingPlan, checkoutPricing } from "./lib/billingValidators";
 import { requireAdmin, requireRecentBillingAdmin } from "./lib/adminAuthorization";
 import { decryptSecret, encryptSecret, identityDigest, sha256 } from "./lib/crypto";
-import { paystackCheckoutUrl, paystackConfigured, paystackFacts, paystackPlanMatches, paystackRequest, paystackRequestTimeoutMs, providerObject } from "./lib/paystack";
+import { paystackCheckoutUrl, paystackConfigured, paystackErrorStatus, paystackFacts, paystackPlanMatches, paystackReferenceNotFound, paystackRequest, paystackRequestTimeoutMs, providerObject } from "./lib/paystack";
 import { hasCurrentLegalAcceptance } from "./lib/compliance";
 import { aiAssistantPatch } from "./lib/inboxAi";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -162,15 +162,15 @@ function samePricing(left: CheckoutPricing, right: CheckoutPricing) {
 }
 
 export const updateCheckout = internalMutation({
-  args: { reference: v.string(), state: v.union(v.literal("pending"), v.literal("failed")), authorizationUrl: v.optional(v.string()), timeoutSeconds: v.optional(v.number()) },
+  args: { reference: v.string(), state: v.union(v.literal("pending"), v.literal("failed")), authorizationUrl: v.optional(v.string()), timeoutSeconds: v.optional(v.number()), providerRejected: v.optional(v.boolean()) },
   returns: v.boolean(),
   handler: async (ctx, args) => {
     const intent = await ctx.db.query("billingCheckoutIntents").withIndex("by_reference", (q) => q.eq("reference", args.reference)).unique();
     const now = Date.now();
     if (!intent || intent.expiresAt <= now) return false;
-    if (intent.state === "initializing" && args.state === "failed") {
+    if ((intent.state === "initializing" || (intent.state === "pending" && !intent.authorizationUrl && args.providerRejected === true)) && args.state === "failed") {
       await settleCoupon(ctx, intent, false);
-      await ctx.db.patch(intent._id, { state: "failed" });
+      await ctx.db.patch(intent._id, { state: "failed", authorizationUrl: undefined, accessCode: undefined, nextReviewAt: undefined });
     } else if (intent.state === "initializing" && args.state === "pending" && validCheckoutTimeout(args.timeoutSeconds)) {
       const expiresAt = now + args.timeoutSeconds * 1_000 + paystackRequestTimeoutMs;
       await ctx.db.patch(intent._id, { state: "pending", expiresAt, nextReviewAt: expiresAt });
@@ -326,7 +326,11 @@ export const createCheckout = action({
       if (!await ctx.runMutation(internal.billing.updateCheckout, { reference, state: "pending", authorizationUrl, timeoutSeconds })) throw new ConvexError({ code: "BILLING_UNAVAILABLE" });
       return { reference, authorizationUrl };
     } catch (error) {
-      await ctx.runMutation(internal.billing.updateCheckout, { reference, state: "failed" });
+      const status = paystackErrorStatus(error);
+      // A 4xx from initialization is a definitive rejection: no checkout exists
+      // at Paystack, so release the hold. Timeouts and 5xx responses stay
+      // pending so a possibly created transaction can still be verified.
+      await ctx.runMutation(internal.billing.updateCheckout, { reference, state: "failed", providerRejected: status !== undefined && status >= 400 && status < 500 });
       throw error;
     }
   },
@@ -346,8 +350,19 @@ export const verifyCheckout = action({
 
 async function verifyExistingCheckout(ctx: ActionCtx, reference: string, intent: { state: string; createdAt: number; expiresAt: number }): Promise<{ active: boolean; state: "confirmed" | "pending" | "closed" }> {
     if (intent.state === "completed") return { active: true, state: "confirmed" };
+    if (intent.state === "failed" || intent.state === "expired") return { active: false, state: "closed" };
     if (intent.state === "initializing") return { active: false, state: "pending" };
-    const payload = await paystackRequest(`/transaction/verify/${encodeURIComponent(reference)}`);
+    let payload;
+    try { payload = await paystackRequest(`/transaction/verify/${encodeURIComponent(reference)}`); }
+    catch (error) {
+      // An expired intent whose reference Paystack never received (for example
+      // initialization was rejected before a checkout URL was issued) cannot
+      // be paid; close it instead of leaving the seller stuck on review.
+      if (paystackReferenceNotFound(error) && Date.now() >= intent.expiresAt) {
+        if (await ctx.runMutation(internal.billing.closeCheckout, { reference })) return { active: false, state: "closed" };
+      }
+      throw error;
+    }
     const { status, ...facts } = await paystackFacts(providerObject(payload.data));
     if (facts.reference !== reference) throw new ConvexError({ code: "PAYMENT_REVIEW_REQUIRED" });
     if (status !== "success") {
