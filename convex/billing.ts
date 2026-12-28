@@ -319,7 +319,9 @@ export const createCheckout = action({
       }
       if (providerPlanCode && !paystackPlanMatches(providerObject(planPayload?.data), providerPlanCode, amountKobo, args.billingInterval)) throw new ConvexError({ code: "BILLING_PLAN_MISMATCH" });
       if (!await ctx.runMutation(internal.billing.updateCheckout, { reference, state: "pending", timeoutSeconds })) throw new ConvexError({ code: "BILLING_UNAVAILABLE" });
-      const payload = await paystackRequest("/transaction/initialize", { method: "POST", body: { email, amount: amountKobo, currency: "NGN", ...(providerPlanCode ? { plan: providerPlanCode } : {}), channels: ["card"], reference, callback_url: `${siteUrl()}/billing?reference=${encodeURIComponent(reference)}`, metadata: { product: "pipelixr", checkout_reference: reference } } });
+      // Leave channels unset so Paystack shows every payment channel enabled for
+      // the integration (card, bank transfer, USSD, Apple Pay, Payattitude, ...).
+      const payload = await paystackRequest("/transaction/initialize", { method: "POST", body: { email, amount: amountKobo, currency: "NGN", ...(providerPlanCode ? { plan: providerPlanCode } : {}), reference, callback_url: `${siteUrl()}/billing?reference=${encodeURIComponent(reference)}`, metadata: { product: "pipelixr", checkout_reference: reference } } });
       const providerData = providerObject(payload.data);
       const authorizationUrl = paystackCheckoutUrl(providerData.authorization_url);
       if (!authorizationUrl || providerData.reference !== reference) throw new ConvexError({ code: "BILLING_UNAVAILABLE" });

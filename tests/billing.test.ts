@@ -165,7 +165,9 @@ describe("production billing", () => {
     expect(opened.value.reference).toMatch(/^px-[a-z0-9]+-[a-f0-9]{32}$/);
     const initializationCalls = request.mock.calls.filter(([input]) => String(input).endsWith("/transaction/initialize"));
     expect(initializationCalls).toHaveLength(1);
-    expect(JSON.parse(String(initializationCalls[0][1]?.body))).toMatchObject({ amount: BILLING_PLANS.starter.monthlyAmountKobo, channels: ["card"], callback_url: `https://pipelixr.example.test/billing?reference=${opened.value.reference}` });
+    const initializationBody = JSON.parse(String(initializationCalls[0][1]?.body));
+    expect(initializationBody).toMatchObject({ amount: BILLING_PLANS.starter.monthlyAmountKobo, callback_url: `https://pipelixr.example.test/billing?reference=${opened.value.reference}` });
+    expect(initializationBody).not.toHaveProperty("channels");
     expect(await seller.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ checkout: { ...opened.value, state: "pending" }, checkoutOptions: expect.arrayContaining([{ plan: args.plan, billingInterval: args.billingInterval }]) });
     expect(await other.owner.query(api.billing.overview, { now: Date.now() })).toMatchObject({ checkout: null });
     await expect(other.owner.action(api.billing.verifyCheckout, { reference: opened.value.reference })).rejects.toThrow("CHECKOUT_NOT_FOUND");
