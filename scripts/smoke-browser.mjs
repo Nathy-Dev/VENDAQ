@@ -61,14 +61,10 @@ async function checkAccessibility(page, pathname) {
 
 async function checkKeyboardAndReturns(page) {
   await page.goto(origin, { waitUntil: "networkidle" });
-  const demo = page.getByRole("group", { name: "Sample WhatsApp conversations" });
-  const examples = ["Amara", "Tobi", "Chidinma", "Seyi", "Amara"];
-  const next = demo.getByRole("button", { name: /Next example/ });
-  for (const [index, example] of examples.entries()) {
-    await demo.getByText(example, { exact: true }).waitFor();
-    assert.match(await next.innerText(), new RegExp(`${index % 4 + 1}/4`));
-    if (index < examples.length - 1) await next.press(index % 2 === 0 ? "Enter" : "Space");
-  }
+  const demo = page.locator('[data-live-agent-demo="true"]');
+  await demo.getByText("rules_verified").waitFor();
+  await demo.getByText("Next action queued").waitFor();
+  assert.equal(await demo.getByRole("button", { name: /Next example/ }).count(), 0);
 
   await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
   const password = page.getByLabel("Password", { exact: true });
