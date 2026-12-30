@@ -24,58 +24,62 @@ function plan(planKey: keyof typeof BILLING_PLANS, enabled = true) {
 const billing: PublicBillingCatalog = { policy: DEFAULT_BILLING_POLICY, plans: { starter: plan("starter"), growth: plan("growth"), scale: plan("scale", false) } };
 
 describe("public UI", () => {
-  it("positions Pipelixr as a live AI sales assistant for WhatsApp businesses", () => {
+  it("positions Pipelixr as an agentic AI sales agent for WhatsApp sellers", () => {
     const html = renderToStaticMarkup(<LandingPage billing={billing} />);
-    expect(html).toContain("Turn busy WhatsApp chats");
-    expect(html).toContain("into sales.");
-    expect(html).toContain("Spot buying signals in WhatsApp, draft replies using your business details, and keep track of follow-ups and seller-recorded orders.");
+    expect(html).toContain("Stop losing buyers");
+    expect(html).toContain("to slow replies.");
+    expect(html).toContain("Your WhatsApp sales AI agent");
+    expect(html).toContain("Your AI sales agent reads every WhatsApp chat, checks your catalog and rules, answers ready buyers, and queues every follow-up, all under your control.");
+    expect(html).not.toContain("—");
     expect(html).toContain('data-live-agent-demo="true"');
-    expect(html).toContain('src="/pipelixr-agent-typing-still.webp"');
+    expect(html).toContain("pipelixr-agent-typing-still.webp");
     expect(html).not.toContain('/pipelixr-agent-typing.webp');
-    expect(html).toContain("Buyer detected");
-    expect(html).toContain("Draft ready");
-    expect(html).toContain("Follow-up to review");
-    expect(html).toContain("Next example");
+    expect(html).toContain("rules_verified");
+    expect(html).toContain("Sent");
+    expect(html).toContain("Next action queued");
+    expect(html).not.toContain("Next example");
     expect(html).toContain("Start free trial");
     expect(html).toContain("No card to sign up");
   });
 
   it("describes seller-controlled automation and connection limits accurately", () => {
     const html = renderToStaticMarkup(<LandingPage billing={billing} />);
-    expect(html).toContain("You control customer authorization and every enabled group");
-    expect(html).toContain("Complete Teach Pipelixr");
+    expect(html).toContain("You control customer authorization, every enabled group, and pause anytime.");
+    expect(html).toContain("Complete Teach Pipelixr first");
     expect(html).toContain("groups stay silent until enabled individually");
     expect(html).toContain("official Meta Cloud API");
     expect(html).toContain("Evolution Go is an unofficial provider");
     expect(html).toContain("Unclear, unsupported, or sensitive cases can be held for review");
   });
 
-  it("shows which WhatsApp-selling businesses Pipelixr is for", () => {
+  it("addresses seller pain points and shows who Pipelixr is built for", () => {
     const html = renderToStaticMarkup(<LandingPage billing={billing} />);
-    expect(html).toContain("Built for chat-first selling");
-    expect(html).toContain("Fashion, beauty &amp; personal care");
-    expect(html).toContain("Food, cakes &amp; event vendors");
-    expect(html).toContain("Home, gadgets &amp; specialty retail");
-    expect(html).toContain("Wholesalers &amp; distributors");
-    expect(html).toContain("WhatsApp is a key sales channel");
+    expect(html).toContain("Sales leak while you reply manually.");
+    expect(html).toContain("Every buyer gets a grounded next move.");
+    expect(html).toContain("Built for chat-first sellers");
+    expect(html).toContain("Fashion &amp; beauty");
+    expect(html).toContain("Food, cakes &amp; events");
+    expect(html).toContain("Retail &amp; gadgets");
+    expect(html).toContain("Wholesalers &amp; bulk");
   });
 
-  it("shows how Pipelixr turns a customer message into a grounded next action", () => {
+  it("shows the four-step agent execution loop and action queue", () => {
     const html = renderToStaticMarkup(<LandingPage billing={billing} />);
-    expect(html).toContain("From message to next move");
-    expect(html).toContain("Pipelixr understands the sale hiding inside the chat.");
-    expect(html).toContain("Brown linen set");
-    expect(html).toContain("Checks your business details");
-    expect(html).toContain("Reply prepared");
-    expect(html).toContain("Suggested next step");
+    expect(html).toContain("How the agent works");
+    expect(html).toContain("Not a script. An agent that moves deals forward.");
+    expect(html).toContain("Reads the real message");
+    expect(html).toContain("Checks your business rules");
+    expect(html).toContain("Drafts or sends safely");
+    expect(html).toContain("Keeps the deal moving");
+    expect(html).toContain("Agent action queue");
   });
 
   it("shows the available plans without unsupported multi-number sales promises", () => {
     const html = renderToStaticMarkup(<LandingPage billing={billing} />);
     expect(html).toContain("₦9,900");
     expect(html).toContain("₦24,900");
-    expect(html).toContain("No card and no automatic renewal");
-    expect(html).toContain("The clock starts when you connect WhatsApp");
+    expect(html).toContain("No card, no auto-renewal.");
+    expect(html).toContain("Clock starts when you connect WhatsApp");
     expect(html).toContain("One connected WhatsApp number");
     expect(html).not.toContain("Up to 3 WhatsApp numbers");
     expect(html).not.toContain("Most popular");

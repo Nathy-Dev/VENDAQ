@@ -6,8 +6,8 @@ export const noIndex = { index: false, follow: false };
 
 export const publicPages = {
   "/": {
-    title: "AI Sales Assistant for WhatsApp",
-    description: "Turn WhatsApp chats into sales with Pipelixr. Spot serious buyers, qualify leads, draft replies using your business details, follow up, and track sales.",
+    title: "AI Sales Agent for WhatsApp",
+    description: "Stop losing buyers to slow WhatsApp replies. Pipelixr reads chats, checks your catalog, drafts or sends approved replies, and queues follow-ups under your rules.",
   },
   "/legal/terms": {
     title: "Terms of Service",
