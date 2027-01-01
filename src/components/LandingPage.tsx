@@ -9,9 +9,9 @@ import {
 } from "../../convex/lib/billingCatalog";
 import { billingChargeNote, nairaFromKobo } from "@/lib/plan-presentation";
 import {
-  ArrowRight, AudioWaveform, Boxes, CakeSlice, CalendarCheck2, Check, CheckCheck, ChevronDown,
-  Clock3, Cpu, Eye, House, Languages, ListChecks, Menu, MessageSquareText,
-  ReceiptText, ShieldCheck, Shirt, Sparkles, Tag, UserCheck, UsersRound, X,
+  ArrowRight, AudioWaveform, BadgeCheck, Boxes, CakeSlice, CalendarCheck2, Check, CheckCheck, ChevronDown,
+  Clock3, Cpu, Eye, House, Languages, ListChecks, LockKeyhole, Menu, MessageSquareText,
+  ReceiptText, ShieldCheck, Shirt, Smartphone, Sparkles, Tag, UserCheck, UsersRound, X,
 } from "lucide-react";
 import Brand from "./Brand";
 import styles from "./LandingPage.module.css";
@@ -22,6 +22,24 @@ const navigation = [
   { href: "#pricing", label: "Pricing" },
   { href: "#questions", label: "FAQ" },
 ];
+
+const metaTrustPoints = [
+  {
+    icon: BadgeCheck,
+    title: "Meta Embedded Signup",
+    text: "Connect eligible numbers through Meta's official onboarding flow.",
+  },
+  {
+    icon: Smartphone,
+    title: "Keep your Business app",
+    text: "Use Pipelixr alongside your existing WhatsApp Business app.",
+  },
+  {
+    icon: LockKeyhole,
+    title: "Verified & encrypted",
+    text: "Signed webhook delivery, encrypted credentials, and disconnect anytime.",
+  },
+] as const;
 
 const painPoints = [
   "40+ unread “How much?” chats waiting every morning",
@@ -332,10 +350,45 @@ export default function LandingPage({ billing }: { billing: PublicBillingCatalog
               <li><Check size={14} aria-hidden="true" /> No card to sign up</li>
               <li><ShieldCheck size={14} aria-hidden="true" /> You set every rule</li>
             </ul>
+            <a href="#meta-provider" className={styles.heroMetaBadge} aria-label="Official Meta Tech Provider: learn about Pipelixr's WhatsApp Business Platform integration">
+              <span className={styles.heroMetaMark} aria-hidden="true"><MetaIcon size={22} /></span>
+              <span className={styles.heroMetaText}>
+                <strong>Official Meta Tech Provider</strong>
+                <span>WhatsApp Business Platform</span>
+              </span>
+              <BadgeCheck size={16} className={styles.heroMetaVerified} aria-hidden="true" />
+            </a>
           </div>
           <figure className={styles.heroVisual}>
             <LiveAgentDemo />
           </figure>
+        </section>
+
+        <section id="meta-provider" className={styles.metaTrustSection} aria-labelledby="meta-provider-title">
+          <div className={styles.metaTrustCard}>
+            <div className={styles.metaTrustIdentity}>
+              <span className={styles.metaTrustEmblem} aria-hidden="true"><MetaIcon size={30} /></span>
+              <div>
+                <span className={styles.metaTrustEyebrow}>
+                  <BadgeCheck size={13} aria-hidden="true" />
+                  Verified WhatsApp integration
+                </span>
+                <h2 id="meta-provider-title">Official Meta Tech Provider</h2>
+                <p>Built on the official WhatsApp Business Platform (Cloud API) for eligible business numbers.</p>
+              </div>
+            </div>
+            <ul className={styles.metaTrustGrid} aria-label="Meta Tech Provider assurances">
+              {metaTrustPoints.map(({ icon: Icon, title, text }) => (
+                <li key={title} className={styles.metaTrustItem}>
+                  <span className={styles.metaTrustItemIcon} aria-hidden="true"><Icon size={16} strokeWidth={1.9} /></span>
+                  <div>
+                    <strong>{title}</strong>
+                    <p>{text}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
         </section>
 
         <section className={styles.contrastSection} aria-labelledby="contrast-title">
@@ -558,6 +611,10 @@ export default function LandingPage({ billing }: { billing: PublicBillingCatalog
       <footer className={styles.footer}>
         <Link href="/" aria-label="Pipelixr home"><Brand /></Link>
         <p>Built for the business happening in your chats.</p>
+        <span className={styles.footerMeta}>
+          <MetaIcon size={18} />
+          Official Meta Tech Provider
+        </span>
         <nav aria-label="Footer navigation">
           <Link href="/legal/terms">Terms</Link>
           <Link href="/legal/privacy">Privacy</Link>
@@ -721,6 +778,19 @@ function LiveAgentDemo() {
         )}
       </div>
     </div>
+  );
+}
+
+function MetaIcon({ size = 24 }: { size?: number }) {
+  return (
+    <Image
+      src="/meta-logo.svg"
+      width={size}
+      height={Math.round((size * 191) / 287.56)}
+      unoptimized
+      alt=""
+      aria-hidden="true"
+    />
   );
 }
 

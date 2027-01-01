@@ -32,6 +32,14 @@
 .heroTrust { display:flex; align-items:center; flex-wrap:wrap; gap:18px; padding:0; margin:22px 0 0; list-style:none; color:#435750; font-size:13px; }
 .heroTrust li { display:flex; align-items:center; gap:7px; }
 .heroTrust svg { color:#087a57; }
+.heroMetaBadge { width:max-content; max-width:100%; margin-top:20px; padding:9px 13px 9px 10px; display:inline-flex; align-items:center; gap:10px; background:#fff; border:1px solid #d2e0da; border-radius:12px; box-shadow:0 8px 20px -10px rgb(16 35 29 / 14%),inset 0 1px 0 #fff; transition:border-color 150ms ease,box-shadow 150ms ease,transform 150ms ease; }
+.heroMetaBadge:hover { border-color:#9bc0ef; box-shadow:0 12px 24px -10px rgb(6 104 225 / 18%); transform:translateY(-1px); }
+.heroMetaMark { width:36px; height:28px; flex-shrink:0; display:inline-flex; align-items:center; justify-content:center; background:#eef5ff; border:1px solid #d2e4fc; border-radius:7px; }
+.heroMetaMark img { display:block; }
+.heroMetaText { display:flex; flex-direction:column; gap:1px; line-height:1.18; }
+.heroMetaText strong { color:#10231d; font-size:12.5px; font-weight:710; letter-spacing:-.01em; }
+.heroMetaText span { color:#485c55; font-size:11px; font-weight:500; }
+.heroMetaVerified { flex-shrink:0; margin-left:4px; color:#087a57; }
 .heroVisual { position:relative; min-width:0; }
 
 /* Hero centerpiece: prominent typing bot with compact, dimensional orbiting chat bubbles */
@@ -185,10 +193,26 @@
 .followUpCheck { width:19px; height:19px; flex-shrink:0; display:inline-flex; align-items:center; justify-content:center; border-radius:50%; background:#c9f66f; color:#123c30; }
 
 /* Shared shell */
-.contrastSection,.agentSection,.capabilitiesSection,.processSection,.pricingSection,.faqSection,.connectionNote,.finalCta,.footer { width:min(calc(100% - 64px),1176px); margin-inline:auto; }
+.metaTrustSection,.contrastSection,.agentSection,.capabilitiesSection,.processSection,.pricingSection,.faqSection,.connectionNote,.finalCta,.footer { width:min(calc(100% - 64px),1176px); margin-inline:auto; }
 .sectionHeading { max-width:740px; }
 .sectionHeading h2,.queueCopy h3,.processHeader h2,.pricingHeader h2,.controlCopy h2,.faqIntro h2,.finalCta h2 { margin-top:16px; font-size:clamp(34px,3.8vw,52px); line-height:1.08; letter-spacing:-2.4px; font-weight:670; }
 .sectionHeading>p,.queueCopy>p,.processHeader>p,.pricingHeader p,.faqIntro>p { max-width:580px; margin-top:16px; color:var(--muted); font-size:16px; line-height:1.68; }
+
+/* Official Meta Tech Provider trust band */
+.metaTrustSection { padding:8px 0 28px; scroll-margin-top:96px; }
+.metaTrustCard { position:relative; overflow:hidden; padding:26px 28px; display:grid; grid-template-columns:minmax(290px,.9fr) minmax(0,1.35fr); gap:28px 36px; align-items:center; background:#fff; border:1px solid #d4e4dc; border-radius:20px; box-shadow:0 16px 40px -18px rgb(16 35 29 / 12%); }
+.metaTrustCard::before { content:""; position:absolute; inset:0 0 auto; height:3px; background:linear-gradient(90deg,#0668e1 0%,#087a57 100%); }
+.metaTrustIdentity { display:flex; align-items:flex-start; gap:14px; }
+.metaTrustEmblem { width:52px; height:42px; flex-shrink:0; display:inline-flex; align-items:center; justify-content:center; background:#eef5ff; border:1px solid #cde0fb; border-radius:11px; }
+.metaTrustEmblem img { display:block; }
+.metaTrustEyebrow { display:inline-flex; align-items:center; gap:5px; color:#0550b8; font-size:11px; font-weight:730; letter-spacing:.06em; text-transform:uppercase; }
+.metaTrustIdentity h2 { margin-top:5px; color:var(--ink); font-size:clamp(20px,1.8vw,23px); line-height:1.2; letter-spacing:-.5px; font-weight:700; }
+.metaTrustIdentity p { margin-top:6px; color:var(--muted); font-size:13.5px; line-height:1.52; }
+.metaTrustGrid { margin:0; padding:0 0 0 28px; list-style:none; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; border-left:1px solid #e1ece7; }
+.metaTrustItem { display:flex; align-items:flex-start; gap:10px; min-width:0; }
+.metaTrustItemIcon { width:30px; height:30px; flex-shrink:0; display:inline-flex; align-items:center; justify-content:center; color:#087a57; background:#eaf8f0; border:1px solid #d2ede0; border-radius:8px; }
+.metaTrustItem strong { display:block; color:var(--ink); font-size:13px; font-weight:690; line-height:1.3; }
+.metaTrustItem p { margin-top:3px; color:var(--muted); font-size:12px; line-height:1.48; }
 
 /* Pain -> Relief contrast */
 .contrastSection { padding:24px 0 88px; }
@@ -355,8 +379,10 @@
 .finalCta p { margin-top:14px; color:#e2f0ea; font-size:15px; line-height:1.6; }
 .finalButton { flex-shrink:0; min-height:52px; color:#102a22; background:#c9f66f; border:1px solid #c9f66f; box-shadow:0 16px 34px rgb(0 0 0 / 16%); font-size:15px; }
 .finalButton:hover { background:#dcfba0; transform:translateY(-2px); }
-.footer { min-height:128px; padding:34px 0; display:flex; align-items:center; gap:28px; color:#485c55; }
+.footer { min-height:128px; padding:34px 0; display:flex; align-items:center; gap:24px; color:#485c55; }
 .footer>p { font-size:13px; }
+.footerMeta { display:inline-flex; align-items:center; gap:7px; padding:5px 10px; color:#10231d; background:#f2f7fd; border:1px solid #cfe0f9; border-radius:999px; font-size:11.5px; font-weight:660; white-space:nowrap; }
+.footerMeta img { display:block; flex-shrink:0; }
 .footer nav { display:flex; gap:22px; margin-left:auto; font-size:13px; }
 .footer a:hover { color:#087a57; }
 .footer small { padding-left:22px; border-left:1px solid #d7e2dd; font-size:12px; }
@@ -382,6 +408,8 @@
 @media(max-width:1080px){
   .hero { grid-template-columns:.9fr 1.1fr; gap:34px; }
   .hero h1 { font-size:56px; }
+  .metaTrustCard { grid-template-columns:1fr; gap:22px; }
+  .metaTrustGrid { padding:20px 0 0; border-left:0; border-top:1px solid #e1ece7; }
   .agentPipeline { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .capabilityGrid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .businessGrid { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -406,7 +434,7 @@
   .heroVisual { width:100%; max-width:660px; margin-inline:auto; }
   .agentDemo { min-height:0; }
   .agentCenterpiece { width:220px; }
-  .contrastSection,.agentSection,.capabilitiesSection,.processSection,.pricingSection,.faqSection,.connectionNote,.finalCta,.footer { width:calc(100% - 56px); }
+  .metaTrustSection,.contrastSection,.agentSection,.capabilitiesSection,.processSection,.pricingSection,.faqSection,.connectionNote,.finalCta,.footer { width:calc(100% - 56px); }
   .contrastGrid { grid-template-columns:1fr; }
   .queueShowcase { grid-template-columns:1fr; gap:32px; }
   .processHeader { grid-template-columns:1fr; gap:20px; }
@@ -435,7 +463,10 @@
   .chatBubble,.buyerBubble,.agentBubble { max-width:90%; }
   .agentToolPill { max-width:94%; }
   .followUpChip>div { flex-direction:column; gap:1px; }
-  .contrastSection,.agentSection,.capabilitiesSection,.processSection,.pricingSection,.faqSection,.connectionNote,.finalCta,.footer { width:calc(100% - 40px); }
+  .metaTrustSection,.contrastSection,.agentSection,.capabilitiesSection,.processSection,.pricingSection,.faqSection,.connectionNote,.finalCta,.footer { width:calc(100% - 40px); }
+  .metaTrustSection { padding:4px 0 22px; }
+  .metaTrustCard { padding:22px 20px; border-radius:16px; }
+  .metaTrustGrid { grid-template-columns:1fr; gap:14px; }
   .contrastSection { padding:10px 0 64px; }
   .painCard,.reliefCard { padding:24px; }
   .agentSection,.capabilitiesSection,.processSection,.pricingSection { padding:64px 0; }
@@ -464,8 +495,9 @@
   .connectionNote { padding:16px 18px; }
   .finalCta { min-height:auto; padding:44px 24px; margin-top:60px; display:block; border-radius:16px; }
   .finalButton { margin-top:24px; width:100%; }
-  .footer { min-height:150px; padding-block:30px; flex-wrap:wrap; }
+  .footer { min-height:150px; padding-block:30px; flex-wrap:wrap; gap:16px 20px; }
   .footer>p { display:none; }
+  .footerMeta { order:2; }
   .footer nav { width:100%; order:3; margin:0; flex-wrap:wrap; gap:12px 20px; }
   .footer small { margin-left:auto; }
 }

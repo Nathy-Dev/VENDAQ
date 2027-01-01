@@ -48,6 +48,12 @@ describe("public UI", () => {
     expect(html).toContain("Complete Teach Pipelixr first");
     expect(html).toContain("groups stay silent until enabled individually");
     expect(html).toContain("official Meta Cloud API");
+    expect(html).toContain("Official Meta Tech Provider");
+    expect(html).toContain('id="meta-provider"');
+    expect(html).toContain("meta-logo.svg");
+    expect(html).toContain("Meta Embedded Signup");
+    expect(html).toContain("Keep your Business app");
+    expect(html).toContain("Signed webhook delivery");
     expect(html).toContain("Evolution Go is an unofficial provider");
     expect(html).toContain("Unclear, unsupported, or sensitive cases can be held for review");
   });
