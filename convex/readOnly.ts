@@ -21,7 +21,7 @@ export const promoteOpportunity = internalMutation({
     const conversation = await ctx.db.get(opportunity.conversationId);
     const interaction = await ctx.db.get(opportunity.interactionId);
     const customer = await ctx.db.get(opportunity.customerId);
-    if (interaction && !canProcessInboxMessage(await ctx.db.get(opportunity.businessId), interaction)) {
+    if (interaction && !canProcessInboxMessage(await ctx.db.get(opportunity.businessId), interaction, conversation)) {
       await ctx.db.patch(opportunity._id, { state: "cancelled" });
       return null;
     }

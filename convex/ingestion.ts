@@ -10,7 +10,9 @@ import { createStalledInquiryTask } from "./sellerActions";
 import { BUSINESS_SYSTEM_PROMPT_MIN_LENGTH, STATUS_TO_CASH_ENABLED } from "./lib/launch";
 import { recordBusinessActivity, recordConnectionTransition, recordResponseTime } from "./productAnalytics";
 import { COMMUNICATION_POLICY_VERSION, isMarketingOptInKeyword, isOptOutKeyword } from "./lib/compliance";
-import { activeMessageAiEpoch, canProcessInboxMessage } from "./lib/inboxAi";
+import { activeMessageAiEpoch, canProcessInboxMessage, isConversationAiPaused } from "./lib/inboxAi";
+import { detectDeterministicPersonalChat } from "./lib/conversationRelevance";
+import { cancelConversationPendingAutomation } from "./lib/conversationAi";
 import { identityDigest } from "./lib/crypto";
 import { suppressIdentity, suppressionFor } from "./lib/contactPrivacy";
 
@@ -38,6 +40,28 @@ async function scheduleInboxAi(ctx: MutationCtx, args: { business: Doc<"business
   const { business, interactionId, payload } = args;
   const interaction = await ctx.db.get(interactionId);
   if (!interaction || interaction.appointmentDerived) return;
+  const conversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+  if (isConversationAiPaused(conversation)) return;
+  if (!payload.fromMe && !payload.isGroup && !payload.manualReview && payload.mediaType === "text" && payload.text.trim() && conversation && !conversation.aiManualOverride) {
+    const personal = detectDeterministicPersonalChat(payload.text);
+    if (personal?.kind === "personal") {
+      const [existingOrder, existingAppointment] = await Promise.all([
+        ctx.db.query("orders").withIndex("by_customer", (builder) => builder.eq("customerId", conversation.customerId)).first(),
+        ctx.db.query("appointments").withIndex("by_customer_start", (builder) => builder.eq("customerId", conversation.customerId)).first(),
+      ]);
+      if (!existingOrder && !existingAppointment) {
+        const now = Date.now();
+        await ctx.db.patch(conversation._id, {
+          aiPaused: true,
+          aiPausedSource: "auto_non_business",
+          aiPausedReason: personal.reason,
+          aiPausedAt: now,
+        });
+        await cancelConversationPendingAutomation(ctx, conversation, "NON_BUSINESS_CONVERSATION", now);
+        return;
+      }
+    }
+  }
   const group = payload.isGroup && !payload.fromMe ? await ctx.db.query("managedGroups").withIndex("by_business_group", (builder) => builder.eq("businessId", business._id).eq("groupJid", payload.chat)).unique() : null;
   const groupAuthorized = business.groupAutoReplyEnabled === true && !!group?.isEnabled && (!(group.mentionOnly ?? true) || payload.mentioned);
   if (!payload.fromMe && (!payload.isGroup || groupAuthorized) && payload.mediaPayload) {
@@ -277,7 +301,7 @@ export const applyEvent = internalMutation({
           await ctx.db.patch(event._id, { state: "ignored", errorCode: "CONTACT_DELETED", payload: undefined, completedAt: Date.now() });
           return null;
         }
-        const messageAiAllowed = canProcessInboxMessage(business, { timestamp: payload.eventAt, aiProcessingEpoch: event.aiProcessingEpoch });
+        const messageAiAllowed = canProcessInboxMessage(business, { timestamp: payload.eventAt, aiProcessingEpoch: event.aiProcessingEpoch }, conversation);
         const classification = messageAiAllowed ? keywordClassifier.classify({ text: payload.text, mediaType: payload.mediaType, manualReview: payload.manualReview }) : null;
         if (classification) {
           const currentStage = (customer.funnelStage ?? "viewer") as JourneyStage;
@@ -324,11 +348,12 @@ export const applyEvent = internalMutation({
         });
         await recordBusinessActivity(ctx, business._id, payload.eventAt);
         if (messageAiAllowed) await scheduleInboxAi(ctx, { business, interactionId: existingMessage._id, payload });
+        const promotedConversation = await ctx.db.get(conversation._id);
         // The same message-effect a fresh delivery gets: a buying signal seen
         // only through this confirmation still needs its response window, and
         // an inquiry still needs its stalled task.
-        if (!payload.isGroup && classification?.label === "buying_signal") await recordMissedOpportunity(ctx, { business, customer, conversation, interactionId: existingMessage._id, payload, classification, lastOwnerAt: conversation.lastOwnerAt ?? 0 });
-        if (!payload.isGroup && classification?.label === "inquiry") await createStalledInquiryTask(ctx, { businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId: existingMessage._id });
+        if (!isConversationAiPaused(promotedConversation) && !payload.isGroup && classification?.label === "buying_signal") await recordMissedOpportunity(ctx, { business, customer, conversation, interactionId: existingMessage._id, payload, classification, lastOwnerAt: conversation.lastOwnerAt ?? 0 });
+        if (!isConversationAiPaused(promotedConversation) && !payload.isGroup && classification?.label === "inquiry") await createStalledInquiryTask(ctx, { businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId: existingMessage._id });
         await ctx.db.patch(event._id, { state: "processed", payload: undefined, completedAt: Date.now() });
         return null;
       }
@@ -404,7 +429,7 @@ export const applyEvent = internalMutation({
         await ctx.db.patch(conversation._id, { revision: conversation.revision + 1, lastEventAt: Math.max(conversation.lastEventAt, payload.eventAt), messageCount: conversation.messageCount + 1, ...(payload.historical ? {} : payload.fromMe ? (appointmentDerived ? {} : { lastOwnerAt }) : { lastInboundAt: Math.max(conversation.lastInboundAt ?? 0, payload.eventAt) }) });
         // Predictions are immutable evidence on customer messages. Owner messages
         // are response evidence only and never enter classifier evaluation.
-        const messageAiAllowed = canProcessInboxMessage(business, { timestamp: payload.eventAt, aiProcessingEpoch: event.aiProcessingEpoch });
+        const messageAiAllowed = canProcessInboxMessage(business, { timestamp: payload.eventAt, aiProcessingEpoch: event.aiProcessingEpoch }, conversation);
         const classification = payload.fromMe || !messageAiAllowed ? null : keywordClassifier.classify({ text: payload.text, mediaType: payload.mediaType, manualReview: payload.manualReview });
         if (classification) {
           const currentStage = (customer.funnelStage ?? "viewer") as JourneyStage;
@@ -432,6 +457,7 @@ export const applyEvent = internalMutation({
         if (payload.fromMe && !appointmentDerived) await recordResponseTime(ctx, { businessId: business._id, conversationId: conversation._id, responseInteractionId: interactionId, responseAt: payload.eventAt, source: "owner" });
         if (payload.isGroup) await ctx.scheduler.runAfter(0, internal.groups.upsertDiscovered, { businessId: business._id, groupJid: payload.chat, ...(payload.name ? { groupName: payload.name } : {}) });
         if (messageAiAllowed) await scheduleInboxAi(ctx, { business, interactionId, payload });
+        const freshConversation = await ctx.db.get(conversation._id);
         if (payload.fromMe) {
           if (!appointmentDerived) {
             // A seller reply closes both pending and already-missed evidence. Query
@@ -448,7 +474,7 @@ export const applyEvent = internalMutation({
               if (opportunities.length === foundationPolicy().batchSize) await ctx.scheduler.runAfter(0, internal.maintenance.answerConversationOpportunities, { conversationId: conversation._id, ownerAt: payload.eventAt, state });
             }
           }
-        } else if (!payload.isGroup && classification?.label === "buying_signal") {
+        } else if (!isConversationAiPaused(freshConversation) && !payload.isGroup && classification?.label === "buying_signal") {
           await recordMissedOpportunity(ctx, { business, customer, conversation, interactionId, payload, classification, lastOwnerAt });
         }
         if (!appointmentDerived) {
@@ -463,7 +489,7 @@ export const applyEvent = internalMutation({
           }
           if (phase3Pending.length === foundationPolicy().batchSize || legacyPending.length === foundationPolicy().batchSize) await ctx.scheduler.runAfter(0, internal.maintenance.cancelCustomerTasks, { customerId: customer._id, since: payload.eventAt });
         }
-        if (!payload.fromMe && !payload.isGroup && classification?.label === "inquiry") await createStalledInquiryTask(ctx, { businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId });
+        if (!isConversationAiPaused(freshConversation) && !payload.fromMe && !payload.isGroup && classification?.label === "inquiry") await createStalledInquiryTask(ctx, { businessId: business._id, customerId: customer._id, conversationId: conversation._id, interactionId });
       }
     } else if (payload.kind === "metaContact") {
       const alias = await ctx.db.query("contactAliases").withIndex("by_business_jid", (builder) => builder.eq("businessId", business._id).eq("jid", payload.chat)).unique();

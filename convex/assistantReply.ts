@@ -19,7 +19,9 @@ import { AiRouterError, backoffWithJitterMs, isTransientRetryableKind } from "./
 import { reserveAssistedConversation } from "./lib/billingAccess";
 import { billingAccess } from "./lib/billingAccess";
 import { recordDuplicateDispatch, recordResponseTime } from "./productAnalytics";
-import { canProcessInboxMessage } from "./lib/inboxAi";
+import { canProcessInboxMessage, isConversationAiPaused } from "./lib/inboxAi";
+import { buildRelevanceClassificationMessages, evaluateConversationRelevanceHeuristics, parseRelevanceClassification } from "./lib/conversationRelevance";
+import { resolveChatChain } from "./lib/aiRouter";
 import type { ActionCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import type { Doc } from "./_generated/dataModel";
@@ -102,6 +104,10 @@ const candidate = v.object({
   inboundContent: v.string(),
   inboundIsVoiceNote: v.boolean(),
   systemPrompt: v.string(),
+  businessName: v.string(),
+  businessIndustry: v.union(v.string(), v.null()),
+  aiManualOverride: v.boolean(),
+  hasCustomerHistory: v.boolean(),
   isGroup: v.boolean(),
   tokenCiphertext: v.string(),
   providerInstanceId: v.string(),
@@ -122,7 +128,7 @@ export const candidateForInteraction = internalQuery({
       interaction.sessionId ? ctx.db.get(interaction.sessionId) : null,
     ]);
     const conversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
-    if (!canProcessInboxMessage(business, interaction) || !customer || customer.deletedAt !== undefined || customer.businessId !== business._id || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId) return null;
+    if (!canProcessInboxMessage(business, interaction, conversation) || !customer || customer.deletedAt !== undefined || customer.businessId !== business._id || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId) return null;
     const access = await billingAccess(ctx, business);
     if (!access.aiAvailable || !access.automation) return null;
     if (conversation && (conversation.businessId !== business._id || conversation.customerId !== customer._id)) return null;
@@ -139,6 +145,13 @@ export const candidateForInteraction = internalQuery({
     } else if (!(business.customerAutoReplyEnabled ?? false)) {
       return null;
     }
+    const aiManualOverride = conversation?.aiManualOverride === true;
+    const hasCustomerHistory = !isGroup && !aiManualOverride
+      ? Boolean(
+          await ctx.db.query("orders").withIndex("by_customer", (builder) => builder.eq("customerId", customer._id)).first()
+          || await ctx.db.query("appointments").withIndex("by_customer_start", (builder) => builder.eq("customerId", customer._id)).first(),
+        )
+      : false;
     return {
       businessId: business._id,
       interactionId: interaction._id,
@@ -151,6 +164,10 @@ export const candidateForInteraction = internalQuery({
       inboundContent: interaction.content,
       inboundIsVoiceNote: interaction.messageType === "audio",
       systemPrompt,
+      businessName: business.name,
+      businessIndustry: business.industry ?? null,
+      aiManualOverride,
+      hasCustomerHistory,
       isGroup,
       tokenCiphertext: session.tokenCiphertext,
       providerInstanceId: session.providerInstanceId,
@@ -164,7 +181,7 @@ export const attachAgentThread = internalMutation({
   handler: async (ctx, args) => {
     const conversation = await ctx.db.get(args.conversationId);
     const interaction = await ctx.db.get(args.interactionId);
-    if (!conversation || !interaction || interaction.conversationId !== conversation._id || interaction.businessId !== conversation.businessId || !canProcessInboxMessage(await ctx.db.get(conversation.businessId), interaction)) return { threadId: args.threadId, attached: false };
+    if (!conversation || !interaction || interaction.conversationId !== conversation._id || interaction.businessId !== conversation.businessId || !canProcessInboxMessage(await ctx.db.get(conversation.businessId), interaction, conversation)) return { threadId: args.threadId, attached: false };
     if (conversation.agentThreadId) return { threadId: conversation.agentThreadId, attached: conversation.agentThreadId === args.threadId };
     await ctx.db.patch(conversation._id, { agentThreadId: args.threadId.slice(0, 200) });
     return { threadId: args.threadId, attached: true };
@@ -347,7 +364,8 @@ export const reserve = internalMutation({
     if (existing.some((dispatch) => (dispatch.kind ?? "assistant_reply") === "assistant_reply")) return null;
     const customer = await ctx.db.get(interaction.customerId);
     const session = await ctx.db.get(interaction.sessionId);
-    if (!canProcessInboxMessage(business, interaction) || !customer || customer.businessId !== interaction.businessId || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || (business.killSwitch ?? true)) return null;
+    const existingConversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!canProcessInboxMessage(business, interaction, existingConversation) || !customer || customer.businessId !== interaction.businessId || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || (business.killSwitch ?? true)) return null;
     if ((business.businessSystemPrompt?.trim().length ?? 0) < BUSINESS_SYSTEM_PROMPT_MIN_LENGTH) return null;
     const isGroup = interaction.isGroup ?? customer.isGroup ?? false;
     if (isGroup) {
@@ -837,7 +855,7 @@ export const ownerRescueCandidate = internalQuery({
     const rescue = await ctx.db.get(args.rescueId);
     if (!rescue || rescue.state !== "sending" || !rescue.ownerAnswer?.trim() || rescue.expiresAt <= Date.now()) return null;
     const [business, customer, conversation, interaction] = await Promise.all([ctx.db.get(rescue.businessId), ctx.db.get(rescue.customerId), ctx.db.get(rescue.conversationId), ctx.db.get(rescue.interactionId)]);
-    if (!interaction || !canProcessInboxMessage(business, interaction) || (business.killSwitch ?? true) || !(business.customerAutoReplyEnabled ?? false)) return null;
+    if (!interaction || !canProcessInboxMessage(business, interaction, conversation) || (business.killSwitch ?? true) || !(business.customerAutoReplyEnabled ?? false)) return null;
     const access = await billingAccess(ctx, business);
     if (!access.aiAvailable || !access.automation) return null;
     const systemPrompt = business.businessSystemPrompt?.trim() ?? "";
@@ -866,7 +884,8 @@ export const reserveOwnerRescue = internalMutation({
     const content = rescue.ownerAnswer;
     if (content.length < 2 || content.length > 1_000) return null;
     const [business, customer, interaction] = await Promise.all([ctx.db.get(rescue.businessId), ctx.db.get(rescue.customerId), ctx.db.get(rescue.interactionId)]);
-    if (!interaction || !canProcessInboxMessage(business, interaction) || (business.killSwitch ?? true) || !(business.customerAutoReplyEnabled ?? false) || (business.businessSystemPrompt?.trim().length ?? 0) < BUSINESS_SYSTEM_PROMPT_MIN_LENGTH) return null;
+    const ownerRescueConversation = interaction?.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!interaction || !canProcessInboxMessage(business, interaction, ownerRescueConversation) || (business.killSwitch ?? true) || !(business.customerAutoReplyEnabled ?? false) || (business.businessSystemPrompt?.trim().length ?? 0) < BUSINESS_SYSTEM_PROMPT_MIN_LENGTH) return null;
     const access = await billingAccess(ctx, business);
     if (!access.aiAvailable || !access.automation) return null;
     if (!customer || customer.businessId !== business._id || customer.isGroup || customer.deletedAt !== undefined || interaction.businessId !== business._id || interaction.customerId !== customer._id || interaction.role !== "customer" || !interaction.sessionId) return null;
@@ -934,6 +953,53 @@ export const prepareForInteraction = internalAction({
         const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content: reviewReply });
         if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
         return null;
+      }
+      // Watch direct conversations that are not manually overridden. If a chat
+      // clearly looks personal (family, friends, household, casual banter),
+      // pause AI for this thread automatically instead of replying.
+      if (!current.isGroup && current.conversationId && !current.aiManualOverride && !current.hasCustomerHistory) {
+        const heuristic = evaluateConversationRelevanceHeuristics(current.inboundContent);
+        if (heuristic?.kind === "personal") {
+          const paused = await ctx.runMutation(internal.foundation.autoPauseNonBusinessConversation, {
+            conversationId: current.conversationId,
+            interactionId: current.interactionId,
+            reason: heuristic.reason,
+          });
+          if (paused) return null;
+        } else if (heuristic === null && resolveChatChain("qualification").length > 0) {
+          try {
+            const relevanceHistory = await ctx.runQuery(internal.assistantReply.recentConversation, { interactionId: args.interactionId });
+            const relevanceResult = await runChatCompletion(ctx, {
+              workload: "qualification",
+              temperature: 0.1,
+              maxTokens: 600,
+              reasoningEffort: "low",
+              timeoutMs: 8_000,
+              rejectTruncated: true,
+              authorize,
+              messages: buildRelevanceClassificationMessages({
+                businessName: current.businessName,
+                ...(current.businessIndustry ? { industry: current.businessIndustry } : {}),
+                systemPrompt: current.systemPrompt,
+                history: relevanceHistory,
+                latestMessage: current.inboundContent,
+                isVoiceNote: current.inboundIsVoiceNote,
+              }),
+            });
+            const parsed = parseRelevanceClassification(relevanceResult.text);
+            if (parsed.shouldPause && parsed.decision.kind === "personal") {
+              const paused = await ctx.runMutation(internal.foundation.autoPauseNonBusinessConversation, {
+                conversationId: current.conversationId,
+                interactionId: current.interactionId,
+                reason: parsed.decision.reason,
+              });
+              if (paused) return null;
+            }
+          } catch (error) {
+            if (error instanceof AiRouterError && error.code === "AI_ASSISTANT_PAUSED") return null;
+            console.warn("conversation_relevance_check_failed", error instanceof Error ? error.message : "UNKNOWN");
+          }
+        }
       }
       // Catalogue turns are answered from the saved items. The deterministic
       // matcher runs before the commercial gate so an item the owner marked
@@ -1215,7 +1281,8 @@ export const dispatchForSubmit = internalQuery({
       if (meta && (dispatch.metaGeneration !== check.session.generation || !metaCanReply(check.session, check.interaction, check.conversation, dispatch.target, "follow_up"))) return null;
       return { businessId: business._id, interactionId: dispatch.interactionId, target: dispatch.target, content: dispatch.content, tokenCiphertext: check.session.tokenCiphertext, providerInstanceId, meta, automated: true, ...(meta ? { binding: { sessionId: check.session._id, generation: check.session.generation } } : {}), media: [] };
     }
-    if (!interaction || !canProcessInboxMessage(business, interaction) || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || (business.killSwitch ?? true)) return null;
+    const submitConversation = interaction?.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!interaction || !canProcessInboxMessage(business, interaction, submitConversation) || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || (business.killSwitch ?? true)) return null;
     const access = await billingAccess(ctx, business);
     if (!access.canUsePaidFeatures || !access.automation) return null;
     if (!interaction || interaction.businessId !== business._id || interaction.customerId !== dispatch.customerId || interaction.sessionId !== session._id || interaction.role !== "customer") return null;
@@ -1224,7 +1291,8 @@ export const dispatchForSubmit = internalQuery({
     if (kind === "assistant_reply" && interaction.messageType === "image" && (interaction.imageAnalysisState !== "completed" || !interaction.imageAnalysis?.trim())) return null;
     if (!customer || customer.businessId !== business._id || customer.phone !== dispatch.target || !await canSendServiceMessage(ctx, customer) || (business.businessSystemPrompt?.trim().length ?? 0) < BUSINESS_SYSTEM_PROMPT_MIN_LENGTH) return null;
     const meta = session.provider === "meta";
-    if (meta && (dispatch.metaGeneration !== session.generation || !metaCanReply(session, interaction, interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null, dispatch.target, kind))) return null;
+    if (isConversationAiPaused(submitConversation)) return null;
+    if (meta && (dispatch.metaGeneration !== session.generation || !metaCanReply(session, interaction, submitConversation, dispatch.target, kind))) return null;
     if (kind === "owner_rescue") {
       if (!dispatch.ownerRescueId || !(business.customerAutoReplyEnabled ?? false)) return null;
       const rescue = await ctx.db.get(dispatch.ownerRescueId);

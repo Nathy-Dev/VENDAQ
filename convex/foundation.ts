@@ -6,8 +6,9 @@ import { eraseContactAliases, queueCustomerErasure, suppressIdentity } from "./l
 import { identityDigest } from "./lib/crypto";
 import { canChooseConnectionProvider, DISCLOSURE_VERSION, foundationPolicy } from "./lib/policy";
 import { activeMessageAiEpoch, canProcessInboxMessage, isAiAssistantEnabled } from "./lib/inboxAi";
+import { cancelConversationPendingAutomation } from "./lib/conversationAi";
 import { connectionState, metaSyncState, pairingMethod, sessionDocument } from "./lib/validators";
-import type { Doc, Id } from "./_generated/dataModel";
+import type { Doc } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { newTrial } from "./lib/billingSettings";
 import { activateTrialIfPending, workspaceIsReadOnly } from "./lib/billingAccess";
@@ -75,7 +76,7 @@ export const createBusiness = mutation({
   },
 });
 
-const workspaceContact = v.object({ customerId: v.id("customers"), name: v.string(), identity: v.string(), isGroup: v.boolean(), lastActivityAt: v.number(), firstInboundAt: v.union(v.number(), v.null()), conversationId: v.union(v.id("conversations"), v.null()), lastMessageText: v.union(v.string(), v.null()), lastMessageRole: v.union(v.literal("customer"), v.literal("owner"), v.literal("system"), v.null()), lastMessageType: v.union(v.string(), v.null()) });
+const workspaceContact = v.object({ customerId: v.id("customers"), name: v.string(), identity: v.string(), isGroup: v.boolean(), lastActivityAt: v.number(), firstInboundAt: v.union(v.number(), v.null()), conversationId: v.union(v.id("conversations"), v.null()), lastMessageText: v.union(v.string(), v.null()), lastMessageRole: v.union(v.literal("customer"), v.literal("owner"), v.literal("system"), v.null()), lastMessageType: v.union(v.string(), v.null()), aiPaused: v.optional(v.boolean()), aiPausedSource: v.optional(v.union(v.literal("manual"), v.literal("auto_non_business"))), aiPausedReason: v.optional(v.string()), aiManualOverride: v.optional(v.boolean()) });
 
 type ContactPreview = { lastMessageText: string | null; lastMessageRole: "customer" | "owner" | "system" | null; lastMessageType: string | null };
 
@@ -99,9 +100,29 @@ async function contactAlias(ctx: QueryCtx, customer: Doc<"customers">) {
   return customer.isGroup ? null : await ctx.db.query("contactAliases").withIndex("by_business_jid", (index) => index.eq("businessId", customer.businessId).eq("jid", customer.phone)).unique();
 }
 
-function contactSummary(customer: Doc<"customers">, alias: Doc<"contactAliases"> | null, lastActivityAt: number, preview: ContactPreview, conversationId: Id<"conversations"> | null) {
+function contactSummary(
+  customer: Doc<"customers">,
+  alias: Doc<"contactAliases"> | null,
+  lastActivityAt: number,
+  preview: ContactPreview,
+  conversation: Doc<"conversations"> | null,
+) {
   const identity = alias?.canonicalJid ?? customer.phone;
-  return { customerId: customer._id, name: alias?.name || customer.name || (customer.isGroup ? "WhatsApp group" : identity.split("@")[0]), identity, isGroup: customer.isGroup ?? false, lastActivityAt, firstInboundAt: customer.firstInboundAt ?? null, conversationId, ...preview };
+  const aiPaused = conversation?.aiPaused === true;
+  return {
+    customerId: customer._id,
+    name: alias?.name || customer.name || (customer.isGroup ? "WhatsApp group" : identity.split("@")[0]),
+    identity,
+    isGroup: customer.isGroup ?? false,
+    lastActivityAt,
+    firstInboundAt: customer.firstInboundAt ?? null,
+    conversationId: conversation?._id ?? null,
+    ...preview,
+    aiPaused,
+    ...(aiPaused && conversation?.aiPausedSource ? { aiPausedSource: conversation.aiPausedSource } : {}),
+    ...(aiPaused && conversation?.aiPausedReason ? { aiPausedReason: conversation.aiPausedReason } : {}),
+    ...(conversation?.aiManualOverride ? { aiManualOverride: true } : {}),
+  };
 }
 
 async function latestPreview(ctx: QueryCtx, customerId: Doc<"customers">["_id"]) {
@@ -119,7 +140,7 @@ export const customers = query({
       const customer = await ctx.db.get(conversation.customerId);
       if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined) continue;
       const alias = await contactAlias(ctx, customer);
-      const summary = contactSummary(customer, alias, conversation.lastEventAt, await latestPreview(ctx, customer._id), conversation._id);
+      const summary = contactSummary(customer, alias, conversation.lastEventAt, await latestPreview(ctx, customer._id), conversation);
       const key = alias?.canonicalJid ?? customer.identityKey ?? customer.phone;
       const current = output.get(key);
       const customerId = current && current.identity === summary.identity ? current.customerId : customer._id;
@@ -132,7 +153,21 @@ export const customers = query({
         name: alias?.name || current?.name || summary.name,
         lastActivityAt: Math.max(current?.lastActivityAt ?? 0, conversation.lastEventAt),
         firstInboundAt: current?.firstInboundAt === null || current?.firstInboundAt === undefined || customer.firstInboundAt === undefined ? current?.firstInboundAt ?? customer.firstInboundAt ?? null : Math.min(current.firstInboundAt, customer.firstInboundAt),
-        ...(advanced ? { lastMessageText: summary.lastMessageText, lastMessageRole: summary.lastMessageRole, lastMessageType: summary.lastMessageType, conversationId: summary.conversationId } : {}),
+        ...(advanced ? {
+          lastMessageText: summary.lastMessageText,
+          lastMessageRole: summary.lastMessageRole,
+          lastMessageType: summary.lastMessageType,
+          conversationId: summary.conversationId,
+          aiPaused: summary.aiPaused,
+          aiPausedSource: summary.aiPausedSource,
+          aiPausedReason: summary.aiPausedReason,
+          aiManualOverride: summary.aiManualOverride,
+        } : {
+          aiPaused: current.aiPaused,
+          aiPausedSource: current.aiPausedSource,
+          aiPausedReason: current.aiPausedReason,
+          aiManualOverride: current.aiManualOverride,
+        }),
       });
     }
     return [...output.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
@@ -148,7 +183,7 @@ export const contact = query({
     const customer = customerId ? await ctx.db.get(customerId) : null;
     if (!customer || customer.businessId !== args.businessId || customer.deletedAt !== undefined) return null;
     const conversation = await ctx.db.query("conversations").withIndex("by_customer", (builder) => builder.eq("customerId", customer._id)).order("desc").first();
-    return contactSummary(customer, await contactAlias(ctx, customer), customer.lastInteraction, await latestPreview(ctx, customer._id), conversation?._id ?? null);
+    return contactSummary(customer, await contactAlias(ctx, customer), customer.lastInteraction, await latestPreview(ctx, customer._id), conversation);
   },
 });
 
@@ -174,7 +209,8 @@ export const messages = query({
       const dispatch = message.assistantDispatchId ? await ctx.db.get(message.assistantDispatchId) : null;
       const assistantGenerated = !!dispatch && (dispatch.kind ?? "assistant_reply") === "assistant_reply";
       const feedback = assistantGenerated ? await ctx.db.query("assistantReplyFeedback").withIndex("by_interaction", (builder) => builder.eq("interactionId", message._id)).unique() : null;
-      const canStillProcess = canProcessInboxMessage(business, message);
+      const conversation = message.conversationId ? await ctx.db.get(message.conversationId) : null;
+      const canStillProcess = canProcessInboxMessage(business, message, conversation);
       return { messageId: message._id, role: message.role, text: message.content, timestamp: message.timestamp, manualReview: message.manualReviewRequired ?? false, type: message.messageType ?? "unsupported", mediaUrl: message.mediaUrl ?? null, transcript: message.transcript ?? null, transcriptionState: message.transcriptionState === "pending" && !canStillProcess ? null : message.transcriptionState ?? null, imageAnalysisState: message.imageAnalysisState === "pending" && !canStillProcess ? null : message.imageAnalysisState ?? null, assistantGenerated, replyFeedback: feedback?.rating ?? null, senderName: message.isGroup && message.role === "customer" ? message.participantName ?? null : null, fileName: message.fileName ?? null };
     }));
   },
@@ -484,6 +520,78 @@ export const privacyJobs = query({
     await requireBusiness(ctx, args.businessId);
     const jobs = await ctx.db.query("deletionJobs").withIndex("by_business", (builder) => builder.eq("businessId", args.businessId)).order("desc").take(20);
     return jobs.map((job) => ({ jobId: job._id, state: job.state, requestedAt: job.requestedAt, code: job.errorCode ?? null }));
+  },
+});
+
+export const setConversationAi = mutation({
+  args: {
+    businessId: v.id("businesses"),
+    conversationId: v.id("conversations"),
+    enabled: v.boolean(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await requireBusiness(ctx, args.businessId, { allowReadOnly: true });
+    if (args.enabled && await workspaceIsReadOnly(ctx, args.businessId)) {
+      throw new ConvexError({ code: "BILLING_UPGRADE_REQUIRED" });
+    }
+    const conversation = await ctx.db.get(args.conversationId);
+    if (!conversation || conversation.businessId !== args.businessId) {
+      throw new ConvexError({ code: "NOT_FOUND" });
+    }
+    const now = Date.now();
+    if (args.enabled) {
+      await ctx.db.patch(conversation._id, {
+        aiPaused: false,
+        aiPausedSource: undefined,
+        aiPausedReason: undefined,
+        aiPausedAt: undefined,
+        aiManualOverride: true,
+      });
+    } else {
+      await ctx.db.patch(conversation._id, {
+        aiPaused: true,
+        aiPausedSource: "manual",
+        aiPausedReason: undefined,
+        aiPausedAt: now,
+        aiManualOverride: true,
+      });
+      await cancelConversationPendingAutomation(ctx, conversation, "CONVERSATION_AI_PAUSED", now);
+    }
+    await recordBusinessActivity(ctx, args.businessId, now);
+    return null;
+  },
+});
+
+export const autoPauseNonBusinessConversation = internalMutation({
+  args: {
+    conversationId: v.id("conversations"),
+    interactionId: v.id("interactions"),
+    reason: v.string(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const conversation = await ctx.db.get(args.conversationId);
+    const interaction = await ctx.db.get(args.interactionId);
+    if (!conversation || !interaction || interaction.businessId !== conversation.businessId) return false;
+    // Respect manual owner choice and avoid redundant writes.
+    if (conversation.aiPaused || conversation.aiManualOverride) return false;
+    // Never auto-pause an established buyer with an order or appointment.
+    const [existingOrder, existingAppointment] = await Promise.all([
+      ctx.db.query("orders").withIndex("by_customer", (builder) => builder.eq("customerId", conversation.customerId)).first(),
+      ctx.db.query("appointments").withIndex("by_customer_start", (builder) => builder.eq("customerId", conversation.customerId)).first(),
+    ]);
+    if (existingOrder || existingAppointment) return false;
+    const now = Date.now();
+    const reason = args.reason.replaceAll("\u0000", "").replace(/\s+/g, " ").trim().slice(0, 140) || "Personal conversation unrelated to your business";
+    await ctx.db.patch(conversation._id, {
+      aiPaused: true,
+      aiPausedSource: "auto_non_business",
+      aiPausedReason: reason,
+      aiPausedAt: now,
+    });
+    await cancelConversationPendingAutomation(ctx, conversation, "NON_BUSINESS_CONVERSATION", now);
+    return true;
   },
 });
 

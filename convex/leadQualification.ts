@@ -142,7 +142,7 @@ export const assessmentCandidate = internalQuery({
       ctx.db.get(interaction.conversationId),
       ctx.db.query("leadQualifications").withIndex("by_conversation", (builder) => builder.eq("conversationId", interaction.conversationId!)).unique(),
     ]);
-    if (!canProcessInboxMessage(business, interaction) || !(business.leadQualificationEnabled ?? true) || !customer || customer.businessId !== business._id || customer.isGroup || !conversation || conversation.businessId !== business._id || conversation.customerId !== customer._id) return null;
+    if (!canProcessInboxMessage(business, interaction, conversation) || !(business.leadQualificationEnabled ?? true) || !customer || customer.businessId !== business._id || customer.isGroup || !conversation || conversation.businessId !== business._id || conversation.customerId !== customer._id) return null;
     const messages = await ctx.db.query("interactions").withIndex("by_conversation", (builder) => builder.eq("conversationId", conversation._id)).order("desc").take(12);
     const existingAnswers = await filterDerivedAnswers(ctx, existing?.answers ?? []);
     const currentStatus = existing?.status === "qualified" && existingAnswers.dropped ? "qualifying" as const : existing?.status ?? null;
@@ -182,7 +182,7 @@ export const applyAssessment = internalMutation({
       ctx.db.get(interaction.businessId), ctx.db.get(interaction.customerId), ctx.db.get(interaction.conversationId),
       ctx.db.query("leadQualifications").withIndex("by_conversation", (builder) => builder.eq("conversationId", interaction.conversationId!)).unique(),
     ]);
-    if (!canProcessInboxMessage(business, interaction) || !(business.leadQualificationEnabled ?? true) || !customer || customer.businessId !== business._id || customer.isGroup || !conversation || conversation.businessId !== business._id || conversation.customerId !== customer._id) return null;
+    if (!canProcessInboxMessage(business, interaction, conversation) || !(business.leadQualificationEnabled ?? true) || !customer || customer.businessId !== business._id || customer.isGroup || !conversation || conversation.businessId !== business._id || conversation.customerId !== customer._id) return null;
     if (!existing && !args.salesIntent && !args.optOut && args.answers.length === 0) return null;
     const now = Date.now();
     const fields = requiredFields(business.leadQualificationRequiredFields);
@@ -241,7 +241,8 @@ export const recordQuestionAsked = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const interaction = args.interactionId ? await ctx.db.get(args.interactionId) : null;
-    if (!interaction || interaction.conversationId !== args.conversationId || !canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction)) return null;
+    const conversation = await ctx.db.get(args.conversationId);
+    if (!interaction || interaction.conversationId !== args.conversationId || !canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation)) return null;
     const qualification = await ctx.db.query("leadQualifications").withIndex("by_conversation", (builder) => builder.eq("conversationId", args.conversationId)).unique();
     if (!qualification || qualification.businessId !== interaction.businessId || qualification.status !== "qualifying") return null;
     const attempts = new Map(qualification.questionAttempts.map((attempt) => [attempt.field, attempt]));

@@ -127,7 +127,9 @@ export const canProcessMessage = internalQuery({
   returns: v.boolean(),
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
-    return !!interaction && canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction);
+    if (!interaction) return false;
+    const conversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    return canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation);
   },
 });
 

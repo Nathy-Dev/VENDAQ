@@ -23,8 +23,13 @@ export const prepare = internalQuery({
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
     if (!interaction || interaction.role !== "customer" || interaction.messageType !== "audio" || !interaction.sessionId || interaction.transcriptionState === "completed" || interaction.transcriptionState !== "pending") return null;
-    const [session, business, customer] = await Promise.all([ctx.db.get(interaction.sessionId), ctx.db.get(interaction.businessId), ctx.db.get(interaction.customerId)]);
-    if (!canProcessInboxMessage(business, interaction) || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || !customer || customer.deletedAt !== undefined) return null;
+    const [session, business, customer, conversation] = await Promise.all([
+      ctx.db.get(interaction.sessionId),
+      ctx.db.get(interaction.businessId),
+      ctx.db.get(interaction.customerId),
+      interaction.conversationId ? ctx.db.get(interaction.conversationId) : null,
+    ]);
+    if (!canProcessInboxMessage(business, interaction, conversation) || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || !customer || customer.deletedAt !== undefined) return null;
     if (!(await billingAccess(ctx, business)).aiAvailable) return null;
     if (interaction.isGroup ?? customer.isGroup ?? false) {
       if (!business.groupAutoReplyEnabled) return null;
@@ -39,7 +44,8 @@ export const markPending = internalMutation({
   args: { interactionId: v.id("interactions") }, returns: v.boolean(),
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
-    if (!interaction || interaction.role !== "customer" || interaction.messageType !== "audio" || interaction.transcriptionState === "completed" || interaction.transcriptionState === "pending" || !canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction)) return false;
+    const conversation = interaction?.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!interaction || interaction.role !== "customer" || interaction.messageType !== "audio" || interaction.transcriptionState === "completed" || interaction.transcriptionState === "pending" || !canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation)) return false;
     await ctx.db.patch(interaction._id, { transcriptionState: "pending", transcriptionErrorCode: undefined });
     return true;
   },
@@ -51,7 +57,8 @@ export const finish = internalMutation({
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
     if (!interaction || interaction.role !== "customer" || interaction.messageType !== "audio" || interaction.transcriptionState !== "pending") return null;
-    if (!canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction)) {
+    const conversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation)) {
       await ctx.db.patch(interaction._id, { transcriptionState: undefined, transcriptionErrorCode: undefined });
       return null;
     }
@@ -76,7 +83,8 @@ export const fail = internalMutation({
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
     if (interaction?.transcriptionState !== "pending") return null;
-    const allowed = canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction);
+    const conversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    const allowed = canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation);
     await ctx.db.patch(interaction._id, { transcriptionState: allowed ? "failed" : undefined, transcriptionErrorCode: allowed ? args.code.slice(0, 120) : undefined });
     return null;
   },
@@ -87,7 +95,8 @@ export const defer = internalMutation({
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
     if (!interaction || interaction.transcriptionState !== "pending") return false;
-    if (!canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction)) {
+    const conversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation)) {
       await ctx.db.patch(interaction._id, { transcriptionState: undefined, transcriptionErrorCode: undefined });
       return false;
     }

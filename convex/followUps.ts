@@ -22,7 +22,7 @@ import {
 import { reserveAssistedConversation, billingAccess } from "./lib/billingAccess";
 import { recordMilestone } from "./productAnalytics";
 import { recordBusinessActivity } from "./productAnalytics";
-import { canProcessInboxMessage, isAiAssistantEnabled } from "./lib/inboxAi";
+import { canProcessInboxMessage, isAiAssistantEnabled, isConversationAiPaused } from "./lib/inboxAi";
 import { canSendServiceMessage } from "./lib/compliance";
 import { normalizeAssistantReply, WHATSAPP_CHANNEL_RULES } from "./lib/assistantStyle";
 import { runChatCompletion } from "./aiRouter";
@@ -89,7 +89,8 @@ export async function automaticDeliveryCheck(ctx: QueryCtx | MutationCtx, task: 
   if (!business || !customer || !conversation || !interaction) return { ok: false, reason: "RECORD_MISSING" };
   if (customer.businessId !== business._id || customer.deletedAt !== undefined || conversation.businessId !== business._id || conversation.customerId !== customer._id) return { ok: false, reason: "RECORD_MISMATCH" };
   if (automaticFollowUpsPaused(business)) return { ok: false, reason: "AUTOMATION_PAUSED" };
-  if (!canProcessInboxMessage(business, interaction)) return { ok: false, reason: "AI_PAUSED" };
+  if (isConversationAiPaused(conversation)) return { ok: false, reason: "CONVERSATION_AI_PAUSED" };
+  if (!canProcessInboxMessage(business, interaction, conversation)) return { ok: false, reason: "AI_PAUSED" };
   // A newer message from either party makes this exact follow-up stale.
   if (conversation.revision !== (task.conversationRevision ?? conversation.revision) || conversation.lastEventAt > task.triggerAt) return { ok: false, reason: "CONVERSATION_UPDATED" };
   if (!(await canSendServiceMessage(ctx, customer))) return { ok: false, reason: "CONSENT_MISSING" };
@@ -162,7 +163,7 @@ export async function createForMissedOpportunity(ctx: MutationCtx, opportunityId
     ctx.db.get(opportunity.conversationId),
     ctx.db.get(opportunity.interactionId),
   ]);
-  if (!interaction || !canProcessInboxMessage(business, interaction) || !customer || customer.deletedAt !== undefined || !conversation) return null;
+  if (!interaction || !canProcessInboxMessage(business, interaction, conversation) || !customer || customer.deletedAt !== undefined || !conversation) return null;
   if (customer.businessId !== business._id || conversation.businessId !== business._id || interaction.businessId !== business._id || interaction.role !== "customer") return null;
   // Any later customer or seller message makes this exact suggestion stale. The
   // newer message may create its own independently evidenced opportunity.
@@ -321,8 +322,9 @@ export const reserveAiContext = internalMutation({
     const task = await ctx.db.get(args.taskId);
     if (!task || task.status !== "pending" || task.aiState !== "pending" || !task.opportunityId || !task.conversationId) return null;
     const business = await ctx.db.get(task.businessId);
+    const conversation = await ctx.db.get(task.conversationId);
     const interaction = task.triggerInteractionId ? await ctx.db.get(task.triggerInteractionId) : null;
-    if (!interaction || interaction.businessId !== task.businessId || !canProcessInboxMessage(business, interaction) || business.followUpAiEnabled !== true || process.env.PHASE3_AI_SUGGESTIONS_ENABLED !== "true") {
+    if (!interaction || interaction.businessId !== task.businessId || !canProcessInboxMessage(business, interaction, conversation) || business.followUpAiEnabled !== true || process.env.PHASE3_AI_SUGGESTIONS_ENABLED !== "true") {
       await ctx.db.patch(task._id, { aiState: "fallback", guardrailCode: "AI_NOT_AUTHORIZED" });
       return null;
     }
@@ -362,7 +364,8 @@ export const reserveAutomaticContext = internalMutation({
     ]);
     if (!business || !customer || !conversation || customer.deletedAt !== undefined || customer.isGroup) return null;
     if (automaticFollowUpsPaused(business)) return null;
-    if (interaction && !canProcessInboxMessage(business, interaction)) return null;
+    if (isConversationAiPaused(conversation)) return null;
+    if (interaction && !canProcessInboxMessage(business, interaction, conversation)) return null;
     if (task.conversationRevision !== undefined && conversation.revision !== task.conversationRevision) return null;
     const messages = await ctx.db.query("interactions").withIndex("by_customer", (builder) => builder.eq("customerId", customer._id)).order("desc").take(12);
     const history = messages
@@ -397,8 +400,9 @@ export const applyAutomaticDraft = internalMutation({
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.taskId);
     if (!task || task.status !== "pending") return null;
+    const conversation = task.conversationId ? await ctx.db.get(task.conversationId) : null;
     const interaction = task.triggerInteractionId ? await ctx.db.get(task.triggerInteractionId) : null;
-    if (interaction && !canProcessInboxMessage(await ctx.db.get(task.businessId), interaction)) {
+    if (isConversationAiPaused(conversation) || (interaction && !canProcessInboxMessage(await ctx.db.get(task.businessId), interaction, conversation))) {
       await ctx.db.patch(task._id, { aiState: "fallback", guardrailCode: "AI_NOT_AUTHORIZED" });
       return null;
     }
@@ -429,8 +433,9 @@ export const applyAiSuggestion = internalMutation({
     const task = await ctx.db.get(args.taskId);
     if (!task || task.status !== "pending" || task.aiState !== "pending") return null;
     const business = await ctx.db.get(task.businessId);
+    const conversation = task.conversationId ? await ctx.db.get(task.conversationId) : null;
     const interaction = task.triggerInteractionId ? await ctx.db.get(task.triggerInteractionId) : null;
-    if (!interaction || interaction.businessId !== task.businessId || !canProcessInboxMessage(business, interaction) || business.followUpAiEnabled !== true) {
+    if (!interaction || interaction.businessId !== task.businessId || !canProcessInboxMessage(business, interaction, conversation) || business.followUpAiEnabled !== true) {
       await ctx.db.patch(task._id, { aiState: "fallback", guardrailCode: "AI_NOT_AUTHORIZED" });
       return null;
     }

@@ -737,6 +737,15 @@ export default defineSchema({
     // Durable model history lives in the Agent component. This optional link is
     // additive so existing production conversations remain valid.
     agentThreadId: v.optional(v.string()),
+    // Per-conversation AI pause. Stops automated replies, follow-ups, media AI,
+    // qualification, and intelligence capture while keeping messages syncing.
+    aiPaused: v.optional(v.boolean()),
+    aiPausedSource: v.optional(v.union(v.literal("manual"), v.literal("auto_non_business"))),
+    aiPausedReason: v.optional(v.string()),
+    aiPausedAt: v.optional(v.number()),
+    // Manual owner override prevents automatic non-business detection from
+    // fighting an owner who explicitly turned AI back on for a chat.
+    aiManualOverride: v.optional(v.boolean()),
   }).index("by_business_identity", ["businessId", "identityKey"])
     .index("by_business_activity", ["businessId", "lastEventAt"])
     .index("by_customer", ["customerId"]),

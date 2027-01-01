@@ -94,6 +94,7 @@ const contact: WorkspaceContact = {
   lastMessageText: "Is the blue set still available?",
   lastMessageRole: "customer",
   lastMessageType: "text",
+  aiPaused: false,
 };
 
 beforeEach(() => {

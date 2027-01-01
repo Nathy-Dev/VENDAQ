@@ -125,6 +125,33 @@ export function useOptimisticReviewKnowledge() {
 
 /* ── Inbox / conversation intelligence ───────────────────── */
 
+export function useOptimisticSetConversationAi() {
+  return useMutation(api.foundation.setConversationAi).withOptimisticUpdate((store, args) => {
+    const patch = (aiPaused: boolean) => ({
+      aiPaused,
+      aiPausedSource: aiPaused ? "manual" as const : undefined,
+      aiPausedReason: undefined,
+      aiManualOverride: true,
+    });
+    const contacts = store.getQuery(api.foundation.customers, { businessId: args.businessId });
+    if (contacts) {
+      store.setQuery(
+        api.foundation.customers,
+        { businessId: args.businessId },
+        contacts.map((contact) => contact.conversationId === args.conversationId
+          ? { ...contact, ...patch(!args.enabled) }
+          : contact),
+      );
+    }
+    for (const entry of store.getAllQueries(api.foundation.contact)) {
+      if (!entry.value || entry.args.businessId !== args.businessId) continue;
+      if (entry.value.conversationId === args.conversationId) {
+        store.setQuery(api.foundation.contact, entry.args, { ...entry.value, ...patch(!args.enabled) });
+      }
+    }
+  });
+}
+
 export function useOptimisticReplyFeedback() {
   return useMutation(api.productAnalytics.replyFeedback).withOptimisticUpdate((store, args) => {
     for (const entry of store.getAllQueries(api.foundation.messages)) {

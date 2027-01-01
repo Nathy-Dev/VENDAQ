@@ -369,7 +369,7 @@ export const turnCandidate = internalQuery({
       ctx.db.get(interaction.conversationId),
     ]);
     if (!business || business.foundationVersion !== 1 || business.killSwitch === true || business.customerAutoReplyEnabled !== true) return null;
-    if (!canProcessInboxMessage(business, interaction)) return null;
+    if (!canProcessInboxMessage(business, interaction, conversation)) return null;
     if (!customer || customer.deletedAt !== undefined || customer.businessId !== business._id || customer.isGroup) return null;
     if (!conversation || conversation.businessId !== business._id || conversation.customerId !== customer._id) return null;
     const access = await billingAccess(ctx, business);

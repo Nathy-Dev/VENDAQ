@@ -55,7 +55,7 @@ export const captureFromInteraction = internalMutation({
     const [business, customer, conversation] = await Promise.all([
       ctx.db.get(interaction.businessId), ctx.db.get(interaction.customerId), ctx.db.get(interaction.conversationId),
     ]);
-    if (!canProcessInboxMessage(business, interaction) || !customer || customer.deletedAt !== undefined || !conversation || conversation.businessId !== business._id) return null;
+    if (!canProcessInboxMessage(business, interaction, conversation) || !customer || customer.deletedAt !== undefined || !conversation || conversation.businessId !== business._id) return null;
     const evidenceText = clean(interaction.transcript || interaction.content, 2_000);
     if (!evidenceText) return null;
     const isGroup = interaction.isGroup ?? customer.isGroup ?? false;

@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
-import { ArrowLeft, Brain, Check, CheckCheck, ChevronDown, ExternalLink, FileText, ImageIcon, Info, Lightbulb, MapPin, Megaphone, MessageCircle, Mic, Search, ShieldCheck, Tags, ThumbsDown, ThumbsUp, Trash2, TrendingUp, UsersRound, Video, X } from "lucide-react";
+import { ArrowLeft, Bot, BotOff, Brain, Check, CheckCheck, ChevronDown, ExternalLink, FileText, ImageIcon, Info, Lightbulb, MapPin, Megaphone, MessageCircle, Mic, Search, ShieldCheck, Tags, ThumbsDown, ThumbsUp, Trash2, TrendingUp, UsersRound, Video, X } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { avatarTone, chatListTime, dayLabel, dayStamp, displayIdentity, formatDate, initials, timeOf, titleCase, whatsappLink } from "@/lib/workspace-ui";
 import {
@@ -13,6 +13,7 @@ import {
   useOptimisticRecordOpportunityOutcome,
   useOptimisticReplyFeedback,
   useOptimisticReviewKnowledge,
+  useOptimisticSetConversationAi,
   useOptimisticSetLabel,
   useOptimisticSetPrivateHandoff,
   useOptimisticUpdateOpportunity,
@@ -52,7 +53,7 @@ function outcomeLabel(value: ConversationOutcome): string {
 
 /* ── Inbox shell ──────────────────────────────────────────── */
 
-type ChatFilter = "all" | "needs_reply" | "direct" | "groups";
+type ChatFilter = "all" | "needs_reply" | "direct" | "groups" | "ai_off";
 type InboxTab = "conversations" | "opportunities" | "insights" | "review";
 
 const inboxTabFromParam = (value: string | null): InboxTab => value === "opportunities" || value === "insights" || value === "review" ? value : "conversations";
@@ -111,6 +112,7 @@ function Conversations({ workspace }: { workspace: Workspace }) {
       needs_reply: all.filter((contact) => contact.lastMessageRole === "customer").length,
       direct: all.filter((contact) => !contact.isGroup).length,
       groups: all.filter((contact) => contact.isGroup).length,
+      ai_off: all.filter((contact) => contact.aiPaused === true).length,
     } satisfies Record<ChatFilter, number>;
   }, [contacts]);
 
@@ -121,7 +123,8 @@ function Conversations({ workspace }: { workspace: Workspace }) {
       .filter((contact) => filter === "all"
         || (filter === "needs_reply" && contact.lastMessageRole === "customer")
         || (filter === "direct" && !contact.isGroup)
-        || (filter === "groups" && contact.isGroup))
+        || (filter === "groups" && contact.isGroup)
+        || (filter === "ai_off" && contact.aiPaused === true))
       .filter((contact) => !query || `${contact.name} ${displayIdentity(contact.identity, contact.isGroup)} ${contact.lastMessageText ?? ""}`.toLowerCase().includes(query));
   }, [contacts, filter, search]);
 
@@ -136,6 +139,7 @@ function Conversations({ workspace }: { workspace: Workspace }) {
     { value: "needs_reply", label: "Needs reply" },
     { value: "direct", label: "Direct" },
     { value: "groups", label: "Groups" },
+    { value: "ai_off", label: "AI off" },
   ];
 
   return <div className={styles.inbox} data-selected={Boolean(selectedContact)}>
@@ -158,6 +162,7 @@ function Conversations({ workspace }: { workspace: Workspace }) {
             <p data-awaiting={contact.lastMessageRole === "customer" || undefined}>
               {contact.lastMessageText ? <>{previewIcon(contact.lastMessageType)}<span className={styles.contactPreview}>{contact.lastMessageRole === "owner" ? "You: " : ""}{contact.lastMessageText}</span></> : <span className={styles.contactEmpty}>No retained messages</span>}
             </p>
+            {contact.aiPaused && <span className={styles.chatAiBadge} data-source={contact.aiPausedSource ?? "manual"} title={contact.aiPausedSource === "auto_non_business" ? (contact.aiPausedReason || "Automatically paused because this looks like a personal conversation") : "AI is turned off for this conversation"}>{contact.aiPausedSource === "auto_non_business" ? "Personal" : "AI off"}</span>}
           </div>
         </div>
       </Link></li>)}</ul>}
@@ -180,14 +185,42 @@ function Conversation({ workspace, contact, onBack }: { workspace: Workspace; co
   const communication = useQuery(api.compliance.customerCommunication, contact.isGroup ? "skip" : { businessId: workspace.businessId, customerId: contact.customerId });
   const deleteCustomer = useMutation(api.foundation.deleteCustomer);
   const recordOutcome = useMutation(api.commerceIntelligence.recordOutcome);
+  const setConversationAi = useOptimisticSetConversationAi();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [togglingAi, setTogglingAi] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [atBottom, setAtBottom] = useState(true);
   const messagesRef = useRef<HTMLOListElement>(null);
   const whatsapp = whatsappLink(contact.identity, contact.isGroup);
   const opportunitiesHref = contact.conversationId ? `/pipeline?view=opportunities&chat=${encodeURIComponent(contact.customerId)}&conversation=${encodeURIComponent(contact.conversationId)}` : null;
+  const aiPaused = contact.aiPaused === true;
+  const autoPausedPersonal = aiPaused && contact.aiPausedSource === "auto_non_business";
+  const canToggleAi = Boolean(contact.conversationId) && !togglingAi && !(aiPaused && workspace.readOnly);
+
+  async function toggleConversationAi(nextEnabled: boolean) {
+    if (!contact.conversationId || togglingAi) return;
+    if (nextEnabled && workspace.readOnly) return;
+    setTogglingAi(true);
+    setFeedback(null);
+    try {
+      await setConversationAi({
+        businessId: workspace.businessId,
+        conversationId: contact.conversationId,
+        enabled: nextEnabled,
+      });
+      setFeedback({
+        text: nextEnabled
+          ? "AI turned back on for this conversation. Pipelixr will remember your choice."
+          : "AI turned off for this conversation. Messages will still sync.",
+      });
+    } catch {
+      setFeedback({ text: "We couldn't update AI for this conversation. Please try again.", error: true });
+    } finally {
+      setTogglingAi(false);
+    }
+  }
 
   const ordered = useMemo(() => (messages ? messages.slice().reverse() : []), [messages]);
 
@@ -228,11 +261,48 @@ function Conversation({ workspace, contact, onBack }: { workspace: Workspace; co
           <p>{contact.isGroup ? "Group conversation" : displayIdentity(contact.identity)} · {messages ? `${messages.length} retained ${messages.length === 1 ? "message" : "messages"}` : "Loading…"}</p>
         </div>
         <div className={styles.chatActions}>
+          {contact.conversationId && (
+            <button
+              type="button"
+              className={styles.chatAiToggle}
+              data-state={aiPaused ? (autoPausedPersonal ? "personal" : "off") : "on"}
+              aria-pressed={!aiPaused}
+              disabled={!canToggleAi}
+              title={aiPaused
+                ? (autoPausedPersonal
+                  ? `Auto-paused: ${contact.aiPausedReason || "looks like a personal chat"}. Click to turn AI back on.`
+                  : "AI is off for this conversation. Click to turn AI back on.")
+                : "AI is enabled for this conversation. Click to turn AI off."}
+              onClick={() => void toggleConversationAi(aiPaused)}
+            >
+              {aiPaused ? <BotOff size={14} aria-hidden="true" /> : <Bot size={14} aria-hidden="true" />}
+              <span>{aiPaused ? (autoPausedPersonal ? "Personal · AI off" : "AI off") : "AI on"}</span>
+            </button>
+          )}
           {opportunitiesHref && <Link href={opportunitiesHref} className={styles.chatIconButton} aria-label="View opportunities from this conversation" title="Opportunities"><TrendingUp size={17} aria-hidden="true" /></Link>}
           {whatsapp && <a href={whatsapp} className={styles.chatIconButton} target="_blank" rel="noopener noreferrer" aria-label="Open this chat in WhatsApp" title="Open in WhatsApp"><ExternalLink size={17} aria-hidden="true" /></a>}
           <button type="button" className={styles.chatIconButton} aria-label={detailsOpen ? "Hide conversation details" : "Show conversation details"} aria-expanded={detailsOpen} aria-controls="conversation-details" title="Conversation details" onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? <X size={18} aria-hidden="true" /> : <Info size={18} aria-hidden="true" />}</button>
         </div>
       </header>
+      {aiPaused && (
+        <div className={styles.threadNotice}>
+          <div className={styles.aiPausedBanner} data-source={autoPausedPersonal ? "personal" : "manual"} role="status">
+            <BotOff size={15} aria-hidden="true" />
+            <p>
+              {autoPausedPersonal ? (
+                <><strong>Pipelixr turned off AI here</strong> because this looks like a personal conversation{contact.aiPausedReason ? ` (${contact.aiPausedReason.toLowerCase()})` : ""}. Messages still sync.</>
+              ) : (
+                <><strong>AI is turned off for this conversation.</strong> New messages still sync, and automated replies and follow-ups are paused.</>
+              )}
+            </p>
+            {contact.conversationId && !workspace.readOnly && (
+              <button type="button" className={styles.aiPausedAction} disabled={togglingAi} onClick={() => void toggleConversationAi(true)}>
+                Turn AI on
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {feedback && <div className={styles.threadNotice}><Notice feedback={feedback} /></div>}
       <div className={styles.threadBody}>
         {messages === undefined ? <LoadingRows label="Loading messages" rows={5} /> : messages.length === 0 ? <EmptyState icon={MessageCircle} title="No retained messages" description="Older messages may have been removed under your retention policy." /> : <>
@@ -255,7 +325,7 @@ function Conversation({ workspace, contact, onBack }: { workspace: Workspace; co
         ? <div className={styles.composer}><MetaWhatsAppReply workspace={workspace} contact={contact} /></div>
         : <ComposerFallback workspace={workspace} contact={contact} whatsapp={whatsapp} />}
     </div>
-    {detailsOpen && <ConversationDetails id="conversation-details" workspace={workspace} contact={contact} intelligence={intelligence} communication={communication} onClose={() => setDetailsOpen(false)} onRequestDelete={() => setConfirmDelete(true)} recordOutcome={recordOutcome} />}
+    {detailsOpen && <ConversationDetails id="conversation-details" workspace={workspace} contact={contact} togglingAi={togglingAi} onToggleAi={(nextEnabled) => void toggleConversationAi(nextEnabled)} onClose={() => setDetailsOpen(false)} onRequestDelete={() => setConfirmDelete(true)} intelligence={intelligence} communication={communication} recordOutcome={recordOutcome} />}
     <ConfirmDialog open={confirmDelete} onClose={() => setConfirmDelete(false)} onConfirm={() => void removeContact()} busy={deleting} title="Delete stored contact data?" description="This removes the stored conversation from Pipelixr and prevents re-import. It does not delete messages from WhatsApp." confirmLabel="Delete contact data" />
   </section>;
 }
@@ -322,10 +392,13 @@ function ComposerFallback({ workspace, contact, whatsapp }: { workspace: Workspa
 
 /* ── Conversation details ─────────────────────────────────── */
 
-function ConversationDetails({ id, workspace, contact, intelligence, communication, onClose, onRequestDelete, recordOutcome }: {
+function ConversationDetails({ id, workspace, contact, intelligence, communication, togglingAi, onToggleAi, onClose, onRequestDelete, recordOutcome }: {
   id: string; workspace: Workspace; contact: WorkspaceContact; intelligence: ConversationIntelligence | undefined; communication: CustomerCommunication | undefined;
+  togglingAi: boolean; onToggleAi: (nextEnabled: boolean) => void;
   onClose: () => void; onRequestDelete: () => void; recordOutcome: SaveConversationOutcome;
 }) {
+  const aiPaused = contact.aiPaused === true;
+  const autoPausedPersonal = aiPaused && contact.aiPausedSource === "auto_non_business";
   const verifyMemory = useOptimisticVerifyMemory();
   const completeCommitment = useOptimisticCompleteCommitment();
   const recordCommunication = useMutation(api.compliance.recordCustomerCommunication);
@@ -363,6 +436,33 @@ function ConversationDetails({ id, workspace, contact, intelligence, communicati
         <div><dt>First inbound</dt><dd>{contact.firstInboundAt ? formatDate(contact.firstInboundAt, workspace.timezone) : "Not recorded"}</dd></div>
         <div><dt>Last activity</dt><dd>{formatDate(contact.lastActivityAt, workspace.timezone)}</dd></div>
       </dl>
+
+      {contact.conversationId && <section className={styles.detailsSection}>
+        <div className={styles.detailsSectionHead}>
+          <h3>{aiPaused ? <BotOff size={14} aria-hidden="true" /> : <Bot size={14} aria-hidden="true" />}AI for this chat</h3>
+          <Pill tone={aiPaused ? (autoPausedPersonal ? "warning" : "neutral") : "positive"}>{aiPaused ? (autoPausedPersonal ? "Auto-paused" : "Turned off") : "Active"}</Pill>
+        </div>
+        <p className={styles.helper}>
+          {autoPausedPersonal
+            ? `Pipelixr paused AI automatically because this looks like a personal conversation${contact.aiPausedReason ? ` (${contact.aiPausedReason})` : ""}. Turn it back on if this is a customer.`
+            : aiPaused
+              ? "Automated replies, follow-ups, voice-note transcription, and image analysis are paused for this thread. Messages still sync."
+              : contact.aiManualOverride
+                ? "You chose to keep AI on for this conversation. Pipelixr will not auto-pause it as personal."
+                : "Pipelixr watches this chat and automatically pauses AI if it looks like a personal conversation with family or friends."}
+        </p>
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={aiPaused ? buttonClass.primary : buttonClass.secondary}
+            disabled={togglingAi || (aiPaused && workspace.readOnly)}
+            onClick={() => onToggleAi(aiPaused)}
+          >
+            {aiPaused ? <Bot size={14} aria-hidden="true" /> : <BotOff size={14} aria-hidden="true" />}
+            {aiPaused ? "Turn AI back on" : "Turn AI off"}
+          </button>
+        </div>
+      </section>}
 
       {!contact.isGroup && communication && <section className={styles.detailsSection}>
         <div className={styles.detailsSectionHead}><h3><Megaphone size={14} aria-hidden="true" />Communication permission</h3><Pill tone={communication.state === "marketing_opted_in" ? "positive" : communication.state === "opted_out" ? "danger" : "neutral"}>{communication.state === "marketing_opted_in" ? "Marketing consent" : communication.state === "opted_out" ? "Opted out" : communication.state === "service_only" ? "Service replies only" : "No recorded permission"}</Pill></div>

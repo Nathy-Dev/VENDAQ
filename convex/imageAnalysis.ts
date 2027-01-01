@@ -55,8 +55,13 @@ export const prepare = internalQuery({
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
     if (!interaction || interaction.role !== "customer" || interaction.messageType !== "image" || !interaction.sessionId || interaction.imageAnalysisState !== "pending") return null;
-    const [session, business, customer] = await Promise.all([ctx.db.get(interaction.sessionId), ctx.db.get(interaction.businessId), ctx.db.get(interaction.customerId)]);
-    if (!canProcessInboxMessage(business, interaction) || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || !customer || customer.deletedAt !== undefined) return null;
+    const [session, business, customer, conversation] = await Promise.all([
+      ctx.db.get(interaction.sessionId),
+      ctx.db.get(interaction.businessId),
+      ctx.db.get(interaction.customerId),
+      interaction.conversationId ? ctx.db.get(interaction.conversationId) : null,
+    ]);
+    if (!canProcessInboxMessage(business, interaction, conversation) || !session || session.businessId !== business._id || session.state !== "connected" || !session.providerInstanceId || !customer || customer.deletedAt !== undefined) return null;
     if (!(await billingAccess(ctx, business)).aiAvailable) return null;
     if (interaction.isGroup ?? customer.isGroup ?? false) {
       if (!(business.groupAutoReplyEnabled ?? false)) return null;
@@ -83,7 +88,8 @@ export const markPending = internalMutation({
   returns: v.boolean(),
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
-    if (!interaction || interaction.role !== "customer" || interaction.messageType !== "image" || interaction.imageAnalysisState === "completed" || interaction.imageAnalysisState === "pending" || !canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction)) return false;
+    const conversation = interaction?.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!interaction || interaction.role !== "customer" || interaction.messageType !== "image" || interaction.imageAnalysisState === "completed" || interaction.imageAnalysisState === "pending" || !canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation)) return false;
     await ctx.db.patch(interaction._id, { imageAnalysisState: "pending", imageAnalysisErrorCode: undefined, manualReviewRequired: true });
     return true;
   },
@@ -95,7 +101,8 @@ export const finish = internalMutation({
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
     if (!interaction || interaction.role !== "customer" || interaction.messageType !== "image" || interaction.imageAnalysisState !== "pending") return null;
-    if (!canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction)) {
+    const conversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation)) {
       await ctx.db.patch(interaction._id, { imageAnalysisState: undefined, imageAnalysisErrorCode: undefined });
       return null;
     }
@@ -149,7 +156,8 @@ export const fail = internalMutation({
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
     if (interaction && interaction.imageAnalysisState === "pending") {
-      const allowed = canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction);
+      const conversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+      const allowed = canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation);
       await ctx.db.patch(interaction._id, { imageAnalysisState: allowed ? "failed" : undefined, imageAnalysisErrorCode: allowed ? args.code.slice(0, 120) : undefined });
     }
     return null;
@@ -162,7 +170,8 @@ export const defer = internalMutation({
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
     if (!interaction || interaction.imageAnalysisState !== "pending") return false;
-    if (!canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction)) {
+    const conversation = interaction.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation)) {
       await ctx.db.patch(interaction._id, { imageAnalysisState: undefined, imageAnalysisErrorCode: undefined });
       return false;
     }

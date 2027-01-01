@@ -77,8 +77,8 @@ export const captureFromInteraction = internalMutation({
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
     if (!interaction || interaction.appointmentDerived || !interaction.conversationId || !["customer", "owner"].includes(interaction.role) || interaction.manualReviewRequired) return null;
-    const [business, customer] = await Promise.all([ctx.db.get(interaction.businessId), ctx.db.get(interaction.customerId)]);
-    if (!canProcessInboxMessage(business, interaction) || !customer || customer.deletedAt !== undefined || customer.isGroup) return null;
+    const [business, customer, conversation] = await Promise.all([ctx.db.get(interaction.businessId), ctx.db.get(interaction.customerId), ctx.db.get(interaction.conversationId)]);
+    if (!canProcessInboxMessage(business, interaction, conversation) || !customer || customer.deletedAt !== undefined || customer.isGroup) return null;
     const now = Date.now();
     const commitment = detectCommitment(interaction.content, interaction.role === "owner" ? "owner" : "customer", interaction.timestamp);
     if (commitment) {
@@ -278,7 +278,8 @@ export const gateForAssistant = internalQuery({
   returns: v.union(v.null(), v.object({ holdingReply: v.string() })),
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
-    if (!interaction || interaction.role !== "customer" || interaction.isGroup || !canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction)) return null;
+    const conversation = interaction?.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!interaction || interaction.role !== "customer" || interaction.isGroup || !canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation)) return null;
     const rescue = await ctx.db.query("ownerRescueRequests").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).first();
     if (rescue?.state === "open") return { holdingReply: rescue.customerHoldingReply };
     const proof = await ctx.db.query("paymentProofs").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).unique();
@@ -297,7 +298,8 @@ export const createGenerationRescue = internalMutation({
   returns: v.string(),
   handler: async (ctx, args) => {
     const interaction = await ctx.db.get(args.interactionId);
-    if (!interaction || interaction.role !== "customer" || !interaction.conversationId || !canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction)) return clean(args.holdingReply, 1_000);
+    const conversation = interaction?.conversationId ? await ctx.db.get(interaction.conversationId) : null;
+    if (!interaction || interaction.role !== "customer" || !interaction.conversationId || !canProcessInboxMessage(await ctx.db.get(interaction.businessId), interaction, conversation)) return clean(args.holdingReply, 1_000);
     const existing = await ctx.db.query("ownerRescueRequests").withIndex("by_interaction", (builder) => builder.eq("interactionId", interaction._id)).first();
     if (existing?.state === "open") return existing.customerHoldingReply;
     const customer = await ctx.db.get(interaction.customerId);
