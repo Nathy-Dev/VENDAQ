@@ -4,7 +4,8 @@ import { internal } from "./_generated/api";
 import { requireBusiness, requireIdentity } from "./lib/authorization";
 import { BUSINESS_SYSTEM_PROMPT_MAX_LENGTH, BUSINESS_SYSTEM_PROMPT_MIN_LENGTH } from "./lib/launch";
 import { businessSystemPromptMessages, cleanBusinessText, promptSourceMaximum, promptSourceMinimum } from "./lib/businessPrompt";
-import { groqChatOptions } from "./lib/groq";
+import { runChatCompletion } from "./aiRouter";
+import { resolveChatChain } from "./lib/aiRouter";
 import { billingAccess } from "./lib/billingAccess";
 import { recordBusinessActivity, recordMilestone } from "./productAnalytics";
 import { aiAssistantPatch, canProcessInboxMessage, isAiAssistantEnabled } from "./lib/inboxAi";
@@ -173,36 +174,24 @@ export const generateSystemPrompt = action({
     if (description.length < promptSourceMinimum || description.length > promptSourceMaximum) {
       throw new ConvexError({ code: "INVALID_BUSINESS_DESCRIPTION" });
     }
-    const apiKey = process.env.GROQ_API_KEY;
-    const model = process.env.GROQ_LLM_MODEL?.trim();
-    if (!apiKey || !model) throw new ConvexError({ code: "AI_PROVIDER_NOT_CONFIGURED" });
+    if (resolveChatChain("prompt_generation").length === 0) throw new ConvexError({ code: "AI_PROVIDER_NOT_CONFIGURED" });
     if (!(await ctx.runMutation(internal.businessProfile.consumeBusinessAiUsage, { businessId: args.businessId, kind: "prompt_generation" }))) {
       throw new ConvexError({ code: "BUSINESS_AI_RATE_LIMITED" });
     }
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12_000);
     try {
-      const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          model,
-          temperature: 0.2,
-          ...groqChatOptions(model, 3_000),
-          messages: businessSystemPromptMessages(business.name, description),
-        }),
-        signal: controller.signal,
+      const result = await runChatCompletion(ctx, {
+        workload: "prompt_generation",
+        messages: businessSystemPromptMessages(business.name, description),
+        temperature: 0.2,
+        maxTokens: 3_000,
+        timeoutMs: 12_000,
       });
-      if (!response.ok) throw new ConvexError({ code: "AI_GENERATION_FAILED" });
-      const result = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
-      const systemPrompt = validateSystemPrompt(result.choices?.[0]?.message?.content ?? "");
+      const systemPrompt = validateSystemPrompt(result.text);
       return { systemPrompt };
     } catch (error) {
       if (error instanceof ConvexError) throw error;
       throw new ConvexError({ code: "AI_GENERATION_FAILED" });
-    } finally {
-      clearTimeout(timeout);
     }
   },
 });

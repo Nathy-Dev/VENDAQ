@@ -25,7 +25,8 @@ import { recordBusinessActivity } from "./productAnalytics";
 import { canProcessInboxMessage, isAiAssistantEnabled } from "./lib/inboxAi";
 import { canSendServiceMessage } from "./lib/compliance";
 import { normalizeAssistantReply, WHATSAPP_CHANNEL_RULES } from "./lib/assistantStyle";
-import { GROQ_CHAT_URL, groqChatOptions } from "./lib/groq";
+import { runChatCompletion } from "./aiRouter";
+import { resolveChatChain } from "./lib/aiRouter";
 import { metaRecipient, META_SERVICE_WINDOW_MS } from "./lib/meta";
 
 const journeyStage = v.union(v.literal("viewer"), v.literal("engaged"), v.literal("intent"), v.literal("order_created"), v.literal("awaiting_payment"), v.literal("paid"), v.literal("lost"));
@@ -450,32 +451,28 @@ export const generateAiSuggestion = internalAction({
   handler: async (ctx, args) => {
     const context = await ctx.runMutation(internal.followUps.reserveAiContext, args);
     if (!context) return null;
-    const key = process.env.GROQ_API_KEY?.trim();
-    const model = process.env.GROQ_LLM_MODEL?.trim();
-    if (!key || !model) {
+    if (resolveChatChain("followup_suggestion").length === 0) {
       await ctx.runMutation(internal.followUps.applyAiSuggestion, { taskId: args.taskId, failureCode: "AI_NOT_CONFIGURED" });
       return null;
     }
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), foundationPolicy().aiSuggestionTimeoutMs);
     try {
-      if (!(await ctx.runQuery(internal.businessProfile.canProcessMessage, { interactionId: context.interactionId }))) throw new Error("AI_ASSISTANT_PAUSED");
-      const response = await fetch(GROQ_CHAT_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model, temperature: 0.2, ...groqChatOptions(model, 512, "low"), messages: [
+      const canProcess = () => ctx.runQuery(internal.businessProfile.canProcessMessage, { interactionId: context.interactionId });
+      if (!(await canProcess())) throw new Error("AI_ASSISTANT_PAUSED");
+      const result = await runChatCompletion(ctx, {
+        workload: "followup_suggestion",
+        temperature: 0.2,
+        maxTokens: 512,
+        reasoningEffort: "low",
+        timeoutMs: foundationPolicy().aiSuggestionTimeoutMs,
+        authorize: canProcess,
+        messages: [
           { role: "system", content: "Write one short WhatsApp follow-up. Never mention or invent price, stock, availability, discounts, links, account numbers, payment details, delivery promises, or facts not supplied. Do not use placeholders." },
           { role: "user", content: `Business context: ${context.businessContext}\nTone: ${context.tone}\nLanguage style: ${context.language}\nAsk whether the customer still needs help. Return only the message.` },
-        ] }),
-        signal: controller.signal,
+        ],
       });
-      if (!response.ok) throw new Error("AI_PROVIDER_FAILED");
-      const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
-      await ctx.runMutation(internal.followUps.applyAiSuggestion, { taskId: args.taskId, text: body.choices?.[0]?.message?.content?.trim() });
+      await ctx.runMutation(internal.followUps.applyAiSuggestion, { taskId: args.taskId, text: result.text.trim() });
     } catch {
       await ctx.runMutation(internal.followUps.applyAiSuggestion, { taskId: args.taskId, failureCode: "AI_FAILED" });
-    } finally {
-      clearTimeout(timeout);
     }
     return null;
   },
@@ -495,9 +492,7 @@ export const generateAutomaticDraft = internalAction({
   handler: async (ctx, args) => {
     const context = await ctx.runMutation(internal.followUps.reserveAutomaticContext, args);
     if (!context) return null;
-    const key = process.env.GROQ_API_KEY?.trim();
-    const model = process.env.GROQ_LLM_MODEL?.trim();
-    if (!key || !model) return null; // the validated template already exists
+    if (resolveChatChain("followup_draft").length === 0) return null; // the validated template already exists
     const history = context.history.map((message) => `${message.role === "owner" ? "Business" : "Customer"}: ${message.content}`).join("\n") || "No earlier text turns.";
     const knowledge = context.knowledge.length ? context.knowledge.join("\n") : "No separately verified facts.";
     const system = `You write one short WhatsApp follow-up for ${context.businessName}. ${context.businessContext ? `About the business: ${context.businessContext}. ` : ""}Tone: ${context.tone}. Write in ${context.language}.
@@ -506,25 +501,21 @@ Never mention or invent a price, stock level, availability, discount, link, acco
 ${WHATSAPP_CHANNEL_RULES}
 Verified facts you may use:
 ${knowledge}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), foundationPolicy().aiSuggestionTimeoutMs);
     try {
-      const response = await fetch(GROQ_CHAT_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model, temperature: 0.4, ...groqChatOptions(model, 320, "low"), messages: [
+      const result = await runChatCompletion(ctx, {
+        workload: "followup_draft",
+        temperature: 0.4,
+        maxTokens: 320,
+        reasoningEffort: "low",
+        timeoutMs: foundationPolicy().aiSuggestionTimeoutMs,
+        messages: [
           { role: "system", content: system },
           { role: "user", content: `Recent conversation:\n${history}\n\nWrite the follow-up message only.` },
-        ] }),
-        signal: controller.signal,
+        ],
       });
-      if (!response.ok) throw new Error("AI_PROVIDER_FAILED");
-      const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
-      await ctx.runMutation(internal.followUps.applyAutomaticDraft, { taskId: args.taskId, text: body.choices?.[0]?.message?.content?.trim() });
+      await ctx.runMutation(internal.followUps.applyAutomaticDraft, { taskId: args.taskId, text: result.text.trim() });
     } catch {
       await ctx.runMutation(internal.followUps.applyAutomaticDraft, { taskId: args.taskId, failureCode: "AI_FAILED" });
-    } finally {
-      clearTimeout(timeout);
     }
     return null;
   },

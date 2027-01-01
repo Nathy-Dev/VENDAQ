@@ -4,8 +4,9 @@ import type { Id } from "./_generated/dataModel";
 import { ConvexError } from "convex/values";
 import { requireIdentity } from "./lib/authorization";
 import { businessSystemPromptMessages, cleanBusinessText, promptSourceMaximum, promptSourceMinimum } from "./lib/businessPrompt";
-import { groqChatOptions } from "./lib/groq";
-import { audioExtension, resolveTranscriptionModel, transcribeWithOpenAI, transcriptionErrorCode } from "./lib/openaiTranscription";
+import { audioExtension, transcriptionErrorCode } from "./lib/openaiTranscription";
+import { runChatStream, runTranscription } from "./aiRouter";
+import { resolveChatChain, resolveTranscriptionChain } from "./lib/aiRouter";
 import { BUSINESS_SYSTEM_PROMPT_MAX_LENGTH } from "./lib/launch";
 import { readBoundedBytes } from "./lib/events";
 
@@ -66,11 +67,10 @@ function transcriptionErrorResponse(request: Request, code: string): Response {
   return Response.json({ error: code }, { status: 502, headers: noStoreHeaders(request) });
 }
 
-function completionTextStream(source: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+function boundedPlainTextStream(source: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
   const reader = source.getReader();
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
-  let buffer = "";
   let emitted = 0;
   let closed = false;
 
@@ -79,47 +79,30 @@ function completionTextStream(source: ReadableStream<Uint8Array>): ReadableStrea
       if (closed) return;
       try {
         while (true) {
-          const boundary = buffer.search(/\r?\n\r?\n/);
-          if (boundary >= 0) {
-            const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)?.[0] ?? "\n\n";
-            const block = buffer.slice(0, boundary);
-            buffer = buffer.slice(boundary + separator.length);
-            for (const line of block.split(/\r?\n/)) {
-              if (!line.startsWith("data:")) continue;
-              const data = line.slice(5).trim();
-              if (!data) continue;
-              if (data === "[DONE]") {
-                closed = true;
-                await reader.cancel();
-                controller.close();
-                return;
-              }
-              const payload = JSON.parse(data) as { choices?: Array<{ delta?: { content?: unknown } }> };
-              const raw = payload.choices?.[0]?.delta?.content;
-              if (typeof raw !== "string" || !raw) continue;
-              const remaining = BUSINESS_SYSTEM_PROMPT_MAX_LENGTH - emitted;
-              const text = raw.replaceAll("\u0000", "").slice(0, Math.max(0, remaining));
-              if (text) {
-                emitted += text.length;
-                controller.enqueue(encoder.encode(text));
-                return;
-              }
-              if (remaining <= 0) {
-                closed = true;
-                await reader.cancel();
-                controller.close();
-                return;
-              }
-            }
-            continue;
-          }
           const next = await reader.read();
           if (next.done) {
             closed = true;
             controller.close();
             return;
           }
-          buffer += decoder.decode(next.value, { stream: true });
+          const raw = decoder.decode(next.value, { stream: true }).replaceAll("\u0000", "");
+          if (!raw) continue;
+          const remaining = BUSINESS_SYSTEM_PROMPT_MAX_LENGTH - emitted;
+          if (remaining <= 0) {
+            closed = true;
+            await reader.cancel();
+            controller.close();
+            return;
+          }
+          const text = raw.slice(0, remaining);
+          emitted += text.length;
+          controller.enqueue(encoder.encode(text));
+          if (emitted >= BUSINESS_SYSTEM_PROMPT_MAX_LENGTH) {
+            closed = true;
+            await reader.cancel();
+            controller.close();
+          }
+          return;
         }
       } catch (error) {
         closed = true;
@@ -153,15 +136,12 @@ export const transcribeBusinessDescription = httpAction(async (ctx, request) => 
     if (recording.size < 512 || recording.size > maximumRecordingBytes || !recording.type.toLowerCase().startsWith("audio/")) {
       return Response.json({ error: "INVALID_RECORDING" }, { status: 400, headers: noStoreHeaders(request) });
     }
-    const apiKey = process.env.OPENAI_API_KEY;
-    if (!apiKey) return Response.json({ error: "TRANSCRIPTION_NOT_CONFIGURED" }, { status: 503, headers: noStoreHeaders(request) });
+    if (resolveTranscriptionChain().length === 0) return Response.json({ error: "TRANSCRIPTION_NOT_CONFIGURED" }, { status: 503, headers: noStoreHeaders(request) });
     if (!(await ctx.runMutation(internal.businessProfile.consumeBusinessAiUsage, { businessId: businessId as Id<"businesses">, kind: "voice_transcription" }))) {
       return Response.json({ error: "BUSINESS_AI_RATE_LIMITED" }, { status: 429, headers: noStoreHeaders(request, { "Retry-After": "3600" }) });
     }
-    const result = await transcribeWithOpenAI({
+    const result = await runTranscription(ctx, {
       audio: recording,
-      apiKey,
-      model: resolveTranscriptionModel(process.env.OPENAI_TRANSCRIPTION_MODEL),
       fileName: `business-description.${audioExtension(recording.type)}`,
     });
     const transcript = cleanBusinessText(result.text).slice(0, promptSourceMaximum);
@@ -190,29 +170,19 @@ export const streamBusinessSystemPrompt = httpAction(async (ctx, request) => {
     if (description.length < promptSourceMinimum || description.length > promptSourceMaximum) {
       return Response.json({ error: "INVALID_BUSINESS_DESCRIPTION" }, { status: 400, headers: noStoreHeaders(request) });
     }
-    const apiKey = process.env.GROQ_API_KEY;
-    const model = process.env.GROQ_LLM_MODEL?.trim();
-    if (!apiKey || !model) return Response.json({ error: "AI_PROVIDER_NOT_CONFIGURED" }, { status: 503, headers: noStoreHeaders(request) });
+    if (resolveChatChain("prompt_generation").length === 0) return Response.json({ error: "AI_PROVIDER_NOT_CONFIGURED" }, { status: 503, headers: noStoreHeaders(request) });
     if (!(await ctx.runMutation(internal.businessProfile.consumeBusinessAiUsage, { businessId: body.businessId as Id<"businesses">, kind: "prompt_generation" }))) {
       return Response.json({ error: "BUSINESS_AI_RATE_LIMITED" }, { status: 429, headers: noStoreHeaders(request, { "Retry-After": "3600" }) });
     }
 
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        ...groqChatOptions(model, 3_000),
-        stream: true,
-        messages: businessSystemPromptMessages(business.name, description),
-      }),
-      signal: AbortSignal.timeout(30_000),
+    const result = await runChatStream(ctx, {
+      workload: "prompt_generation",
+      messages: businessSystemPromptMessages(business.name, description),
+      temperature: 0.2,
+      maxTokens: 3_000,
+      timeoutMs: 30_000,
     });
-    if (!response.ok || !response.body) {
-      return Response.json({ error: "AI_GENERATION_FAILED" }, { status: 502, headers: noStoreHeaders(request) });
-    }
-    return new Response(completionTextStream(response.body), {
+    return new Response(boundedPlainTextStream(result.stream), {
       headers: noStoreHeaders(request, {
         "Content-Type": "text/plain; charset=utf-8",
         "X-Accel-Buffering": "no",

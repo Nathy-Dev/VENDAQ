@@ -5,7 +5,9 @@ import { internal } from "./_generated/api";
 import { decryptSecret } from "./lib/crypto";
 import { keywordClassifier } from "./lib/classifier";
 import { downloadAuthorizedInboundAudio } from "./lib/evolution";
-import { audioExtension, resolveTranscriptionModel, transcribeWithOpenAI, transcriptionErrorCode } from "./lib/openaiTranscription";
+import { audioExtension, transcriptionErrorCode } from "./lib/openaiTranscription";
+import { runTranscription } from "./aiRouter";
+import { AiRouterError, backoffWithJitterMs, resolveTranscriptionChain } from "./lib/aiRouter";
 import { billingAccess } from "./lib/billingAccess";
 import { canProcessInboxMessage } from "./lib/inboxAi";
 import { groupMayAutoReply } from "./lib/groupGovernance";
@@ -108,17 +110,13 @@ export const transcribe = internalAction({
         ...(args.mediaMimeType ? { mediaMimeType: args.mediaMimeType } : {}),
       });
       if (!current) throw new Error("TRANSCRIPTION_NOT_ELIGIBLE");
-      const apiKey = process.env.OPENAI_API_KEY;
-      if (!apiKey) throw new Error("OPENAI_TRANSCRIPTION_NOT_CONFIGURED");
-      const model = resolveTranscriptionModel(process.env.OPENAI_TRANSCRIPTION_MODEL);
+      if (resolveTranscriptionChain().length === 0) throw new Error("OPENAI_TRANSCRIPTION_NOT_CONFIGURED");
       const token = await decryptSecret(current.tokenCiphertext, `business:${current.businessId}:session-token`);
       const message = JSON.parse(current.mediaPayload) as Record<string, unknown>;
       const audio = current.meta ? await downloadMetaMedia({ token, phoneId: current.providerInstanceId, id: message.id, kind: "audio", canProcess }) : await downloadAuthorizedInboundAudio({ token, instanceId: current.providerInstanceId, message, canProcess });
       const mimeType = (audio.mimetype || current.mediaMimeType).split(";")[0].trim().toLowerCase() || "audio/ogg";
-      const result = await transcribeWithOpenAI({
+      const result = await runTranscription(ctx, {
         audio: new Blob([audio.bytes.slice().buffer], { type: mimeType }),
-        apiKey,
-        model,
         fileName: `voice-note.${audioExtension(mimeType)}`,
         canProcess,
       });
@@ -129,9 +127,12 @@ export const transcribe = internalAction({
       });
     } catch (error) {
       const code = transcriptionErrorCode(error);
-      if (code === "OPENAI_TRANSCRIPTION_RATE_LIMITED" && retryAttempt < 2) {
+      const retryableRouterRateLimit = error instanceof AiRouterError && error.kind === "rate_limit";
+      if ((code === "OPENAI_TRANSCRIPTION_RATE_LIMITED" || retryableRouterRateLimit) && retryAttempt < 2) {
         if (await ctx.runMutation(internal.transcription.defer, { interactionId: args.interactionId, code })) {
-          const delayMs = retryAttempt === 0 ? 60_000 : 180_000;
+          const baseDelay = retryAttempt === 0 ? 60_000 : 180_000;
+          const retryAfterMs = error instanceof AiRouterError ? error.retryAfterMs : undefined;
+          const delayMs = backoffWithJitterMs({ baseMs: baseDelay, attempt: 0, maxMs: 300_000, retryAfterMs });
           console.warn("Voice-note transcription deferred", { interactionId: args.interactionId, code, retryAttempt: retryAttempt + 1, delayMs });
           await ctx.scheduler.runAfter(delayMs, internal.transcription.transcribe, { ...args, retryAttempt: retryAttempt + 1 });
         }

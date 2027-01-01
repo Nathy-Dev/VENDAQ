@@ -590,6 +590,11 @@ export default defineSchema({
     // context and downstream intelligence capture.
     appointmentDerived: v.optional(v.boolean()),
     appointmentId: v.optional(v.id("appointments")),
+    // Telemetry for the actual provider/model that generated this dispatch.
+    aiProvider: v.optional(v.string()),
+    aiModel: v.optional(v.string()),
+    aiFallbackUsed: v.optional(v.boolean()),
+    aiLatencyMs: v.optional(v.number()),
     state: v.union(
       v.literal("reserved"),
       v.literal("submitting"),
@@ -1615,4 +1620,68 @@ export default defineSchema({
     .index("by_business", ["businessId"])
     .index("by_state_remind", ["state", "remindAt"])
     .index("by_business_remind", ["businessId", "remindAt"]),
+
+  // ── AI Availability & Routing Telemetry ──
+  // Per-(provider, model, capability) circuit-breaker state shared across all
+  // Convex actions. Only written on failures, state transitions, or recovery
+  // so healthy traffic incurs zero extra write contention.
+  aiProviderHealth: defineTable({
+    key: v.string(),
+    provider: v.union(
+      v.literal("groq"),
+      v.literal("openai"),
+      v.literal("anthropic"),
+      v.literal("gemini"),
+      v.literal("openai_compatible"),
+    ),
+    model: v.string(),
+    capability: v.union(v.literal("chat"), v.literal("transcription"), v.literal("vision")),
+    state: v.union(v.literal("closed"), v.literal("open"), v.literal("half_open")),
+    consecutiveFailures: v.number(),
+    windowStartedAt: v.number(),
+    windowFailures: v.number(),
+    windowRateLimits: v.number(),
+    openedAt: v.optional(v.number()),
+    openUntil: v.optional(v.number()),
+    halfOpenProbeStartedAt: v.optional(v.number()),
+    lastErrorCode: v.optional(v.string()),
+    lastErrorKind: v.optional(v.string()),
+    lastFailureAt: v.optional(v.number()),
+    lastSuccessAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"])
+    .index("by_capability_state", ["capability", "state"]),
+
+  // Hourly aggregated invocation metrics (bounded cardinality, TTL-cleaned).
+  aiInvocationMetrics: defineTable({
+    bucketKey: v.string(),
+    hourStart: v.number(),
+    provider: v.string(),
+    model: v.string(),
+    capability: v.union(v.literal("chat"), v.literal("transcription"), v.literal("vision")),
+    workload: v.union(
+      v.literal("reply"),
+      v.literal("qualification"),
+      v.literal("followup_draft"),
+      v.literal("followup_suggestion"),
+      v.literal("prompt_generation"),
+      v.literal("transcription"),
+      v.literal("vision"),
+    ),
+    requests: v.number(),
+    successes: v.number(),
+    failures: v.number(),
+    rateLimits: v.number(),
+    quotaExhausted: v.number(),
+    timeouts: v.number(),
+    fallbacks: v.number(),
+    shed: v.number(),
+    totalLatencyMs: v.number(),
+    maxLatencyMs: v.number(),
+    promptTokens: v.number(),
+    completionTokens: v.number(),
+    expiresAt: v.number(),
+  }).index("by_bucket_key", ["bucketKey"])
+    .index("by_hour", ["hourStart"])
+    .index("by_expiry", ["expiresAt"]),
 });

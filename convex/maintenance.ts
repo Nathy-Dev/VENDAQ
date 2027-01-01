@@ -334,6 +334,8 @@ export const sweep = internalMutation({
     for (const session of expiredBookingSessions) await ctx.db.delete(session._id);
     const expiredOAuthStates = await ctx.db.query("bookingOAuthStates").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
     for (const state of expiredOAuthStates) await ctx.db.delete(state._id);
+    const expiredAiMetrics = await ctx.db.query("aiInvocationMetrics").withIndex("by_expiry", (builder) => builder.lte("expiresAt", now)).take(batchSize);
+    for (const metric of expiredAiMetrics) await ctx.db.delete(metric._id);
     // Reminders normally fire from their scheduled function. Recover any whose
     // scheduled call was lost (deploy, cancellation race) and dispatch now.
     const dueReminders = await ctx.db.query("appointmentReminders").withIndex("by_state_remind", (builder) => builder.eq("state", "pending").lte("remindAt", now)).take(batchSize);

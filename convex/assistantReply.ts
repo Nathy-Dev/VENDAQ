@@ -14,7 +14,8 @@ import { CUSTOMER_SPEECH_STYLE_RULES, CONVERSATION_STEERING_RULES, normalizeAssi
 import { isAcknowledgementTurn, looksLikeHandoffReply, safeAcknowledgementReply, COMMERCIAL_SAFE_REWRITE_RULES } from "./lib/conversation";
 import { containsCommercialClaim } from "./lib/suggestions";
 import { formatNaira } from "./lib/catalog";
-import { GROQ_CHAT_URL, groqChatOptions, groqFailureCode } from "./lib/groq";
+import { runChatCompletion } from "./aiRouter";
+import { AiRouterError, backoffWithJitterMs, isTransientRetryableKind } from "./lib/aiRouter";
 import { reserveAssistedConversation } from "./lib/billingAccess";
 import { billingAccess } from "./lib/billingAccess";
 import { recordDuplicateDispatch, recordResponseTime } from "./productAnalytics";
@@ -319,6 +320,10 @@ export const reserve = internalMutation({
     catalogContextItemId: v.optional(v.id("catalogItems")),
     appointmentDerived: v.optional(v.boolean()),
     appointmentId: v.optional(v.id("appointments")),
+    aiProvider: v.optional(v.string()),
+    aiModel: v.optional(v.string()),
+    aiFallbackUsed: v.optional(v.boolean()),
+    aiLatencyMs: v.optional(v.number()),
   },
   returns: v.union(v.null(), v.id("assistantDispatches")),
   handler: async (ctx, args) => {
@@ -391,6 +396,10 @@ export const reserve = internalMutation({
       ...(catalogMedia.length > 0 && args.catalogMediaItemId ? { catalogMediaItemId: args.catalogMediaItemId } : {}),
       ...(catalogContextItemId ? { catalogContextItemId } : {}),
       ...(args.appointmentDerived ? { appointmentDerived: true, ...(appointmentId ? { appointmentId } : {}) } : {}),
+      ...(args.aiProvider ? { aiProvider: args.aiProvider.slice(0, 40) } : {}),
+      ...(args.aiModel ? { aiModel: args.aiModel.slice(0, 120) } : {}),
+      ...(args.aiFallbackUsed !== undefined ? { aiFallbackUsed: args.aiFallbackUsed } : {}),
+      ...(args.aiLatencyMs !== undefined ? { aiLatencyMs: Math.max(0, Math.round(args.aiLatencyMs)) } : {}),
       state: "reserved",
       attempts: 0,
       createdAt: now,
@@ -597,7 +606,25 @@ export const finish = internalMutation({
       if (opportunity && opportunity.state === "open") await ctx.db.patch(opportunity._id, { state: "in_progress", updatedAt: now });
       if (sellerReply) return null;
       if (allowAnalysis && !dispatch.isGroup) await ctx.scheduler.runAfter(0, internal.commerceIntelligence.captureFromInteraction, { interactionId });
-      await ctx.db.insert("aiActivityLog", { businessId: dispatch.businessId, type: "smart_reply", interactionId, customerId: dispatch.customerId, summary: dispatch.kind === "owner_rescue" ? "Sent the business owner's approved answer to a customer" : dispatch.kind === "follow_up" ? "Sent an automatic follow-up to a customer who had gone quiet" : dispatch.isGroup ? "Replied in an authorized WhatsApp group" : "Replied to a customer on WhatsApp", model: process.env.GROQ_LLM_MODEL?.trim() || "configured-model", timestamp: now });
+      const loggedModel = dispatch.aiModel?.trim() || process.env.GROQ_LLM_MODEL?.trim() || "configured-model";
+      const loggedDetails = dispatch.aiProvider
+        ? JSON.stringify({
+            provider: dispatch.aiProvider,
+            model: loggedModel,
+            fallbackUsed: dispatch.aiFallbackUsed === true,
+            ...(dispatch.aiLatencyMs !== undefined ? { latencyMs: dispatch.aiLatencyMs } : {}),
+          })
+        : undefined;
+      await ctx.db.insert("aiActivityLog", {
+        businessId: dispatch.businessId,
+        type: "smart_reply",
+        interactionId,
+        customerId: dispatch.customerId,
+        summary: dispatch.kind === "owner_rescue" ? "Sent the business owner's approved answer to a customer" : dispatch.kind === "follow_up" ? "Sent an automatic follow-up to a customer who had gone quiet" : dispatch.isGroup ? "Replied in an authorized WhatsApp group" : "Replied to a customer on WhatsApp",
+        model: loggedModel,
+        ...(loggedDetails ? { details: loggedDetails } : {}),
+        timestamp: now,
+      });
     }
     return null;
   },
@@ -697,38 +724,50 @@ function latestCustomerTurn(customerName: string, inboundContent: string, isVoic
   return `${customerName} just sent: ${inboundContent}${note}\nReturn only the WhatsApp reply.`;
 }
 
-async function generateGroqReply(systemPrompt: string, customerName: string, inboundContent: string, history: Array<{ role: "customer" | "owner" | "system"; content: string }>, isVoiceNote = false): Promise<string> {
-  const apiKey = process.env.GROQ_API_KEY;
-  const model = process.env.GROQ_LLM_MODEL?.trim();
-  if (!apiKey || !model) throw new Error("AI_PROVIDER_NOT_CONFIGURED");
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10_000);
-  try {
-    const response = await fetch(GROQ_CHAT_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model,
-        temperature: 0.35,
-        ...groqChatOptions(model, 1_024, "low"),
-        messages: [
-          { role: "system", content: systemPrompt },
-          ...history.map((message) => ({ role: message.role === "owner" ? "assistant" as const : message.role === "customer" ? "user" as const : "system" as const, content: message.content })),
-          { role: "user", content: latestCustomerTurn(customerName, inboundContent, isVoiceNote) },
-        ],
-      }),
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(groqFailureCode(response.status, await response.text().catch(() => "")));
-    const result = await response.json() as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }> };
-    const choice = result.choices?.[0];
-    if (choice?.finish_reason === "length") throw new Error("AI_GENERATION_TRUNCATED");
-    const reply = normalizeAssistantReply(choice?.message?.content ?? "");
-    if (reply.length < 2 || reply.length > 1_000) throw new Error("AI_GENERATION_EMPTY");
-    return reply;
-  } finally {
-    clearTimeout(timeout);
-  }
+type GeneratedReply = {
+  text: string;
+  provider?: string;
+  model?: string;
+  fallbackUsed?: boolean;
+  latencyMs?: number;
+};
+
+async function generateRoutedReply(
+  ctx: ActionCtx,
+  systemPrompt: string,
+  customerName: string,
+  inboundContent: string,
+  history: Array<{ role: "customer" | "owner" | "system"; content: string }>,
+  isVoiceNote: boolean,
+  authorize: () => Promise<boolean>,
+): Promise<GeneratedReply> {
+  const result = await runChatCompletion(ctx, {
+    workload: "reply",
+    temperature: 0.35,
+    maxTokens: 1_024,
+    reasoningEffort: "low",
+    timeoutMs: 10_000,
+    rejectTruncated: true,
+    authorize,
+    messages: [
+      { role: "system", content: systemPrompt },
+      ...history.map((message) => ({ role: message.role === "owner" ? "assistant" as const : message.role === "customer" ? "user" as const : "system" as const, content: message.content })),
+      { role: "user", content: latestCustomerTurn(customerName, inboundContent, isVoiceNote) },
+    ],
+    validate: (raw) => {
+      const normalized = normalizeAssistantReply(raw);
+      if (normalized.length < 2 || normalized.length > 1_000) {
+        throw new AiRouterError({ code: "AI_GENERATION_EMPTY", kind: "transient" });
+      }
+    },
+  });
+  return {
+    text: normalizeAssistantReply(result.text),
+    provider: result.provider,
+    model: result.model,
+    fallbackUsed: result.fallbackUsed,
+    latencyMs: result.latencyMs,
+  };
 }
 
 async function generateAgentReply(ctx: ActionCtx, args: {
@@ -875,14 +914,21 @@ export const prepareOwnerRescue = internalAction({
   },
 });
 
+function maxReplyRetries(): number {
+  const configured = Number(process.env.AI_REPLY_MAX_RETRIES ?? 2);
+  if (!Number.isInteger(configured) || configured < 0) return 2;
+  return Math.min(4, configured);
+}
+
 export const prepareForInteraction = internalAction({
-  args: { interactionId: v.id("interactions") },
+  args: { interactionId: v.id("interactions"), retryAttempt: v.optional(v.number()) },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const current = await ctx.runQuery(internal.assistantReply.candidateForInteraction, args);
+    const retryAttempt = Math.max(0, Math.floor(args.retryAttempt ?? 0));
+    const current = await ctx.runQuery(internal.assistantReply.candidateForInteraction, { interactionId: args.interactionId });
     if (!current) return null;
     try {
-      const authorize = async () => !!(await ctx.runQuery(internal.assistantReply.candidateForInteraction, args));
+      const authorize = async () => !!(await ctx.runQuery(internal.assistantReply.candidateForInteraction, { interactionId: args.interactionId }));
       const gate = await ctx.runQuery(internal.commerceIntelligence.gateForAssistant, { interactionId: current.interactionId });
       if (gate) {
         const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content: reviewReply });
@@ -950,7 +996,7 @@ export const prepareForInteraction = internalAction({
       // the qualification call keeps its prompt from pushing a budget or
       // price question into a simple "okay" turn.
       const qualification = current.isGroup || acknowledgementTurn ? null : await ctx.runAction(internal.leadQualification.analyzeInteraction, { interactionId: current.interactionId });
-      const history = await ctx.runQuery(internal.assistantReply.recentConversation, args);
+      const history = await ctx.runQuery(internal.assistantReply.recentConversation, { interactionId: args.interactionId });
       const context = current.conversationId ? await ctx.runQuery(internal.commerceIntelligence.assistantContext, { businessId: current.businessId, customerId: current.customerId, conversationId: current.conversationId, now: Date.now() }) : { knowledge: [], memories: [] };
       if (!(await authorize())) return null;
       if (hasKnowledgeConflict(context)) {
@@ -960,17 +1006,19 @@ export const prepareForInteraction = internalAction({
         return null;
       }
       const groundedSystemPrompt = `${current.systemPrompt}\n\nThe business system prompt above has priority for facts, tone, language, and wording. The WhatsApp channel rules below always apply, even when the business prompt suggests a different format.\n\n${intelligencePrompt(context)}${qualification ? `\n\n${qualification.prompt}` : ""}\n\n${CONVERSATION_STEERING_RULES}\n\n${WHATSAPP_CHANNEL_RULES}\n\n${CUSTOMER_SPEECH_STYLE_RULES}`;
-      const generate = (systemPrompt: string) => process.env.CONVEX_AI_GATEWAY_MODEL?.trim() && current.conversationId
-        ? generateAgentReply(ctx, { ...current, systemPrompt, history }, authorize)
-        : generateGroqReply(systemPrompt, current.customerName, current.inboundContent, history, current.inboundIsVoiceNote);
-      let content = await generate(groundedSystemPrompt);
+      const generate = async (systemPrompt: string): Promise<GeneratedReply> => process.env.CONVEX_AI_GATEWAY_MODEL?.trim() && current.conversationId
+        ? { text: await generateAgentReply(ctx, { ...current, systemPrompt, history }, authorize), provider: "convex_gateway", model: process.env.CONVEX_AI_GATEWAY_MODEL.trim(), fallbackUsed: false }
+        : generateRoutedReply(ctx, systemPrompt, current.customerName, current.inboundContent, history, current.inboundIsVoiceNote, authorize);
+      let generated = await generate(groundedSystemPrompt);
+      let content = generated.text;
       if (!(await authorize())) return null;
       const needsSafeRewrite = (reply: string) => requiresCommercialReview(reply) || (acknowledgementTurn && looksLikeHandoffReply(reply));
       if (!current.isGroup && needsSafeRewrite(content)) {
         try {
           const rewritten = await generate(`${groundedSystemPrompt}\n\n${COMMERCIAL_SAFE_REWRITE_RULES}`);
           if (!(await authorize())) return null;
-          content = rewritten;
+          generated = rewritten;
+          content = rewritten.text;
         } catch (error) {
           console.error("assistant_reply_rewrite_failed", error instanceof Error ? error.message : "UNKNOWN");
         }
@@ -985,10 +1033,53 @@ export const prepareForInteraction = internalAction({
           content = reviewReply;
         }
       }
-      const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, { interactionId: current.interactionId, content, ...(!acknowledgementTurn && qualification?.questionField && replyAsksQualificationField(content, qualification.questionField) ? { qualificationQuestionField: qualification.questionField } : {}) });
+      const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, {
+        interactionId: current.interactionId,
+        content,
+        ...(!acknowledgementTurn && qualification?.questionField && replyAsksQualificationField(content, qualification.questionField) ? { qualificationQuestionField: qualification.questionField } : {}),
+        ...(generated.provider ? { aiProvider: generated.provider } : {}),
+        ...(generated.model ? { aiModel: generated.model } : {}),
+        ...(generated.fallbackUsed !== undefined ? { aiFallbackUsed: generated.fallbackUsed } : {}),
+        ...(generated.latencyMs !== undefined ? { aiLatencyMs: generated.latencyMs } : {}),
+      });
       if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
     } catch (error) {
-      console.error("assistant_reply_prepare_failed", error instanceof Error ? error.message : "UNKNOWN");
+      const code = error instanceof Error ? error.message : "UNKNOWN";
+      console.error("assistant_reply_prepare_failed", code);
+      const retryable = error instanceof AiRouterError && isTransientRetryableKind(error.kind);
+      if (!retryable || code === "AI_ASSISTANT_PAUSED") return null;
+      // Durable retry with bounded exponential backoff + jitter for live P0 replies.
+      // Never drop a customer message on transient provider saturation.
+      if (retryAttempt < maxReplyRetries()) {
+        const delayMs = backoffWithJitterMs({
+          baseMs: 5_000,
+          attempt: retryAttempt,
+          maxMs: 45_000,
+          retryAfterMs: error instanceof AiRouterError ? Math.min(error.retryAfterMs ?? 0, 45_000) || undefined : undefined,
+        });
+        console.warn("assistant_reply_retry_scheduled", JSON.stringify({ interactionId: args.interactionId, code, retryAttempt: retryAttempt + 1, delayMs }));
+        await ctx.scheduler.runAfter(delayMs, internal.assistantReply.prepareForInteraction, { interactionId: args.interactionId, retryAttempt: retryAttempt + 1 });
+        return null;
+      }
+      // Retries exhausted on a direct customer message: hand off cleanly to the
+      // owner with a safe holding reply instead of silently ghosting the buyer.
+      if (!current.isGroup && await ctx.runQuery(internal.assistantReply.candidateForInteraction, { interactionId: args.interactionId })) {
+        try {
+          await ctx.runMutation(internal.commerceIntelligence.createGenerationRescue, {
+            interactionId: current.interactionId,
+            reason: "other",
+            question: `AI reply unavailable (${code}). Please answer: ${current.inboundContent.slice(0, 200)}`,
+            holdingReply: reviewReply,
+          });
+          const dispatchId = await ctx.runMutation(internal.assistantReply.reserve, {
+            interactionId: current.interactionId,
+            content: reviewReply,
+          });
+          if (dispatchId) await ctx.scheduler.runAfter(0, internal.assistantReply.submit, { dispatchId });
+        } catch (fallbackError) {
+          console.error("assistant_reply_exhaustion_fallback_failed", fallbackError instanceof Error ? fallbackError.message : "UNKNOWN");
+        }
+      }
     }
     return null;
   },

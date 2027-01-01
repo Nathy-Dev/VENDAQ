@@ -10,6 +10,7 @@
 
 import type * as admin from "../admin.js";
 import type * as adminDeletion from "../adminDeletion.js";
+import type * as aiRouter from "../aiRouter.js";
 import type * as appointments from "../appointments.js";
 import type * as assistantReply from "../assistantReply.js";
 import type * as auth from "../auth.js";
@@ -36,6 +37,7 @@ import type * as imageAnalysis from "../imageAnalysis.js";
 import type * as ingestion from "../ingestion.js";
 import type * as leadQualification from "../leadQualification.js";
 import type * as lib_adminAuthorization from "../lib/adminAuthorization.js";
+import type * as lib_aiRouter from "../lib/aiRouter.js";
 import type * as lib_appointments from "../lib/appointments.js";
 import type * as lib_assistantStyle from "../lib/assistantStyle.js";
 import type * as lib_authEmail from "../lib/authEmail.js";
@@ -92,6 +94,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   admin: typeof admin;
   adminDeletion: typeof adminDeletion;
+  aiRouter: typeof aiRouter;
   appointments: typeof appointments;
   assistantReply: typeof assistantReply;
   auth: typeof auth;
@@ -118,6 +121,7 @@ declare const fullApi: ApiFromModules<{
   ingestion: typeof ingestion;
   leadQualification: typeof leadQualification;
   "lib/adminAuthorization": typeof lib_adminAuthorization;
+  "lib/aiRouter": typeof lib_aiRouter;
   "lib/appointments": typeof lib_appointments;
   "lib/assistantStyle": typeof lib_assistantStyle;
   "lib/authEmail": typeof lib_authEmail;
